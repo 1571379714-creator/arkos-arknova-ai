@@ -20,20 +20,45 @@ from typing import Any
 os.environ["ARKNOVA_FASTFORWARD"] = "0"
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _default_oracle_root() -> Path:
+    env_p = os.environ.get("ARKNOVA_ORACLE_ROOT")
+    if env_p:
+        return Path(env_p).expanduser().resolve()
+    bundled = REPO_ROOT / "oracle" / "python-marine-draft"
+    if bundled.is_dir():
+        return bundled
+    if len(ROOT.parents) > 2:
+        legacy = ROOT.parents[2] / "research" / "python-marine-draft-20261114"
+        if legacy.is_dir():
+            return legacy
+    return bundled
+
+
+RESEARCH_ROOT = _default_oracle_root()
+for _p in (str(RESEARCH_ROOT), str(ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from arknova import cards, draft, engine, maps, state as S, tables as T  # noqa: E402
 
 # The Python heuristic and bridged Go H are distinct policies.
-RESEARCH_ROOT = ROOT.parents[2] / "research" / "python-marine-draft-20261114"
 RESEARCH_EXPERIMENTS_DIR = RESEARCH_ROOT / "experiments"
-ROCM_ENV_SH = ROOT.parents[2] / "research" / "ppo-v1" / "rocm-env.sh"
+_LEGACY_ROCM_SH = (
+    ROOT.parents[2] / "research" / "ppo-v1" / "rocm-env.sh"
+    if len(ROOT.parents) > 2
+    else REPO_ROOT / "rocm-env.sh"
+)
+ROCM_ENV_SH = Path(os.environ.get("ARKNOVA_ROCM_ENV_SH", str(_LEGACY_ROCM_SH)))
 
 # Arkos 1.9 Universal 600M (18.73M EMA, encode_version=18, max_seats=4, assume_full_seats=False, calibrated zero-leak V_obs)
 # + MacroSearch v4.3 (2P) / v4.3-MP (3P/4P):
-# universal AI across all non-Arkos-1.8 2-4p / base / marine / draft / peaceful / promo-card / 25-map rooms via WSL2 RX 9070 / CPU.
-ARKOS_19_DIR = Path(os.environ.get("ARKNOVA_ARKOS19_DIR", r"F:\ark nova ai\models\arkos-1.9"))
+# universal AI across all non-Arkos-1.8 2-4p / base / marine / draft / peaceful / promo-card / 25-map rooms (native GPU/CPU or WSL2).
+ARKOS_19_DIR = Path(
+    os.environ.get("ARKNOVA_ARKOS19_DIR", str(REPO_ROOT / "models" / "arkos-1.9"))
+)
 ARKOS_19_UNIVERSAL_600M = ARKOS_19_DIR / "arkos_1.9_universal_600m.pt"
 WSL_U19_SCRIPT = Path(__file__).resolve().parent / "py_u19_wsl_worker.py"
 
@@ -45,9 +70,11 @@ PPO_289M_CHECKPOINT = (
 ARKOS_16_UNIVERSAL_289M = PPO_289M_CHECKPOINT
 
 # Arkos 1.8 (M4 10.9M, encode_version=18, Policy + V_world + calibrated V_obs)
-# + MacroSearch v4.1 (Gen4_Titan / StudentT_V64 / MacroPro / MacroFast / Direct):
+# + MacroSearch v4.3 (Gen4_Titan / StudentT_V64 / MacroPro / MacroFast / Direct):
 # scoped to 2-player Marine Worlds Action Draft across all 10 tournament maps (0 / A / 1a–8a, including asymmetric matchups).
-ARKOS_18_DIR = Path(os.environ.get("ARKNOVA_ARKOS18_DIR", r"F:\ark nova ai\models\arkos-1.8"))
+ARKOS_18_DIR = Path(
+    os.environ.get("ARKNOVA_ARKOS18_DIR", str(REPO_ROOT / "models" / "arkos-1.8"))
+)
 ARKOS_18_OMNI_3B = ARKOS_18_DIR / "arkos_1.8_omni_3b.pt"
 ARKOS_18_MAP0_3B = ARKOS_18_DIR / "arkos_1.8_map0_3b.pt"
 ARKOS_18_MAP0_PRO_1B = ARKOS_18_DIR / "arkos_1.8_map0_pro_1b.pt"
@@ -68,7 +95,37 @@ ARKOS_18_MAPS: dict[str, tuple[str, str]] = {
 PPO_3000M_CHECKPOINT = ARKOS_18_MAP0_3B if ARKOS_18_MAP0_3B.is_file() else ARKOS_18_OMNI_3B
 PPO_2000M_CHECKPOINT = PPO_3000M_CHECKPOINT
 PPO_1400M_CHECKPOINT = PPO_3000M_CHECKPOINT
-RS_REPO_ROOT = ROOT.parents[2] / "research" / "arknova-rs"
+
+
+def _default_rs_repo_root() -> Path:
+    for env_key in ("ARKNOVA_RS_U19_V43_ROOT", "ARKNOVA_RS_ROOT"):
+        val = os.environ.get(env_key)
+        if val:
+            return Path(val).expanduser().resolve()
+    bundled = REPO_ROOT / "macro-search" / "v43-mp"
+    if bundled.is_dir():
+        return bundled
+    if len(ROOT.parents) > 2:
+        legacy = ROOT.parents[2] / "research" / "arknova-rs"
+        if legacy.is_dir():
+            return legacy
+    return bundled
+
+
+def _default_rs_pkg_root(rs_repo: Path) -> Path:
+    for env_key in ("ARKNOVA_RS_U19_V43_PKG", "ARKNOVA_RS_V43_PKG", "ARKNOVA_RS_V41_PKG", "ARKOS_RS_PKG"):
+        val = os.environ.get(env_key)
+        if val:
+            return Path(val).expanduser().resolve()
+    for sub in ("pylibs", "py_pkg"):
+        cand = rs_repo / sub
+        if cand.is_dir():
+            return cand
+    return rs_repo / "pylibs"
+
+
+RS_REPO_ROOT = _default_rs_repo_root()
+RS_PKG_ROOT = _default_rs_pkg_root(RS_REPO_ROOT)
 WSL_GEN4TITAN_SCRIPT = Path(__file__).resolve().parent / "py_gen4titan_wsl_worker.py"
 # Legacy Arkos 1.7 Map0 286M (v17 + SearchV2) checkpoint reference (retained for unit-test backward compatibility).
 PPO_286M_CHECKPOINT = (
@@ -77,7 +134,7 @@ PPO_286M_CHECKPOINT = (
 )
 ARKOS_17_MAP0_286M = PPO_286M_CHECKPOINT
 WSL_U286M_SCRIPT = Path(__file__).resolve().parent / "py_u286m_wsl_worker.py"
-WSL_PY_BIN = "/root/arknova-ppo/venv/bin/python"
+WSL_PY_BIN = os.environ.get("ARKNOVA_WSL_PY_BIN", "/root/arknova-ppo/venv/bin/python")
 U286M_IDLE_TIMEOUT_SECONDS = 150.0
 
 PPO_CHECKPOINTS = {
@@ -3108,8 +3165,29 @@ def _win_to_wsl_path(p: Path) -> str:
     return resolved.as_posix()
 
 
+def _use_native_worker() -> bool:
+    if os.environ.get("ARKNOVA_USE_WSL") == "1" and sys.platform == "win32":
+        return False
+    if os.environ.get("ARKNOVA_NATIVE_WORKER") == "1":
+        return True
+    if sys.platform != "win32":
+        return True
+    return not ROCM_ENV_SH.is_file()
+
+
+def _path_for_worker(p: Path) -> str:
+    return str(p.resolve()) if _use_native_worker() else _win_to_wsl_path(p)
+
+
+def _resolve_worker_device(requested: str) -> str:
+    forced = os.environ.get("ARKNOVA_FORCE_DEVICE", "").strip().lower()
+    if forced in ("cpu", "cuda", "auto"):
+        return forced
+    return "cpu" if str(requested).lower() == "cpu" else "cuda"
+
+
 class _U286MWSLClient:
-    """Lazy persistent WSL2 inference client (ROCm GPU or CPU) with idle auto-unload."""
+    """Lazy persistent inference client (native GPU/CPU or legacy WSL2) with idle auto-unload."""
 
     def __init__(
         self,
@@ -3172,39 +3250,78 @@ class _U286MWSLClient:
         if not self.ckpt.is_file():
             raise FileNotFoundError(f"缺少模型权重: {self.ckpt}")
         if not self.script.is_file():
-            raise FileNotFoundError(f"缺少 WSL 搜索端脚本: {self.script}")
-        wsl_repo = _win_to_wsl_path(RESEARCH_ROOT)
-        wsl_script = _win_to_wsl_path(self.script)
-        wsl_ckpt = _win_to_wsl_path(self.ckpt)
-        wsl_rocm = _win_to_wsl_path(ROCM_ENV_SH)
-        prefix = f"source {shlex.quote(wsl_rocm)} && "
-        if self.device == "cpu":
-            prefix += 'export HIP_VISIBLE_DEVICES=-1 CUDA_VISIBLE_DEVICES="" && '
-        if self.extra_cli_args:
-            cli_tail = " ".join(shlex.quote(a) for a in self.extra_cli_args)
-        else:
-            cli_tail = f"--repo {shlex.quote(wsl_repo)} --workers 8"
-        cmd_str = (
-            f"{prefix}"
-            f"export ARKNOVA_FASTFORWARD=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 && "
-            f"export PYTHONPATH={shlex.quote(wsl_repo)} && "
-            f"exec {shlex.quote(WSL_PY_BIN)} -u {shlex.quote(wsl_script)} "
-            f"--checkpoint {shlex.quote(wsl_ckpt)} --device {shlex.quote(self.device)} {cli_tail}"
-        )
+            raise FileNotFoundError(f"缺少搜索端脚本: {self.script}")
         from collections import deque
 
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.Popen(
-            ["wsl", "--", "/bin/bash", "-c", cmd_str],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            creationflags=creationflags,
-        )
+        eff_device = _resolve_worker_device(self.device)
+        if _use_native_worker():
+            cmd_list = [
+                sys.executable,
+                "-u",
+                str(self.script),
+                "--checkpoint",
+                str(self.ckpt),
+                "--device",
+                eff_device,
+            ]
+            if self.extra_cli_args:
+                cmd_list.extend(self.extra_cli_args)
+            else:
+                cmd_list.extend(["--repo", str(RESEARCH_ROOT), "--workers", "8"])
+            child_env = dict(os.environ)
+            child_env["ARKNOVA_FASTFORWARD"] = "0"
+            child_env["OMP_NUM_THREADS"] = "1"
+            child_env["MKL_NUM_THREADS"] = "1"
+            child_env["OPENBLAS_NUM_THREADS"] = "1"
+            if eff_device == "cpu":
+                child_env["HIP_VISIBLE_DEVICES"] = "-1"
+                child_env["CUDA_VISIBLE_DEVICES"] = ""
+            extra_pp = [str(RESEARCH_ROOT), str(RS_REPO_ROOT), str(RS_PKG_ROOT)]
+            cur_pp = child_env.get("PYTHONPATH", "")
+            child_env["PYTHONPATH"] = os.pathsep.join(extra_pp + ([cur_pp] if cur_pp else []))
+            proc = subprocess.Popen(
+                cmd_list,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=child_env,
+                creationflags=creationflags,
+            )
+        else:
+            wsl_repo = _win_to_wsl_path(RESEARCH_ROOT)
+            wsl_script = _win_to_wsl_path(self.script)
+            wsl_ckpt = _win_to_wsl_path(self.ckpt)
+            wsl_rocm = _win_to_wsl_path(ROCM_ENV_SH)
+            prefix = f"source {shlex.quote(wsl_rocm)} && "
+            if eff_device == "cpu":
+                prefix += 'export HIP_VISIBLE_DEVICES=-1 CUDA_VISIBLE_DEVICES="" && '
+            if self.extra_cli_args:
+                cli_tail = " ".join(shlex.quote(a) for a in self.extra_cli_args)
+            else:
+                cli_tail = f"--repo {shlex.quote(wsl_repo)} --workers 8"
+            cmd_str = (
+                f"{prefix}"
+                f"export ARKNOVA_FASTFORWARD=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 && "
+                f"export PYTHONPATH={shlex.quote(wsl_repo)} && "
+                f"exec {shlex.quote(WSL_PY_BIN)} -u {shlex.quote(wsl_script)} "
+                f"--checkpoint {shlex.quote(wsl_ckpt)} --device {shlex.quote(eff_device)} {cli_tail}"
+            )
+            proc = subprocess.Popen(
+                ["wsl", "--", "/bin/bash", "-c", cmd_str],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=creationflags,
+            )
         stderr_tail: deque[str] = deque(maxlen=25)
 
         def _drain_stderr(stream: Any) -> None:
@@ -3466,7 +3583,7 @@ class _Gen4TitanWSLBotAdapter:
             "op": "choose",
             "code": str(room_code or ""),
             "seed": raw_seed,
-            "checkpoint": _win_to_wsl_path(self.ckpt),
+            "checkpoint": _path_for_worker(self.ckpt),
             "map_name": seat_maps[0],
             "seat_maps": seat_maps,
             "promo_packs": list(room.get("options", {}).get("promoPacks") or ()),
@@ -3646,27 +3763,46 @@ def _is_arkos18_checkpoint(resolved: Path) -> bool:
 
 
 def _make_gen4_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
-    wsl_oracle = _win_to_wsl_path(RESEARCH_ROOT)
-    wsl_rs = _win_to_wsl_path(RS_REPO_ROOT)
+    w_oracle = _path_for_worker(RESEARCH_ROOT)
+    w_rs = _path_for_worker(RS_REPO_ROOT)
+    w_pkg = _path_for_worker(RS_PKG_ROOT)
+    mode = "Native" if _use_native_worker() else "WSL"
     return _U286MWSLClient(
         ckpt,
         script=WSL_GEN4TITAN_SCRIPT,
         device=device,
-        extra_cli_args=("--oracle-repo", wsl_oracle, "--rs-repo", wsl_rs, "--threads", "8"),
-        label=f"WSL Arkos 1.8 Gen4_Titan v4.3 ({device.upper()})",
+        extra_cli_args=(
+            "--oracle-repo",
+            w_oracle,
+            "--rs-repo",
+            w_rs,
+            "--arknova-rs-pkg",
+            w_pkg,
+            "--threads",
+            "8",
+        ),
+        label=f"{mode} Arkos 1.8 Gen4_Titan v4.3 ({device.upper()})",
     )
 
 
 def _make_u19_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
-    wsl_repo = _win_to_wsl_path(RESEARCH_ROOT)
+    native = _use_native_worker()
+    w_repo = _path_for_worker(RESEARCH_ROOT)
+    if native:
+        w_rs_repo = str(RS_REPO_ROOT.resolve())
+        w_rs_pkg = str(RS_PKG_ROOT.resolve())
+    else:
+        w_rs_repo = os.environ.get("ARKNOVA_RS_U19_V43_ROOT", "/root/arknova-rs-u19-v43")
+        w_rs_pkg = os.environ.get("ARKNOVA_RS_U19_V43_PKG", f"{w_rs_repo}/pylibs")
     dev = "cpu" if str(device).lower() == "cpu" else "cuda"
+    mode = "Native" if native else "WSL"
     extra_args = (
         "--repo",
-        wsl_repo,
+        w_repo,
         "--rs-repo",
-        "/root/arknova-rs-u19-v43",
+        w_rs_repo,
         "--arknova-rs-pkg",
-        "/root/arknova-rs-u19-v43/pylibs",
+        w_rs_pkg,
         "--threads",
         "8",
     )
@@ -3675,7 +3811,7 @@ def _make_u19_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
         script=WSL_U19_SCRIPT,
         device=dev,
         extra_cli_args=extra_args,
-        label=f"WSL Arkos 1.9 Universal 600M MacroSearch v4.3 ({'CPU' if dev == 'cpu' else 'GPU'})",
+        label=f"{mode} Arkos 1.9 Universal 600M MacroSearch v4.3 ({'CPU' if dev == 'cpu' else 'GPU'})",
     )
 
 

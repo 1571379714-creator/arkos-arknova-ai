@@ -34,6 +34,14 @@ pylibs/
 .arkos19*_backup/
 .coop_locks/
 
+# Local Web UI build artifacts & downloaded models
+models/
+web-18793/bin/
+web-18793/web_build/
+web-18793/saves/
+web-18793/logs/
+*.exe
+
 # Python / OS / IDE
 __pycache__/
 *.py[cod]

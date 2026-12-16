@@ -123,22 +123,72 @@
 | **[`arkos-2.0-preview-2.15b`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-2.0-preview-2.15b)** | Pre-release 研究预览 | `ema_2000M_bf16.pt` (`84.4 MB`)、`ema_2150M_bf16.pt` (`84.4 MB`) + 600 局验证 JSON |
 
 ### 仓库目录导航
+- [`arkos_bot_api/`](arkos_bot_api/)：**跨平台外部对战 SDK**（HTTP REST 服务、UCI/GTP `--stdio` 管道、配对镜像裁判 `match_runner`、终端人机 `cli_play`、零泄漏状态清洗与 GitHub Releases 权重自动下载校验）
+- [`scripts/play_local.py`](scripts/play_local.py)：**一键跨平台本地 Web UI 启动器**（自动下载权重 + 自动编译 Rust/Go/前端，支持 Linux / macOS / Windows，CUDA / ROCm / CPU，仅监听 `127.0.0.1`）
+- [`web-18793/`](web-18793/) & [`web-wasm/`](web-wasm/)：去联机本地完整版 Web UI（已彻底解除 Windows/WSL/ROCm 硬编码）与 GitHub Pages 纯静态 WASM 版
 - [`arknova-rs-u19/`](arknova-rs-u19/)：`Arkos 1.9 Universal` 2P–4P 全规则引擎与多座位训练源码
 - [`arknova-rs/`](arknova-rs/)：`Arkos 2.0` 25 图引擎与 PPO 主线（`arkos20-25map @ a7c456e`）
-- [`macro-search/v43/`](macro-search/v43/) & [`macro-search/v43-mp/`](macro-search/v43-mp/)：`MacroSearch v4.3` 与多人版 `v4.3-MP` 源码
+- [`macro-search/v43/`](macro-search/v43/) & [`macro-search/v43-mp/`](macro-search/v43-mp/)：`MacroSearch v4.3` 与多人版 `v4.3-MP` 源码（**编译一份 `v43-mp` 即可同时驱动 `Arkos 1.8` 与 `1.9 Universal`**）
 - [`oracle/python-marine-draft/`](oracle/python-marine-draft/)：冻结 Python 规则真值源（0-diff Parity 验证基准）
 - [`research/opt_pipeline/`](research/opt_pipeline/)：搜索与训练协同研究实验（`T1–T4`、`v4.3`、`Free5`、`arkos19_v43_mp`）
 - [`benchmarks/`](benchmarks/) & [`docs/`](docs/)：全量评测 JSON、`metrics.jsonl` 与完整设计/交接文档
 
-### 快速编译（Rust + PyO3）
+---
+
+## 七、本地下载运行 `Arkos 1.8 / 1.9 Universal`（跨平台一键上手）
+
+**无需 WSL、无需 ROCm、无需手工改路径**：支持 Linux / macOS / Windows，支持 NVIDIA CUDA / AMD ROCm / 纯 CPU。
+
+### 方式 A：一键启动完整图形界面（`127.0.0.1` 本地 Web UI）
+需要 Python 3.10+（`pip install torch numpy`），首次加 `--build` 自动编译需 Rust (`cargo`)、Go 1.22+、Node 18+：
 ```bash
-# 编译 Arkos 1.9 Universal（2P–4P 全规则）或 Arkos 2.0 引擎
-cd arknova-rs-u19   # 或 cd arknova-rs
-cargo build --release -p arknova-py
-cp target/release/libarknova_rs.so py_pkg/arknova_rs.so
+git clone https://github.com/1571379714-creator/arkos-arknova-ai.git
+cd arkos-arknova-ai
+pip install torch numpy
+
+# 自动从 GitHub Releases 下载并校验 SHA256，编译 Rust/Go/前端，启动 http://127.0.0.1:18793/play
+python scripts/play_local.py --model 1.9-universal --also-18 --device auto --build
+```
+*(无独立显卡时传 `--device cpu` 即可流畅游玩 0-sim 或轻/中档 `MacroSearch`)*
+
+### 方式 B：极简终端人机 / AI 对战（免 Go、免 Node）
+只需编译一次 `macro-search/v43-mp` 的 Rust 扩展（同时兼容 `1.8` 和 `1.9 Universal`）：
+```bash
+cd macro-search/v43-mp && cargo build --release -p arknova-py
+mkdir -p pylibs && cp target/release/libarknova_rs.so pylibs/arknova_rs.so   # Windows: copy target\release\arknova_rs.dll pylibs\arknova_rs.pyd
+cd ../..
+
+# 终端人机对战（自动下载校验 Arkos 1.9 Universal）
+python -m arkos_bot_api.cli_play --model 1.9-universal --preset medium --ruleset marine --draft --maps map0,plana
 ```
 
 ---
 
+## 八、与第三方引擎跨引擎对战（适配 `collinfeng/ark-nova-ai` 等外部 AI）
+
+外部项目（无论 Python / Rust / Go / C++ / Node）无需理解我们的内部特征张量（`v18` 编码或 `PinnedStagingBuffer`），可直接通过 **`arkos_bot_api`** 的标准语义 JSON 协议与 **`Arkos 1.8` / `1.9 Universal`**（0-sim 或 `MacroSearch v4.3 / v4.3-MP`）开展公平配对镜像赛（自动计算 `WR`、`ΔVP ± SE`、`T`、`EF = (VP + 114) / T`，严格零暗信息泄漏）：
+
+### 接入路径 1（最推荐）：把外部 AI 接进 Arkos 配对镜像裁判机
+外部 AI 只需暴露一个 `POST /choose_action` 接口（拷贝模板 [`arkos_bot_api/examples/example_external_bot_server.py`](arkos_bot_api/examples/example_external_bot_server.py) 改 1 个函数），然后运行：
+```bash
+python -m arkos_bot_api.match_runner \
+  --arkos-model 1.9-universal --arkos-preset high \
+  --external-http http://127.0.0.1:9000/choose_action \
+  --external-name collinfeng-bot \
+  --deals 20 --ruleset marine --draft --maps map0,plana
+```
+
+### 接入路径 2：把 Arkos 当作标准 HTTP / UCI 引擎接入外部裁判机
+```bash
+# 启动 HTTP REST 引擎服务（默认 127.0.0.1:18800，提供 /sessions 与无状态 /act_from_history）
+python -m arkos_bot_api.server --model 1.9-universal --preset high --port 18800
+
+# 或以语言无关的 --stdio JSON-Lines 子进程接入（类似象棋 UCI / 围棋 GTP）
+python -m arkos_bot_api.server --stdio --model 1.8-omni-3b --preset high
+```
+完整双语协议规范、零泄漏观测字段清单、动作语义 Key 示例及客户端模板见：**[`arkos_bot_api/PROTOCOL.md`](arkos_bot_api/PROTOCOL.md)**。
+
+---
+
 ## 致谢与素材署名
-- 静态网页版及本地 UI 的参考站卡面、游戏图标与组件素材源自 [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN)（开源仓库 [Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)），完整清单与许可声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [	hird-party/](third-party/)。
+- 静态网页版及本地 UI 的参考站卡面、游戏图标与组件素材源自 [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN)（开源仓库 [Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)），完整清单与许可声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [third-party/](third-party/)。

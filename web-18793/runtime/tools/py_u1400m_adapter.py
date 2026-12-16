@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import random
 import sys
 from pathlib import Path
@@ -13,10 +14,24 @@ import torch
 from arknova import cards as an_cards, state as S
 
 TOOLS_DIR = Path(__file__).resolve().parent
-WORK_ROOT = TOOLS_DIR.parents[1]
-ARKNOVA_TRAINING_ROOT = WORK_ROOT.parents[1]
-ORACLE_ROOT = ARKNOVA_TRAINING_ROOT / "research" / "python-marine-draft-20261114"
-RS_ROOT = ARKNOVA_TRAINING_ROOT / "research" / "arknova-rs"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+ORACLE_ROOT = Path(
+    os.environ.get("ARKNOVA_ORACLE_ROOT")
+    or (
+        str(REPO_ROOT / "oracle" / "python-marine-draft")
+        if (REPO_ROOT / "oracle" / "python-marine-draft").is_dir()
+        else str(TOOLS_DIR.parents[3] / "research" / "python-marine-draft-20261114")
+    )
+)
+RS_ROOT = Path(
+    os.environ.get("ARKNOVA_RS_U19_V43_ROOT")
+    or os.environ.get("ARKNOVA_RS_ROOT")
+    or (
+        str(REPO_ROOT / "macro-search" / "v43-mp")
+        if (REPO_ROOT / "macro-search" / "v43-mp").is_dir()
+        else str(TOOLS_DIR.parents[3] / "research" / "arknova-rs")
+    )
+)
 
 _SPECIAL_HOUSING_KINDS = frozenset({"petting_zoo", "reptile_house", "aviary"})
 _INT_KEYS = frozenset({

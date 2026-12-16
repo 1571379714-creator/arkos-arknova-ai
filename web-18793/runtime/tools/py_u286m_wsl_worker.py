@@ -18,6 +18,12 @@ from typing import Any
 
 def _to_repo_root() -> Path:
     here = Path(__file__).resolve()
+    env_p = os.environ.get("ARKNOVA_ORACLE_ROOT")
+    if env_p:
+        return Path(env_p).expanduser().resolve()
+    bundled = here.parents[3] / "oracle" / "python-marine-draft"
+    if bundled.is_dir():
+        return bundled
     return here.parents[4] / "research" / "python-marine-draft-20261114"
 
 

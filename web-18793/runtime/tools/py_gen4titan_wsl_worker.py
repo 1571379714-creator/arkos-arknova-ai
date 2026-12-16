@@ -33,12 +33,27 @@ _OPT_OVERFLOW_RE = re.compile(r"M=(\d+)")
 
 def _default_research_roots() -> tuple[Path, Path]:
     here = Path(__file__).resolve()
-    base = here.parents[4] / "research"
-    return base / "python-marine-draft-20261114", base / "arknova-rs"
+    repo_root = here.parents[3]
+    env_oracle = os.environ.get("ARKNOVA_ORACLE_ROOT")
+    if env_oracle:
+        oracle = Path(env_oracle).expanduser().resolve()
+    elif (repo_root / "oracle" / "python-marine-draft").is_dir():
+        oracle = repo_root / "oracle" / "python-marine-draft"
+    else:
+        oracle = here.parents[4] / "research" / "python-marine-draft-20261114"
+    env_rs = os.environ.get("ARKNOVA_RS_U19_V43_ROOT") or os.environ.get("ARKNOVA_RS_ROOT")
+    if env_rs:
+        rs_repo = Path(env_rs).expanduser().resolve()
+    elif (repo_root / "macro-search" / "v43-mp").is_dir():
+        rs_repo = repo_root / "macro-search" / "v43-mp"
+    else:
+        rs_repo = here.parents[4] / "research" / "arknova-rs"
+    return oracle, rs_repo
 
 
 _COMMON_BASE: dict[str, Any] = {
     "kind": "macro",
+    "max_seats": 2,
     "endgame_proj_blend": 0.0,
     "halving_first_worlds": 0,
     "rollout_temp": 0.0,
@@ -248,17 +263,18 @@ def main() -> None:
     def_oracle, def_rs = _default_research_roots()
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--device", default="cuda", choices=("cuda", "cpu"))
+    parser.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--oracle-repo", default=str(def_oracle))
     parser.add_argument("--rs-repo", default=str(def_rs))
-    parser.add_argument(
-        "--arknova-rs-pkg",
-        default=os.environ.get(
-            "ARKNOVA_RS_V43_PKG",
-            os.environ.get("ARKNOVA_RS_V41_PKG", "/root/arknova-rs-v43/py_pkg"),
-        ),
+    def_pkg = (
+        os.environ.get("ARKNOVA_RS_U19_V43_PKG")
+        or os.environ.get("ARKNOVA_RS_V43_PKG")
+        or os.environ.get("ARKNOVA_RS_V41_PKG")
+        or os.environ.get("ARKOS_RS_PKG")
+        or str(def_rs / "pylibs")
     )
+    parser.add_argument("--arknova-rs-pkg", default=def_pkg)
     args = parser.parse_args()
 
     oracle_repo = Path(args.oracle_repo).resolve()
@@ -270,9 +286,12 @@ def main() -> None:
             sys.path.insert(0, p)
     rs_pkg = Path(args.arknova_rs_pkg)
     if not rs_pkg.is_dir():
-        rs_pkg = Path("/root/arknova-rs-v41/py_pkg")
+        for cand in (rs_repo / "pylibs", rs_repo / "py_pkg", Path("/root/arknova-rs-v43/py_pkg"), Path("/root/arknova-rs-v41/py_pkg")):
+            if cand.is_dir():
+                rs_pkg = cand
+                break
     if rs_pkg.is_dir():
-        rs_pkg_str = str(rs_pkg)
+        rs_pkg_str = str(rs_pkg.resolve())
         if rs_pkg_str in sys.path:
             sys.path.remove(rs_pkg_str)
         sys.path.insert(0, rs_pkg_str)
@@ -283,7 +302,10 @@ def main() -> None:
         except OSError:
             pass
 
-    if args.device == "cpu" and torch.get_num_threads() > 8:
+    eff_dev = str(args.device).lower()
+    if eff_dev == "auto" or (eff_dev == "cuda" and not torch.cuda.is_available()):
+        eff_dev = "cuda" if torch.cuda.is_available() else "cpu"
+    if eff_dev == "cpu" and torch.get_num_threads() > 8:
         torch.set_num_threads(8)
 
     import arknova_rs
@@ -299,7 +321,7 @@ def main() -> None:
     if not hasattr(arknova_rs, "MacroSearcher"):
         raise RuntimeError("arknova_rs 缺少 MacroSearcher，请先在隔离目录编译安装 v4.3 扩展")
 
-    device = torch.device(args.device)
+    device = torch.device(eff_dev)
     is_cuda = device.type == "cuda"
     max_bs = 2048 if is_cuda else 512
     use_packed = hasattr(arknova_rs.MacroSearcher, "next_batch_into")

@@ -152,10 +152,30 @@ _PRESET_ALIASES = {
 
 def _default_research_roots() -> tuple[Path, Path, Path]:
     here = Path(__file__).resolve()
-    base = here.parents[4] / "research"
-    oracle = base / "python-marine-draft-20261114"
-    rs_repo = Path(os.environ.get("ARKNOVA_RS_U19_V43_ROOT", "/root/arknova-rs-u19-v43"))
-    rs_pkg = Path(os.environ.get("ARKNOVA_RS_U19_V43_PKG", str(rs_repo / "pylibs")))
+    repo_root = here.parents[3]
+    env_oracle = os.environ.get("ARKNOVA_ORACLE_ROOT")
+    if env_oracle:
+        oracle = Path(env_oracle).expanduser().resolve()
+    elif (repo_root / "oracle" / "python-marine-draft").is_dir():
+        oracle = repo_root / "oracle" / "python-marine-draft"
+    else:
+        oracle = here.parents[4] / "research" / "python-marine-draft-20261114"
+    env_rs = os.environ.get("ARKNOVA_RS_U19_V43_ROOT") or os.environ.get("ARKNOVA_RS_ROOT")
+    if env_rs:
+        rs_repo = Path(env_rs).expanduser().resolve()
+    elif (repo_root / "macro-search" / "v43-mp").is_dir():
+        rs_repo = repo_root / "macro-search" / "v43-mp"
+    else:
+        rs_repo = Path("/root/arknova-rs-u19-v43")
+    env_pkg = os.environ.get("ARKNOVA_RS_U19_V43_PKG") or os.environ.get("ARKOS_RS_PKG")
+    if env_pkg:
+        rs_pkg = Path(env_pkg).expanduser().resolve()
+    elif (rs_repo / "pylibs").is_dir():
+        rs_pkg = rs_repo / "pylibs"
+    elif (rs_repo / "py_pkg").is_dir():
+        rs_pkg = rs_repo / "py_pkg"
+    else:
+        rs_pkg = rs_repo / "pylibs"
     return oracle, rs_repo, rs_pkg
 
 
@@ -282,7 +302,7 @@ def main() -> None:
     def_oracle, def_rs, def_pkg = _default_research_roots()
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--device", default="cuda", choices=("cuda", "cpu"))
+    parser.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--workers", type=int, default=0)  # accepted for CLI backward compatibility
     parser.add_argument("--repo", default=str(def_oracle))
@@ -308,7 +328,10 @@ def main() -> None:
         except OSError:
             pass
 
-    if args.device == "cpu":
+    eff_dev = str(args.device).lower()
+    if eff_dev == "auto" or (eff_dev == "cuda" and not torch.cuda.is_available()):
+        eff_dev = "cuda" if torch.cuda.is_available() else "cpu"
+    if eff_dev == "cpu":
         torch.set_num_threads(max(1, min(int(args.threads), os.cpu_count() or 4)))
 
     import arknova_rs
@@ -320,7 +343,7 @@ def main() -> None:
     if not hasattr(arknova_rs, "MacroSearcher"):
         raise RuntimeError(f"arknova_rs 缺少 MacroSearcher（请检查隔离扩展 {rs_pkg}）")
 
-    device = torch.device(args.device)
+    device = torch.device(eff_dev)
     is_cuda = device.type == "cuda"
     use_bf16 = bool(is_cuda and torch.cuda.is_bf16_supported())
     max_bs = 2048 if is_cuda else 512
