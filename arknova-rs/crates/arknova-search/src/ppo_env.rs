@@ -21,7 +21,23 @@ pub enum SlotMode {
     /// Both Seat 0 and Seat 1 are controlled by the learner (`policy_id = 0`).
     SelfPlay,
     /// `learner_seat` (`0` or `1`) is controlled by learner (`0`); opponent seat uses `opp_id >= 1`.
-    VsOpponent { learner_seat: u8, opp_id: u8 },
+    /// `opp_snap_id` records the active opponent snapshot generation stamped when the episode started.
+    VsOpponent {
+        learner_seat: u8,
+        opp_id: u8,
+        opp_snap_id: u32,
+    },
+}
+
+/// Contiguous encoded slice metadata for one opponent group (`opp_id >= 1`) inside `opp_buf`.
+/// Within `[m_start..m_end)`, `option_owner` is group-local 0-based (`0..(n_end - n_start)`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct OppGroupSlice {
+    pub opp_id: u8,
+    pub n_start: usize,
+    pub n_end: usize,
+    pub m_start: usize,
+    pub m_end: usize,
 }
 
 /// Configuration for `PpoVecEnv`.
@@ -40,6 +56,8 @@ pub struct PpoEnvConfig {
     pub opp_map_pool: Vec<MapId>,
     pub opp_map_weights: Vec<f32>,
     pub asym_selfplay_prob: f32,
+    /// Maps excluded from asymmetric self-play (forced 100% mirror, never sampled as `m1`, e.g. Tier-S `Map0`/`PlanA`).
+    pub asym_excluded_maps: Vec<MapId>,
     /// Opt-in Track #4 realized break-income & development-potential auxiliary target capture.
     /// Default `false` -> zero overhead on standard runs.
     pub collect_inc_aux: bool,
@@ -61,6 +79,7 @@ impl Default for PpoEnvConfig {
             opp_map_pool: Vec::new(),
             opp_map_weights: Vec::new(),
             asym_selfplay_prob: 0.0,
+            asym_excluded_maps: Vec::new(),
             collect_inc_aux: false,
         }
     }
@@ -109,6 +128,7 @@ pub struct PpoAuditGame {
     pub is_selfplay: bool,
     pub learner_seat: u8,
     pub opp_id: u8,
+    pub opp_snap_id: u32,
     pub scores: [i32; 2],
     pub winners: Vec<u8>,
     pub decisions: u32,
@@ -138,6 +158,7 @@ pub struct InitialEncodeMeta {
     pub pack_o: usize,
     pub learner_slots: Vec<i32>,
     pub opp_slots: Vec<i32>,
+    pub opp_groups: Vec<OppGroupSlice>,
     pub actor: Vec<u8>,
     pub is_turn: Vec<u8>,
     pub crossed_opp_turn: Vec<u8>,
@@ -189,6 +210,7 @@ pub struct StepMeta {
     pub pack_o: usize,
     pub learner_slots: Vec<i32>,
     pub opp_slots: Vec<i32>,
+    pub opp_groups: Vec<OppGroupSlice>,
     pub next_actor: Vec<u8>,
     pub next_is_turn: Vec<u8>,
     pub next_crossed_opp_turn: Vec<u8>,
@@ -502,38 +524,50 @@ impl PpoSlot {
         .unwrap_or_else(|| Self::pick_map(slot_id, game_seq, &cfg.map_pool));
         match mode {
             SlotMode::SelfPlay => {
-                if cfg.asym_selfplay_prob > 0.0 && cfg.map_pool.len() > 1 {
-                    let h1 = Self::mix_u64(
-                        cfg.base_seed
-                            ^ ((slot_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-                            ^ (game_seq.wrapping_mul(0xD1B5_4A32_D192_ED03)),
-                    );
-                    let u = ((h1 >> 40) as f32) * (1.0 / ((1u64 << 24) as f32));
-                    if u < cfg.asym_selfplay_prob {
-                        if cfg.map_weights.len() == cfg.map_pool.len() {
-                            for k in 0u64..8 {
-                                if let Some(m1) = Self::pick_weighted_map(
-                                    &cfg.map_pool,
-                                    &cfg.map_weights,
-                                    cfg.base_seed ^ k.wrapping_mul(0x94D0_49BB_1331_11EB),
-                                    slot_id,
-                                    game_seq,
-                                    0xBF58_476D_1CE4_E5B9,
-                                ) {
-                                    if m1 != base_map {
-                                        return [base_map, m1];
+                if cfg.asym_selfplay_prob > 0.0
+                    && cfg.map_pool.len() > 1
+                    && !cfg.asym_excluded_maps.contains(&base_map)
+                {
+                    let eligible_cnt = cfg
+                        .map_pool
+                        .iter()
+                        .filter(|m| **m != base_map && !cfg.asym_excluded_maps.contains(m))
+                        .count();
+                    if eligible_cnt > 0 {
+                        let h1 = Self::mix_u64(
+                            cfg.base_seed
+                                ^ ((slot_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                                ^ (game_seq.wrapping_mul(0xD1B5_4A32_D192_ED03)),
+                        );
+                        let u = ((h1 >> 40) as f32) * (1.0 / ((1u64 << 24) as f32));
+                        if u < cfg.asym_selfplay_prob {
+                            if cfg.map_weights.len() == cfg.map_pool.len() {
+                                for k in 0u64..16 {
+                                    if let Some(m1) = Self::pick_weighted_map(
+                                        &cfg.map_pool,
+                                        &cfg.map_weights,
+                                        cfg.base_seed ^ k.wrapping_mul(0x94D0_49BB_1331_11EB),
+                                        slot_id,
+                                        game_seq,
+                                        0xBF58_476D_1CE4_E5B9,
+                                    ) {
+                                        if m1 != base_map && !cfg.asym_excluded_maps.contains(&m1) {
+                                            return [base_map, m1];
+                                        }
                                     }
                                 }
                             }
+                            let h2 = Self::mix_u64(h1 ^ 0xA076_1D64_78BD_642F);
+                            let pick_ord = (h2 as usize) % eligible_cnt;
+                            let m1 = cfg
+                                .map_pool
+                                .iter()
+                                .copied()
+                                .filter(|m| *m != base_map && !cfg.asym_excluded_maps.contains(m))
+                                .nth(pick_ord)
+                                .unwrap();
+                            return [base_map, m1];
                         }
-                        let h2 = Self::mix_u64(h1 ^ 0xA076_1D64_78BD_642F);
-                        let n = cfg.map_pool.len();
-                        let m0_idx =
-                            ((slot_id as u64).wrapping_add(game_seq.saturating_sub(1)) as usize)
-                                % n;
-                        let off = 1 + ((h2 as usize) % (n - 1));
-                        let m1 = cfg.map_pool[(m0_idx + off) % n];
-                        return [base_map, m1];
                     }
                 }
                 [base_map, base_map]
@@ -607,6 +641,7 @@ impl PpoSlot {
             SlotMode::VsOpponent {
                 learner_seat,
                 opp_id,
+                ..
             } => {
                 if actor == learner_seat {
                     0
@@ -629,12 +664,13 @@ impl PpoSlot {
         } else {
             engine::winners(&self.state).to_vec()
         };
-        let (is_selfplay, learner_seat, opp_id) = match self.mode {
-            SlotMode::SelfPlay => (true, 0, 0),
+        let (is_selfplay, learner_seat, opp_id, opp_snap_id) = match self.mode {
+            SlotMode::SelfPlay => (true, 0, 0, 0),
             SlotMode::VsOpponent {
                 learner_seat,
                 opp_id,
-            } => (false, learner_seat, opp_id),
+                opp_snap_id,
+            } => (false, learner_seat, opp_id, opp_snap_id),
         };
         if self.audits.len() >= MAX_AUDITS_PER_SLOT {
             self.audits.remove(0);
@@ -648,6 +684,7 @@ impl PpoSlot {
             is_selfplay,
             learner_seat,
             opp_id,
+            opp_snap_id,
             scores,
             winners,
             decisions: self.game_decisions,
@@ -659,20 +696,41 @@ impl PpoSlot {
         });
     }
 
-    fn reset_game(&mut self, cfg: &PpoEnvConfig, data: &GameData) {
+    fn reset_game(&mut self, cfg: &PpoEnvConfig, opp_snap_ids: &[u32; 256], data: &GameData) {
         self.game_seq += 1;
         self.episode_id = self.episode_id.wrapping_add(self.n_envs as u64);
         if let Some(nm) = self.next_mode.take() {
-            self.mode = nm;
+            self.mode = match nm {
+                SlotMode::SelfPlay => SlotMode::SelfPlay,
+                SlotMode::VsOpponent {
+                    learner_seat,
+                    opp_id,
+                    opp_snap_id,
+                } => {
+                    let sid = if opp_snap_id != 0 {
+                        opp_snap_id
+                    } else {
+                        opp_snap_ids[opp_id as usize]
+                    };
+                    SlotMode::VsOpponent {
+                        learner_seat,
+                        opp_id,
+                        opp_snap_id: sid,
+                    }
+                }
+            };
         } else if let SlotMode::VsOpponent {
             learner_seat,
             opp_id,
+            ..
         } = self.mode
         {
-            // Alternate seats 50/50 on every reset for exact first/second-player symmetry!
+            // Alternate seats 50/50 on every reset for exact first/second-player symmetry,
+            // and stamp the latest active `opp_snap_id` for zero-contamination WR attribution!
             self.mode = SlotMode::VsOpponent {
                 learner_seat: 1 - learner_seat,
                 opp_id,
+                opp_snap_id: opp_snap_ids[opp_id as usize],
             };
         }
         self.game_seed = Self::derive_seed(cfg.base_seed, self.slot_id, self.game_seq);
@@ -692,6 +750,7 @@ impl PpoSlot {
         &mut self,
         action_idx: usize,
         cfg: &PpoEnvConfig,
+        opp_snap_ids: &[u32; 256],
         data: &GameData,
     ) -> SlotStepOutcome {
         let max_decisions = cfg.max_decisions;
@@ -762,7 +821,7 @@ impl PpoSlot {
                 let faux = extract_final_aux(&self.state);
                 self.total_games += 1;
                 self.push_audit(false, data);
-                self.reset_game(cfg, data);
+                self.reset_game(cfg, opp_snap_ids, data);
                 SlotStepOutcome::Learner(LearnerStepOut {
                     slot_id: self.slot_id as i32,
                     actor,
@@ -780,7 +839,7 @@ impl PpoSlot {
                 self.total_games += 1;
                 self.truncated_games += 1;
                 self.push_audit(true, data);
-                self.reset_game(cfg, data);
+                self.reset_game(cfg, opp_snap_ids, data);
                 SlotStepOutcome::Learner(LearnerStepOut {
                     slot_id: self.slot_id as i32,
                     actor,
@@ -853,7 +912,7 @@ impl PpoSlot {
                 };
                 self.total_games += 1;
                 self.push_audit(false, data);
-                self.reset_game(cfg, data);
+                self.reset_game(cfg, opp_snap_ids, data);
                 SlotStepOutcome::Opp { delayed: dt, opp_break }
             } else if is_trunc {
                 let dt = if self.has_open_learner_step {
@@ -872,7 +931,7 @@ impl PpoSlot {
                 self.total_games += 1;
                 self.truncated_games += 1;
                 self.push_audit(true, data);
-                self.reset_game(cfg, data);
+                self.reset_game(cfg, opp_snap_ids, data);
                 SlotStepOutcome::Opp { delayed: dt, opp_break }
             } else {
                 self.options = tr.options;
@@ -883,7 +942,7 @@ impl PpoSlot {
     }
 }
 
-fn compute_pool_modes(n_envs: usize, pool_fraction: f32) -> Vec<SlotMode> {
+fn compute_pool_modes(n_envs: usize, pool_fraction: f32, opp_snap_id: u32) -> Vec<SlotMode> {
     let frac = pool_fraction.clamp(0.0, 1.0);
     let n_opp = ((n_envs as f32) * frac).round() as usize;
     let n_sp = n_envs.saturating_sub(n_opp);
@@ -895,10 +954,122 @@ fn compute_pool_modes(n_envs: usize, pool_fraction: f32) -> Vec<SlotMode> {
             modes.push(SlotMode::VsOpponent {
                 learner_seat: ((i - n_sp) % 2) as u8,
                 opp_id: 1,
+                opp_snap_id,
             });
         }
     }
     modes
+}
+
+/// Deterministically assign slots to multiple `opp_id >= 1` groups (remainder = `SelfPlay`),
+/// alternating `learner_seat` 50/50 within each group. `opp_snap_id=0` defers snap stamping to reset time
+/// unless `immediate=true`, in which case `opp_snap_ids[opp_id]` is stamped directly.
+fn compute_group_modes(
+    n_envs: usize,
+    groups: &[(u8, f32)],
+    opp_snap_ids: &[u32; 256],
+    immediate: bool,
+) -> Result<Vec<SlotMode>, PpoError> {
+    let mut counts: Vec<(u8, usize)> = Vec::with_capacity(groups.len());
+    let mut total_opp: usize = 0;
+    for &(oid, frac) in groups {
+        if oid == 0 {
+            return Err(PpoError::InvalidState(
+                "group opp_id must be >= 1 (0 is reserved for learner)".to_string(),
+            ));
+        }
+        let f = frac.clamp(0.0, 1.0);
+        if f <= 0.0 {
+            continue;
+        }
+        let mut n_g = ((n_envs as f32) * f).round() as usize;
+        if n_g == 0 && f > 0.0 {
+            n_g = 1;
+        }
+        if total_opp + n_g > n_envs {
+            n_g = n_envs.saturating_sub(total_opp);
+        }
+        if n_g > 0 {
+            counts.push((oid, n_g));
+            total_opp += n_g;
+        }
+    }
+    let n_sp = n_envs.saturating_sub(total_opp);
+    let mut modes = Vec::with_capacity(n_envs);
+    for _ in 0..n_sp {
+        modes.push(SlotMode::SelfPlay);
+    }
+    for (oid, n_g) in counts {
+        let sid = if immediate {
+            opp_snap_ids[oid as usize]
+        } else {
+            0
+        };
+        for j in 0..n_g {
+            modes.push(SlotMode::VsOpponent {
+                learner_seat: (j % 2) as u8,
+                opp_id: oid,
+                opp_snap_id: sid,
+            });
+        }
+    }
+    Ok(modes)
+}
+
+/// Compute contiguous `opp_id` slice boundaries and rewrite `opp_opt_buf.option_owner`
+/// in-place to group-local 0-based indices `[0..(n_end - n_start))` for every group.
+/// Precondition: `opp_slot_indices` is sorted by `(active_policy(), slot_id)`.
+fn finalize_opp_groups(
+    slots: &[PpoSlot],
+    opp_slot_indices: &[usize],
+    opp_opt_buf: &mut PackedOptionBuffers<'_>,
+) -> Vec<OppGroupSlice> {
+    let n_o = opp_slot_indices.len();
+    if n_o == 0 {
+        return Vec::new();
+    }
+    let mut groups: Vec<OppGroupSlice> = Vec::new();
+    let mut m_cursor = 0usize;
+    let mut g_start_n = 0usize;
+    let mut g_start_m = 0usize;
+    let mut cur_id = slots[opp_slot_indices[0]].active_policy();
+
+    for (i, &si) in opp_slot_indices.iter().enumerate() {
+        let pid = slots[si].active_policy();
+        if pid != cur_id {
+            if g_start_n > 0 {
+                let shift = g_start_n as i32;
+                for o in &mut opp_opt_buf.owner[g_start_m..m_cursor] {
+                    *o -= shift;
+                }
+            }
+            groups.push(OppGroupSlice {
+                opp_id: cur_id,
+                n_start: g_start_n,
+                n_end: i,
+                m_start: g_start_m,
+                m_end: m_cursor,
+            });
+            cur_id = pid;
+            g_start_n = i;
+            g_start_m = m_cursor;
+        }
+        m_cursor += opp_opt_buf.counts[i] as usize;
+    }
+    if g_start_n > 0 {
+        let shift = g_start_n as i32;
+        for o in &mut opp_opt_buf.owner[g_start_m..m_cursor] {
+            *o -= shift;
+        }
+    }
+    groups.push(OppGroupSlice {
+        opp_id: cur_id,
+        n_start: g_start_n,
+        n_end: n_o,
+        m_start: g_start_m,
+        m_end: m_cursor,
+    });
+    groups
 }
 
 /// Multi-core zero-copy vectorized PPO environment with fused single-barrier `step + encode`.
@@ -907,7 +1078,10 @@ pub struct PpoVecEnv {
     pool: rayon::ThreadPool,
     slots: Vec<PpoSlot>,
     cur_learner_slots: Vec<usize>,
+    /// Sorted by `(active_policy(), slot_id)` so each `opp_id` occupies a contiguous slice in `opp_buf`.
     cur_opp_slots: Vec<usize>,
+    /// Per-`opp_id` current snapshot generation stamped onto newly reset `VsOpponent` episodes.
+    opp_snap_ids: [u32; 256],
     /// Saved `StepMeta` if `step_and_encode_*` stepped envs then hit `BufferTooSmall`; retrying
     /// `step_and_encode_*` with a resized buffer re-encodes WITHOUT double-stepping!
     pending_overflow_meta: Option<StepMeta>,
@@ -920,7 +1094,8 @@ impl PpoVecEnv {
             .num_threads(cfg.num_threads.max(1))
             .build()
             .expect("failed to build PpoVecEnv rayon threadpool");
-        let modes = compute_pool_modes(cfg.n_envs, cfg.pool_fraction);
+        let opp_snap_ids = [0u32; 256];
+        let modes = compute_pool_modes(cfg.n_envs, cfg.pool_fraction, 0);
         let slots: Vec<PpoSlot> = pool.install(|| {
             (0..cfg.n_envs)
                 .into_par_iter()
@@ -934,6 +1109,7 @@ impl PpoVecEnv {
             slots,
             cur_learner_slots: Vec::with_capacity(n_envs),
             cur_opp_slots: Vec::with_capacity(n_envs),
+            opp_snap_ids,
             pending_overflow_meta: None,
         };
         env.refresh_partitions();
@@ -956,12 +1132,37 @@ impl PpoVecEnv {
         self.cfg.opp_map_weights = weights;
     }
 
+    pub fn set_asym_selfplay_prob(&mut self, prob: f32) {
+        self.cfg.asym_selfplay_prob = prob.clamp(0.0, 1.0);
+    }
+
+    pub fn set_asym_excluded_maps(&mut self, maps: Vec<MapId>) {
+        self.cfg.asym_excluded_maps = maps;
+    }
+
+    /// Record the live snapshot generation `snap_id` for `opp_id` (applied automatically on future
+    /// episode resets so mid-game rotations NEVER contaminate WR attribution!).
+    pub fn set_opp_snap_id(&mut self, opp_id: u8, snap_id: u32) {
+        self.opp_snap_ids[opp_id as usize] = snap_id;
+    }
+
     pub fn num_learner_slots(&self) -> usize {
         self.cur_learner_slots.len()
     }
 
     pub fn num_opp_slots(&self) -> usize {
         self.cur_opp_slots.len()
+    }
+
+    /// True iff ANY slot is currently in `VsOpponent` mode OR has a pending `VsOpponent` `next_mode`.
+    /// Unlike `num_opp_slots()` (which only counts opponent-to-move slots on the current tick),
+    /// this remains `true` on ticks where all in-flight `VsOpponent` slots are learner-to-move so
+    /// the collector keeps routing through `step_and_encode_dual_into` until episodes drain cleanly.
+    pub fn has_vs_opponent_slots(&self) -> bool {
+        self.slots.iter().any(|s| {
+            !matches!(s.mode, SlotMode::SelfPlay)
+                || matches!(s.next_mode, Some(SlotMode::VsOpponent { .. }))
+        })
     }
 
     fn refresh_partitions(&mut self) {
@@ -974,15 +1175,36 @@ impl PpoVecEnv {
                 self.cur_opp_slots.push(i);
             }
         }
+        // Sort opponent slots by `(opp_id, slot_id)` for zero-copy contiguous per-group CSR slices.
+        self.cur_opp_slots
+            .sort_unstable_by_key(|&si| (self.slots[si].active_policy(), si));
     }
 
     /// Update the fraction of `VsOpponent` slots (`immediate=false` applies cleanly on next reset;
     /// `immediate=true` updates active modes right away — call `encode_initial_into` afterward).
     pub fn set_pool_fraction(&mut self, pool_fraction: f32, immediate: bool) {
         self.cfg.pool_fraction = pool_fraction.clamp(0.0, 1.0);
-        let modes = compute_pool_modes(self.cfg.n_envs, self.cfg.pool_fraction);
+        let sid = if immediate { self.opp_snap_ids[1] } else { 0 };
+        let modes = compute_pool_modes(self.cfg.n_envs, self.cfg.pool_fraction, sid);
         self.set_slot_modes(&modes, immediate)
             .expect("internal modes len mismatch");
+    }
+
+    /// Configure simultaneous multi-group `VsOpponent` fractions (e.g. `[(1, 0.20), (2, 0.10)]`),
+    /// remainder = `SelfPlay`.
+    pub fn set_group_fractions(
+        &mut self,
+        groups: &[(u8, f32)],
+        immediate: bool,
+    ) -> Result<(), PpoError> {
+        let modes = compute_group_modes(self.cfg.n_envs, groups, &self.opp_snap_ids, immediate)?;
+        let total_opp: f32 = groups
+            .iter()
+            .map(|&(_, f)| f.clamp(0.0, 1.0))
+            .sum::<f32>()
+            .clamp(0.0, 1.0);
+        self.cfg.pool_fraction = total_opp;
+        self.set_slot_modes(&modes, immediate)
     }
 
     /// Explicit per-slot mode configuration.
@@ -994,7 +1216,19 @@ impl PpoVecEnv {
                 self.slots.len()
             )));
         }
-        for (slot, &m) in self.slots.iter_mut().zip(modes.iter()) {
+        for (slot, &m_in) in self.slots.iter_mut().zip(modes.iter()) {
+            let m = match m_in {
+                SlotMode::VsOpponent {
+                    learner_seat,
+                    opp_id,
+                    opp_snap_id,
+                } if immediate && opp_snap_id == 0 => SlotMode::VsOpponent {
+                    learner_seat,
+                    opp_id,
+                    opp_snap_id: self.opp_snap_ids[opp_id as usize],
+                },
+                other => other,
+            };
             if immediate {
                 slot.mode = m;
                 slot.next_mode = None;
@@ -1006,6 +1240,57 @@ impl PpoVecEnv {
             self.refresh_partitions();
         }
         Ok(())
+    }
+
+    /// Cleanly reset a specified subset of slot indices (e.g. for zero-bias env staggering),
+    /// refreshing learner/opponent partitions. Does NOT push completed audits or increment game stats.
+    pub fn reset_slots(&mut self, slot_indices: &[usize], data: &GameData) -> Result<(), PpoError> {
+        let n = self.slots.len();
+        for &si in slot_indices {
+            if si >= n {
+                return Err(PpoError::InvalidState(format!(
+                    "reset_slots index {si} out of range [0, {n})"
+                )));
+            }
+        }
+        let cfg = &self.cfg;
+        let snap_ids = &self.opp_snap_ids;
+        if slot_indices.len() >= 32 {
+            // Deduplicate via boolean mask so Rayon parallel mut iteration has zero aliasing.
+            let mut mask = vec![false; n];
+            for &si in slot_indices {
+                mask[si] = true;
+            }
+            self.pool.install(|| {
+                self.slots
+                    .par_iter_mut()
+                    .enumerate()
+                    .for_each(|(i, slot)| {
+                        if mask[i] {
+                            slot.reset_game(cfg, snap_ids, data);
+                        }
+                    });
+            });
+        } else {
+            for &si in slot_indices {
+                self.slots[si].reset_game(cfg, snap_ids, data);
+            }
+        }
+        self.pending_overflow_meta = None;
+        self.refresh_partitions();
+        Ok(())
+    }
+
+    /// Zero all cumulative counters and drop all pending audits (call after warmup staggering).
+    pub fn reset_stats(&mut self) {
+        for s in &mut self.slots {
+            s.total_decisions = 0;
+            s.total_learner_decisions = 0;
+            s.total_opp_decisions = 0;
+            s.total_games = 0;
+            s.truncated_games = 0;
+            s.audits.clear();
+        }
     }
 
     pub fn take_pending_step_meta(&mut self) -> Option<StepMeta> {
@@ -1051,7 +1336,7 @@ impl PpoVecEnv {
             ));
         }
 
-        let (l_res, o_res) = self.pool.install(|| -> Result<_, PpoError> {
+        let (l_res, o_res, opp_groups) = self.pool.install(|| -> Result<_, PpoError> {
             let l_items: Vec<(&GameState, &[ActionKey])> = self
                 .cur_learner_slots
                 .iter()
@@ -1066,22 +1351,27 @@ impl PpoVecEnv {
             )
             .map_err(PpoError::BufferTooSmall)?;
 
-            let or = if let Some((osb, oob)) = opp_bufs {
+            let (or, og) = if let Some((osb, oob)) = opp_bufs {
                 let o_items: Vec<(&GameState, &[ActionKey])> = self
                     .cur_opp_slots
                     .iter()
                     .map(|&si| (&self.slots[si].state, self.slots[si].options.as_slice()))
                     .collect();
-                encode_batch_packed_into(&o_items, o_cfg, data, osb, Some(oob))
-                    .map_err(PpoError::BufferTooSmall)?
+                let res = encode_batch_packed_into(&o_items, o_cfg, data, osb, Some(oob))
+                    .map_err(PpoError::BufferTooSmall)?;
+                let groups = finalize_opp_groups(&self.slots, &self.cur_opp_slots, oob);
+                (res, groups)
             } else {
-                arknova_encode::PackedEncodeResult {
-                    batch_size: 0,
-                    total_options: 0,
-                    pack_len: 1,
-                }
+                (
+                    arknova_encode::PackedEncodeResult {
+                        batch_size: 0,
+                        total_options: 0,
+                        pack_len: 1,
+                    },
+                    Vec::new(),
+                )
             };
-            Ok((lr, or))
+            Ok((lr, or, og))
         })?;
 
         let n_l = self.cur_learner_slots.len();
@@ -1127,6 +1417,7 @@ impl PpoVecEnv {
             pack_o: o_res.pack_len,
             learner_slots,
             opp_slots,
+            opp_groups,
             actor,
             is_turn,
             crossed_opp_turn,
@@ -1258,6 +1549,7 @@ impl PpoVecEnv {
         }
 
         let cfg = &self.cfg;
+        let snap_ids = &self.opp_snap_ids;
         let l_cfg = self.learner_enc_cfg();
 
         let (outcomes, enc_res) = self.pool.install(|| {
@@ -1265,7 +1557,7 @@ impl PpoVecEnv {
                 .slots
                 .par_iter_mut()
                 .enumerate()
-                .map(|(i, slot)| slot.step_one(actions[i] as usize, cfg, data))
+                .map(|(i, slot)| slot.step_one(actions[i] as usize, cfg, snap_ids, data))
                 .collect();
 
             let any_opp = self.slots.iter().any(|s| s.active_policy() != 0);
@@ -1355,10 +1647,11 @@ impl PpoVecEnv {
                     opp_state_buf,
                     Some(opp_opt_buf),
                 )?;
-                Ok::<_, String>((lr, or))
+                let og = finalize_opp_groups(&self.slots, &self.cur_opp_slots, opp_opt_buf);
+                Ok::<_, String>((lr, or, og))
             });
             return match dual_res {
-                Ok((lr, or)) => {
+                Ok((lr, or, og)) => {
                     let mut meta = self.pending_overflow_meta.take().unwrap();
                     meta.n_l = lr.batch_size;
                     meta.m_l = lr.total_options;
@@ -1366,6 +1659,7 @@ impl PpoVecEnv {
                     meta.n_o = or.batch_size;
                     meta.m_o = or.total_options;
                     meta.pack_o = or.pack_len;
+                    meta.opp_groups = og;
                     Ok(meta)
                 }
                 Err(msg) => Err(PpoError::BufferTooSmall(msg)),
@@ -1408,13 +1702,14 @@ impl PpoVecEnv {
         }
 
         let cfg = &self.cfg;
+        let snap_ids = &self.opp_snap_ids;
 
         let (outcomes, new_l_slots, new_o_slots, enc_res) = self.pool.install(|| {
             let outcomes: Vec<SlotStepOutcome> = self
                 .slots
                 .par_iter_mut()
                 .enumerate()
-                .map(|(i, slot)| slot.step_one(slot_actions[i], cfg, data))
+                .map(|(i, slot)| slot.step_one(slot_actions[i], cfg, snap_ids, data))
                 .collect();
 
             let mut new_l = Vec::with_capacity(self.slots.len());
@@ -1426,6 +1721,8 @@ impl PpoVecEnv {
                     new_o.push(i);
                 }
             }
+            // Group opponent slots contiguously by `(opp_id, slot_id)` for zero-copy per-group slicing.
+            new_o.sort_unstable_by_key(|&si| (self.slots[si].active_policy(), si));
 
             let l_items: Vec<(&GameState, &[ActionKey])> = new_l
                 .iter()
@@ -1452,7 +1749,10 @@ impl PpoVecEnv {
                         opp_state_buf,
                         Some(opp_opt_buf),
                     )
-                    .map(|or| (lr, or))
+                    .map(|or| {
+                        let og = finalize_opp_groups(&self.slots, &new_o, opp_opt_buf);
+                        (lr, or, og)
+                    })
                 }
                 Err(e) => Err(e),
             };
@@ -1464,13 +1764,14 @@ impl PpoVecEnv {
         let mut meta = self.assemble_step_meta(outcomes);
 
         match enc_res {
-            Ok((lr, or)) => {
+            Ok((lr, or, og)) => {
                 meta.n_l = lr.batch_size;
                 meta.m_l = lr.total_options;
                 meta.pack_l = lr.pack_len;
                 meta.n_o = or.batch_size;
                 meta.m_o = or.total_options;
                 meta.pack_o = or.pack_len;
+                meta.opp_groups = og;
                 Ok(meta)
             }
             Err(msg) => {
@@ -1600,6 +1901,7 @@ impl PpoVecEnv {
             pack_o: 1,
             learner_slots,
             opp_slots,
+            opp_groups: Vec::new(),
             next_actor,
             next_is_turn,
             next_crossed_opp_turn,
@@ -2158,5 +2460,171 @@ mod tests {
         assert!(total_breaks >= 20, "expected >= 20 breaks across 25 maps, got {total_breaks}");
         assert!(pos_inc_breaks >= 15);
         assert!(done_with_appeal >= 8);
+    }
+
+    #[test]
+    fn ppo_grouped_csr_opp_slices_snap_id_and_reset_slots() {
+        let gd = game_data();
+        let n = 32;
+        let cfg = PpoEnvConfig {
+            n_envs: n,
+            base_seed: 909090,
+            num_threads: 4,
+            v18_housing: true,
+            privileged: true,
+            pool_fraction: 0.0,
+            max_decisions: 2500,
+            use_py_rng: false,
+            map_pool: MapId::ALL_25.to_vec(),
+            map_weights: MapId::family_balanced_weights(&MapId::ALL_25),
+            ..Default::default()
+        };
+        let mut env = PpoVecEnv::new(cfg, gd);
+        env.set_opp_snap_id(1, 7);
+        env.set_opp_snap_id(2, 99);
+        env.set_group_fractions(&[(1, 0.25), (2, 0.25)], true)
+            .unwrap();
+
+        let mut l_bufs = OwnedBufs::new(n, n * 96, true, true);
+        let mut o_bufs = OwnedBufs::new(n, n * 96, true, false);
+        let init = {
+            let (mut lsb, mut lob) = l_bufs.as_parts();
+            let (mut osb, mut oob) = o_bufs.as_parts();
+            env.encode_initial_into(&mut lsb, &mut lob, Some((&mut osb, &mut oob)), gd)
+                .unwrap()
+        };
+        assert_eq!(init.n_l + init.n_o, n);
+        assert!(init.opp_groups.len() >= 1);
+        // Verify contiguous slices and exact group-local 0-based `owner`
+        let mut prev_n_end = 0usize;
+        let mut prev_m_end = 0usize;
+        for g in &init.opp_groups {
+            assert_eq!(g.n_start, prev_n_end);
+            assert_eq!(g.m_start, prev_m_end);
+            assert!(g.n_end > g.n_start);
+            assert!(g.m_end > g.m_start);
+            let n_g = (g.n_end - g.n_start) as i32;
+            let mut m_chk = g.m_start;
+            for local_i in 0..n_g {
+                let cnt = o_bufs.counts[g.n_start + local_i as usize] as usize;
+                for k in 0..cnt {
+                    assert_eq!(o_bufs.owner[m_chk + k], local_i);
+                }
+                m_chk += cnt;
+            }
+            assert_eq!(m_chk, g.m_end);
+            prev_n_end = g.n_end;
+            prev_m_end = g.m_end;
+        }
+        assert_eq!(prev_n_end, init.n_o);
+        assert_eq!(prev_m_end, init.m_o);
+
+        // Step 10 ticks then reset half the slots cleanly
+        let mut cur_n_l = init.n_l;
+        let mut cur_n_o = init.n_o;
+        for _ in 0..10 {
+            let l_acts = vec![0i32; cur_n_l];
+            let o_acts = vec![0i32; cur_n_o];
+            let meta = {
+                let (mut lsb, mut lob) = l_bufs.as_parts();
+                let (mut osb, mut oob) = o_bufs.as_parts();
+                env.step_and_encode_dual_into(
+                    &l_acts, &o_acts, &mut lsb, &mut lob, &mut osb, &mut oob, gd,
+                )
+                .unwrap()
+            };
+            let mut p_n = 0usize;
+            let mut p_m = 0usize;
+            for g in &meta.opp_groups {
+                assert_eq!(g.n_start, p_n);
+                assert_eq!(g.m_start, p_m);
+                let n_g = (g.n_end - g.n_start) as i32;
+                for &ow in &o_bufs.owner[g.m_start..g.m_end] {
+                    assert!(ow >= 0 && ow < n_g);
+                }
+                p_n = g.n_end;
+                p_m = g.m_end;
+            }
+            assert_eq!(p_n, meta.n_o);
+            assert_eq!(p_m, meta.m_o);
+            cur_n_l = meta.n_l;
+            cur_n_o = meta.n_o;
+        }
+        assert!(env.stats().total_decisions > 0);
+        // Bump snap_id for group 1 and reset even slots
+        env.set_opp_snap_id(1, 8);
+        let even_slots: Vec<usize> = (0..n).step_by(2).collect();
+        env.reset_slots(&even_slots, gd).unwrap();
+        env.reset_stats();
+        assert_eq!(env.stats().total_decisions, 0);
+        assert_eq!(env.stats().total_games, 0);
+        assert_eq!(env.stats().pending_audits, 0);
+        for &si in &even_slots {
+            assert_eq!(env.slots[si].game_decisions, 0);
+            if let SlotMode::VsOpponent { opp_id: 1, opp_snap_id, .. } = env.slots[si].mode {
+                assert_eq!(opp_snap_id, 8);
+            }
+        }
+
+        // Verify `has_vs_opponent_slots()` stays true after deferred transition to empty groups
+        assert!(env.has_vs_opponent_slots());
+        env.set_group_fractions(&[], false).unwrap();
+        assert!(env.has_vs_opponent_slots());
+        env.set_group_fractions(&[], true).unwrap();
+        assert!(!env.has_vs_opponent_slots());
+
+        // Verify `set_slot_modes(..., immediate=true)` resolves opp_snap_id==0 from self.opp_snap_ids
+        env.set_opp_snap_id(1, 77);
+        let mut custom_modes = vec![SlotMode::SelfPlay; n];
+        custom_modes[0] = SlotMode::VsOpponent {
+            learner_seat: 0,
+            opp_id: 1,
+            opp_snap_id: 0,
+        };
+        env.set_slot_modes(&custom_modes, true).unwrap();
+        assert!(env.has_vs_opponent_slots());
+        assert_eq!(
+            env.slots[0].mode,
+            SlotMode::VsOpponent {
+                learner_seat: 0,
+                opp_id: 1,
+                opp_snap_id: 77
+            }
+        );
+    }
+
+    #[test]
+    fn ppo_asym_selfplay_excludes_tier_s_maps() {
+        let pool = MapId::ALL_25.to_vec();
+        let weights = MapId::family_balanced_weights(&pool);
+        let cfg = PpoEnvConfig {
+            base_seed: 20269999,
+            map_pool: pool,
+            map_weights: weights,
+            asym_selfplay_prob: 1.0,
+            asym_excluded_maps: vec![MapId::Map0, MapId::PlanA],
+            ..Default::default()
+        };
+        let mut saw_map0 = 0usize;
+        let mut saw_plana = 0usize;
+        let mut saw_asym = 0usize;
+        for slot in 0..256 {
+            for seq in 1..=20u64 {
+                let [m0, m1] = PpoSlot::pick_seat_maps(slot, seq, SlotMode::SelfPlay, &cfg);
+                if m0 == MapId::Map0 {
+                    assert_eq!(m1, MapId::Map0, "Map0 must stay 100% mirror!");
+                    saw_map0 += 1;
+                } else if m0 == MapId::PlanA {
+                    assert_eq!(m1, MapId::PlanA, "PlanA must stay 100% mirror!");
+                    saw_plana += 1;
+                } else {
+                    assert_ne!(m0, m1, "eligible non-excluded map must pair asymmetrically at p=1.0!");
+                    assert_ne!(m1, MapId::Map0, "excluded Map0 must never be sampled as m1!");
+                    assert_ne!(m1, MapId::PlanA, "excluded PlanA must never be sampled as m1!");
+                    saw_asym += 1;
+                }
+            }
+        }
+        assert!(saw_map0 > 50 && saw_plana > 50 && saw_asym > 1000);
     }
 }

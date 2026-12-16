@@ -22,8 +22,8 @@ pub use endgame::{
 pub use eval_match::{AgentSpec, AuditSeatStats, H2HGameResult, HeadToHeadRunner};
 pub use gumbel::{GumbelConfig, GumbelResult, GumbelSearch, SearchNode};
 pub use ppo_env::{
-    BootstrapMeta, DelayedTerminal, FinalAuxTargets, InitialEncodeMeta, OppBreakEvent, PpoAuditGame,
-    PpoEnvConfig, PpoError, PpoStats, PpoVecEnv, SlotMode, StepMeta,
+    BootstrapMeta, DelayedTerminal, FinalAuxTargets, InitialEncodeMeta, OppBreakEvent,
+    OppGroupSlice, PpoAuditGame, PpoEnvConfig, PpoError, PpoStats, PpoVecEnv, SlotMode, StepMeta,
 };
 pub use replay::{encode_sample_refs, ReplayBuffer, SampledBatch};
 

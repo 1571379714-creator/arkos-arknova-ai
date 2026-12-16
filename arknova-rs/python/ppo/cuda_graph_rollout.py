@@ -30,15 +30,33 @@ def _select_bucket(val: int, buckets: tuple[int, ...]) -> int | None:
 
 
 class CudaGraphRolloutRunner:
-    """Drop-in `forward_act` accelerator for PPO rollout (`need_value=True` and `need_value=False`)."""
+    """Drop-in `forward_act` accelerator for PPO rollout (`need_value=True` and `need_value=False`).
+
+    Supports sharing ONE global `graph_pool` AND ONE `capture_stream` across learner and all
+    heterogeneous `arch_sig` opponent runners (minimizing CUDA Graph workspace VRAM while keeping
+    stream capture/replay strictly race-free on the default stream).
+    Invariant: all replays execute sequentially on the default stream, and `_score_options`
+    immediately consumes `static_outs` into fresh output tensors before any other runner replays.
+    """
+
+    DEFAULT_BATCH_BUCKETS: tuple[int, ...] = (64, 128, 256, 384, 512, 768, 1024, 1280, 1536, 1792, 2048)
+
+    @staticmethod
+    def create_shared_resources(device: torch.device) -> tuple[Any, torch.cuda.Stream]:
+        """Allocate ONE `(graph_pool, capture_stream)` pair shared across learner + opp runners."""
+        if device.type != "cuda":
+            raise ValueError(f"create_shared_resources requires a CUDA device, got {device}")
+        return torch.cuda.graph_pool_handle(), torch.cuda.Stream(device=device)
 
     def __init__(
         self,
         model: Any,
-        batch_buckets: tuple[int, ...] = (128, 256, 512, 1024, 1536, 2048),
+        batch_buckets: tuple[int, ...] = DEFAULT_BATCH_BUCKETS,
         pack_buckets: tuple[int, ...] = (32, 48, 64, 80, 96, 112, 128, 160, 192),
         use_bf16: bool = True,
         warmup_iters: int = 3,
+        graph_pool: Any | None = None,
+        capture_stream: torch.cuda.Stream | None = None,
     ) -> None:
         self.model = model
         self.batch_buckets: tuple[int, ...] = tuple(sorted({int(x) for x in batch_buckets if int(x) > 0}))
@@ -47,6 +65,8 @@ class CudaGraphRolloutRunner:
         self.warmup_iters = max(1, int(warmup_iters))
         self.pad_slot_kind = int(getattr(model, "_n_set_slices", 8))
 
+        self._shared_graph_pool: Any | None = graph_pool
+        self._shared_capture_stream: torch.cuda.Stream | None = capture_stream
         self._graph_pools: dict[int, Any] = {}
         self._capture_streams: dict[int, torch.cuda.Stream] = {}
         self._buckets: dict[
@@ -185,13 +205,18 @@ class CudaGraphRolloutRunner:
 
             self._fill_static_bucket(sbuf, tbatch, b, pk, b_pad, pk_pad, include_priv)
 
-            if dev_idx not in self._capture_streams:
-                self._capture_streams[dev_idx] = torch.cuda.Stream(device=device)
-            if dev_idx not in self._graph_pools:
-                self._graph_pools[dev_idx] = torch.cuda.graph_pool_handle()
-
-            cap_stream = self._capture_streams[dev_idx]
-            pool = self._graph_pools[dev_idx]
+            if self._shared_capture_stream is not None:
+                cap_stream = self._shared_capture_stream
+            else:
+                if dev_idx not in self._capture_streams:
+                    self._capture_streams[dev_idx] = torch.cuda.Stream(device=device)
+                cap_stream = self._capture_streams[dev_idx]
+            if self._shared_graph_pool is not None:
+                pool = self._shared_graph_pool
+            else:
+                if dev_idx not in self._graph_pools:
+                    self._graph_pools[dev_idx] = torch.cuda.graph_pool_handle()
+                pool = self._graph_pools[dev_idx]
             cur_stream = torch.cuda.current_stream(device)
 
             cap_stream.wait_stream(cur_stream)

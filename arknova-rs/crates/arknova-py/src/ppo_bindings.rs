@@ -8,7 +8,8 @@ use arknova_core::data::game_data;
 use arknova_encode::{PackedOptionBuffers, PackedStateBuffers};
 use arknova_search::{
     BootstrapMeta, DelayedTerminal, FinalAuxTargets, InitialEncodeMeta, OppBreakEvent,
-    PpoAuditGame, PpoEnvConfig, PpoError, PpoVecEnv as RustPpoVecEnv, SlotMode, StepMeta,
+    OppGroupSlice, PpoAuditGame, PpoEnvConfig, PpoError, PpoVecEnv as RustPpoVecEnv, SlotMode,
+    StepMeta,
 };
 use numpy::{Element, PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadwriteArrayDyn};
 use pyo3::exceptions::{PyBufferError, PyKeyError, PyTypeError, PyValueError};
@@ -334,11 +335,23 @@ fn delayed_terminals_to_pylist<'py>(
     Ok(list)
 }
 
+fn opp_groups_to_pylist<'py>(
+    py: Python<'py>,
+    groups: Vec<OppGroupSlice>,
+) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    for g in groups {
+        list.append((g.opp_id, g.n_start, g.n_end, g.m_start, g.m_end))?;
+    }
+    Ok(list)
+}
+
 fn initial_meta_to_tuple<'py>(py: Python<'py>, m: InitialEncodeMeta) -> PyResult<StepTuple<'py>> {
     let d = PyDict::new(py);
     let n_l = m.n_l;
     d.set_item("learner_slots", PyArray1::from_vec(py, m.learner_slots))?;
     d.set_item("opp_slots", PyArray1::from_vec(py, m.opp_slots))?;
+    d.set_item("opp_groups", opp_groups_to_pylist(py, m.opp_groups)?)?;
     d.set_item("actor", PyArray1::from_vec(py, m.actor))?;
     d.set_item("is_turn", PyArray1::from_vec(py, m.is_turn))?;
     d.set_item(
@@ -417,6 +430,7 @@ fn step_meta_to_tuple<'py>(py: Python<'py>, m: StepMeta) -> PyResult<StepTuple<'
     let nxt = PyDict::new(py);
     nxt.set_item("learner_slots", PyArray1::from_vec(py, m.learner_slots))?;
     nxt.set_item("opp_slots", PyArray1::from_vec(py, m.opp_slots))?;
+    nxt.set_item("opp_groups", opp_groups_to_pylist(py, m.opp_groups)?)?;
     nxt.set_item("actor", PyArray1::from_vec(py, m.next_actor))?;
     nxt.set_item("is_turn", PyArray1::from_vec(py, m.next_is_turn))?;
     nxt.set_item(
@@ -445,6 +459,7 @@ fn audit_to_pydict<'py>(py: Python<'py>, g: PpoAuditGame) -> PyResult<Bound<'py,
     d.set_item("is_selfplay", g.is_selfplay)?;
     d.set_item("learner_seat", g.learner_seat)?;
     d.set_item("opp_id", g.opp_id)?;
+    d.set_item("opp_snap_id", g.opp_snap_id)?;
     d.set_item("scores", g.scores.to_vec())?;
     d.set_item("winners", g.winners)?;
     d.set_item("decisions", g.decisions)?;
@@ -493,7 +508,8 @@ impl PyPpoVecEnv {
         opp_map_weights=None,
         asym_selfplay_prob=0.0,
         map_weights=None,
-        collect_inc_aux=false
+        collect_inc_aux=false,
+        asym_excluded_maps=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -512,6 +528,7 @@ impl PyPpoVecEnv {
         asym_selfplay_prob: f32,
         map_weights: Option<Vec<f32>>,
         collect_inc_aux: bool,
+        asym_excluded_maps: Option<Vec<String>>,
     ) -> PyResult<Self> {
         if n_envs == 0 {
             return Err(PyValueError::new_err("n_envs must be > 0"));
@@ -522,6 +539,15 @@ impl PyPpoVecEnv {
                 Vec::new()
             } else {
                 crate::parse_map_pool(Some(om))?
+            }
+        } else {
+            Vec::new()
+        };
+        let parsed_asym_excl = if let Some(ae) = asym_excluded_maps {
+            if ae.is_empty() {
+                Vec::new()
+            } else {
+                crate::parse_map_pool(Some(ae))?
             }
         } else {
             Vec::new()
@@ -542,6 +568,7 @@ impl PyPpoVecEnv {
             opp_map_pool: parsed_opp_maps,
             opp_map_weights: parsed_opp_weights,
             asym_selfplay_prob,
+            asym_excluded_maps: parsed_asym_excl,
             collect_inc_aux,
         };
         let gd = game_data();
@@ -562,6 +589,10 @@ impl PyPpoVecEnv {
         self.inner.num_opp_slots()
     }
 
+    fn has_vs_opponent_slots(&self) -> bool {
+        self.inner.has_vs_opponent_slots()
+    }
+
     fn set_map_weights(&mut self, weights: Vec<f32>) {
         self.inner.set_map_weights(weights);
     }
@@ -570,9 +601,35 @@ impl PyPpoVecEnv {
         self.inner.set_opp_map_weights(weights);
     }
 
+    fn set_asym_selfplay_prob(&mut self, prob: f32) {
+        self.inner.set_asym_selfplay_prob(prob);
+    }
+
+    fn set_asym_excluded_maps(&mut self, maps: Vec<String>) -> PyResult<()> {
+        let parsed = if maps.is_empty() {
+            Vec::new()
+        } else {
+            crate::parse_map_pool(Some(maps))?
+        };
+        self.inner.set_asym_excluded_maps(parsed);
+        Ok(())
+    }
+
+    fn set_opp_snap_id(&mut self, opp_id: u8, snap_id: u32) {
+        self.inner.set_opp_snap_id(opp_id, snap_id);
+    }
+
     #[pyo3(signature = (pool_fraction, immediate=false))]
     fn set_pool_fraction(&mut self, pool_fraction: f32, immediate: bool) {
         self.inner.set_pool_fraction(pool_fraction, immediate);
+    }
+
+    /// Configure simultaneous multi-group `VsOpponent` fractions: `[(opp_id, frac), ...]`.
+    #[pyo3(signature = (groups, immediate=false))]
+    fn set_group_fractions(&mut self, groups: Vec<(u8, f32)>, immediate: bool) -> PyResult<()> {
+        self.inner
+            .set_group_fractions(&groups, immediate)
+            .map_err(map_ppo_err)
     }
 
     /// Set per-slot modes: `(0, _)` = SelfPlay, `(opp_id >= 1, learner_seat in {0, 1})` = VsOpponent.
@@ -591,12 +648,25 @@ impl PyPpoVecEnv {
                 parsed.push(SlotMode::VsOpponent {
                     learner_seat,
                     opp_id,
+                    opp_snap_id: 0,
                 });
             }
         }
         self.inner
             .set_slot_modes(&parsed, immediate)
             .map_err(map_ppo_err)
+    }
+
+    /// Reset a specific list of slot indices cleanly (for zero-bias env staggering).
+    fn reset_slots(&mut self, py: Python<'_>, slot_indices: Vec<usize>) -> PyResult<()> {
+        let gd = game_data();
+        py.detach(|| self.inner.reset_slots(&slot_indices, gd))
+            .map_err(map_ppo_err)
+    }
+
+    /// Zero all cumulative counters and drop all pending audits (call after warmup staggering).
+    fn reset_stats(&mut self) {
+        self.inner.reset_stats();
     }
 
     #[pyo3(signature = (learner_buf, opp_buf=None))]

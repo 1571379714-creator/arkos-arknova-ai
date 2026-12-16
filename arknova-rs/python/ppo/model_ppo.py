@@ -554,23 +554,39 @@ class _CountSetAttnBlock(nn.Module):
         ff_dim: int = 128,
         use_norm: bool = True,
         use_swiglu: bool = False,
+        *,
+        count_queries: int | None = None,
+        syn_mix_mult: int = 2,
+        q_cnt_bias_init: float = 0.0,
     ):
         super().__init__()
         assert num_queries >= 2, f"num_queries={num_queries} must be >= 2"
         self.dim = int(dim)
-        self.k_m = int(num_queries) // 2
-        self.k_c = int(num_queries) - self.k_m
+        if count_queries is None:
+            self.k_m = int(num_queries) // 2
+            self.k_c = int(num_queries) - self.k_m
+        else:
+            self.k_c = int(count_queries)
+            self.k_m = int(num_queries) - self.k_c
+            assert self.k_c >= 1 and self.k_m >= 1, (
+                f"Invalid count_queries={count_queries} for num_queries={num_queries} (need k_m>=1, k_c>=1)"
+            )
         self.k_w = self.k_m + self.k_c
+        self.syn_mix_mult = int(syn_mix_mult)
         self.use_swiglu = bool(use_swiglu)
 
         self.norm1 = _RMSNorm(self.dim) if use_norm else None
         # Single fused GEMM: [q_mean (k_m), q_cnt (k_c), q_read (k_m), v (dim)]
         self.qrv = nn.Linear(self.dim, self.k_w + self.k_m + self.dim)
+        if abs(float(q_cnt_bias_init)) > 1e-12:
+            with torch.no_grad():
+                self.qrv.bias[self.k_m : self.k_w].fill_(float(q_cnt_bias_init))
         # Cross-slot synergy mixer fusing [syn_mean, syn_cnt] -> residual on syn_mean
+        mix_hid = self.syn_mix_mult * self.dim
         self.syn_mix = nn.Sequential(
-            nn.Linear(self.k_w * self.dim, 2 * self.dim),
+            nn.Linear(self.k_w * self.dim, mix_hid),
             nn.SiLU(),
-            nn.Linear(2 * self.dim, self.k_m * self.dim),
+            nn.Linear(mix_hid, self.k_m * self.dim),
         )
         if self.use_swiglu:
             inner = max(64, ((2 * ff_dim // 3 + 15) // 16) * 16)
@@ -689,6 +705,7 @@ class _LinearMixHopLayer(nn.Module):
         moe_experts: int = 0,
         moe_rank: int = 16,
         moe_init_scale: float = 0.01,
+        w_in_init_scale: float = 1.0,
     ):
         super().__init__()
         self.dim = int(dim)
@@ -700,6 +717,9 @@ class _LinearMixHopLayer(nn.Module):
         self.norm = _RMSNorm(dim) if self.use_norm else None
         n_hops = 4 if self.use_3hop else 3
         self.w_in = nn.Linear(dim, n_hops * dim)
+        if abs(float(w_in_init_scale) - 1.0) > 1e-12:
+            with torch.no_grad():
+                self.w_in.weight.mul_(float(w_in_init_scale))
         self.w_glob = nn.Linear(dim, dim, bias=False) if self.use_global_ctx else None
         if self.use_layer_scale:
             self.gamma = nn.Parameter(torch.full((dim,), 0.5))
@@ -725,6 +745,8 @@ class _LinearMixHopLayer(nn.Module):
         adj2: torch.Tensor,
         adj3: torch.Tensor | None,
         moe_gates: torch.Tensor | None = None,
+        film_gamma: torch.Tensor | None = None,
+        film_beta: torch.Tensor | None = None,
     ) -> torch.Tensor:
         x_in = self.norm(h) if self.norm is not None else h
         proj = self.w_in(x_in)
@@ -743,6 +765,8 @@ class _LinearMixHopLayer(nn.Module):
             msg = msg * (1.0 + d_gamma) + d_beta
             if self.moe_lora is not None:
                 msg = msg + self.moe_lora(x_in, g)
+        if film_gamma is not None and film_beta is not None:
+            msg = msg * (1.0 + film_gamma) + film_beta
         if self.gamma is not None:
             return h + self.gamma.to(h.dtype) * F.silu(msg)
         return h + F.silu(msg)
@@ -985,6 +1009,186 @@ class _CrossEntityBridge(nn.Module):
         return actor_cells_out, summary
 
 
+def _build_hex_sector_rbf_bias(num_sectors: int = 8, temp: float = 0.20) -> torch.Tensor:
+    """Deterministic axial-to-Cartesian 2D K-means RBF spatial sector prior `[N_CELLS, M]` from `encode.CELLS`."""
+    coords = np.asarray(encode.CELLS, dtype=np.float32)  # (58, 2) axial (q, r)
+    xy = np.stack(
+        [coords[:, 0] + 0.5 * coords[:, 1], (math.sqrt(3.0) / 2.0) * coords[:, 1]],
+        axis=1,
+    )
+    xy = (xy - xy.mean(axis=0, keepdims=True)) / (xy.std(axis=0, keepdims=True) + 1e-8)
+    m = int(num_sectors)
+    n_rows = 2 if m >= 4 else 1
+    n_cols = max(1, (m + n_rows - 1) // n_rows)
+    x_q = np.quantile(xy[:, 0], [(i + 0.5) / n_cols for i in range(n_cols)])
+    y_q = np.quantile(xy[:, 1], [(j + 0.5) / n_rows for j in range(n_rows)])
+    anchors = np.array([[xv, yv] for yv in y_q for xv in x_q][:m], dtype=np.float32)
+    for _ in range(20):
+        d2 = ((xy[:, None, :] - anchors[None, :, :]) ** 2).sum(axis=-1)
+        lbl = d2.argmin(axis=1)
+        for k in range(m):
+            mask = lbl == k
+            if mask.any():
+                anchors[k] = xy[mask].mean(axis=0)
+    dist2 = ((xy[:, None, :] - anchors[None, :, :]) ** 2).sum(axis=-1)
+    bias = -dist2 / (2.0 * max(float(temp), 1e-4))
+    return torch.from_numpy(bias.astype(np.float32))
+
+
+class _CrossEntityBridgeV2(nn.Module):
+    """Arkos 2.0 v3 Cross-Entity Transformer (`25` static tokens: `16 syn + 8 2D-RBF spatial sectors + 1 ctx`).
+
+    Fixes all 4 v1 collapse modes:
+      1. Deterministic 8-sector axial-to-Cartesian RBF prior (`map_pool_pos_bias [58, 8]`, `temp=0.20`)
+         + orthogonal `map_pool_q` -> Step-0 sector cosine ~0.068 (vs v1's 0.9993 collapse!).
+      2. Pre-RMSNorm on raw `ctx_vec` + post-projection `_RMSNorm(dim)` on ALL 3 streams + learned
+         per-slot `slot_pos` (`std=0.02`, replacing `N(0,1)` `type_emb`) -> exact 1:1:1 unit-RMS parity.
+      3. Non-symmetric readout: `map_readout_proj (Linear(dim, dim//4))` flattened across all `M=8`
+         distinct sectors (`384d`) + attention-pooled `x_syn` (`192d`) + `x_ctx` (`192d`).
+      4. Optional `2h x 32d` Hex-to-Entity backward cross-attention (`back_attn=False` default per RX 9070
+         benchmark; bounded `tanh(cell_ls)` when enabled).
+    100% pure public features (`0.00e+00 priv_*` leak), static-shape CUDAGraph & ROCm math-SDPA safe!
+    """
+
+    def __init__(
+        self,
+        card_dim: int,
+        map_cell_dim: int,
+        ctx_in_dim: int,
+        *,
+        dim: int = 192,
+        num_heads: int = 4,
+        num_layers: int = 2,
+        num_syn_tokens: int = 16,
+        num_map_tokens: int = 8,
+        back_attn: bool = False,
+        sector_temp: float = 0.20,
+    ):
+        super().__init__()
+        self.dim = int(dim)
+        self.num_syn_tokens = int(num_syn_tokens)
+        self.num_map_tokens = int(num_map_tokens)
+        self.back_attn = bool(back_attn)
+        self._cell_scale = float(map_cell_dim) ** -0.5
+
+        self.map_pool_q = nn.Parameter(torch.empty(self.num_map_tokens, map_cell_dim))
+        nn.init.orthogonal_(self.map_pool_q)
+        self.map_pool_pos_bias = nn.Parameter(
+            _build_hex_sector_rbf_bias(self.num_map_tokens, temp=sector_temp)
+        )
+
+        self.syn_in = nn.Linear(card_dim, self.dim)
+        self.syn_post_norm = _RMSNorm(self.dim)
+        self.map_in = nn.Linear(map_cell_dim, self.dim)
+        self.map_post_norm = _RMSNorm(self.dim)
+        self.ctx_in_norm = _RMSNorm(ctx_in_dim)
+        self.ctx_in = nn.Linear(ctx_in_dim, self.dim)
+        self.ctx_post_norm = _RMSNorm(self.dim)
+
+        total_toks = self.num_syn_tokens + self.num_map_tokens + 1
+        self.slot_pos = nn.Parameter(torch.randn(1, total_toks, self.dim) * 0.02)
+        self.blocks = nn.ModuleList(
+            [
+                _CrossEntityBlock(self.dim, num_heads=num_heads, ff_mult=2, init_scale=0.1)
+                for _ in range(int(num_layers))
+            ]
+        )
+
+        if self.back_attn:
+            assert map_cell_dim % 2 == 0, f"map_cell_dim={map_cell_dim} must be even for 2-head back_attn"
+            self.back_heads = 2
+            self.back_head_dim = map_cell_dim // 2
+            self.back_q_norm: _RMSNorm | None = _RMSNorm(map_cell_dim)
+            self.back_kv_norm: _RMSNorm | None = _RMSNorm(self.dim)
+            self.back_q: nn.Linear | None = nn.Linear(map_cell_dim, map_cell_dim, bias=False)
+            self.back_kv: nn.Linear | None = nn.Linear(self.dim, 2 * map_cell_dim, bias=False)
+            self.back_out: nn.Linear | None = nn.Linear(map_cell_dim, map_cell_dim)
+            self.cell_ls: nn.Parameter | None = nn.Parameter(torch.full((map_cell_dim,), 0.15))
+        else:
+            self.back_heads = 0
+            self.back_head_dim = 0
+            self.back_q_norm = None
+            self.back_kv_norm = None
+            self.back_q = None
+            self.back_kv = None
+            self.back_out = None
+            self.register_parameter("cell_ls", None)
+
+        map_sub = max(16, self.dim // 4)
+        self.map_readout_proj = nn.Linear(self.dim, map_sub)
+        self.syn_pool_q = nn.Linear(self.dim, 1, bias=False)
+        self.summary_proj = nn.Linear(2 * self.dim + self.num_map_tokens * map_sub, self.dim)
+        self.summary_norm = _RMSNorm(self.dim)
+
+    def forward(
+        self,
+        syn: torch.Tensor,
+        actor_cells: torch.Tensor,
+        ctx_vec: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        ad = actor_cells.dtype
+        q_cnt = self.num_syn_tokens
+        m_cnt = self.num_map_tokens
+        scores = (
+            torch.matmul(actor_cells, self.map_pool_q.to(ad).t()) * self._cell_scale
+            + self.map_pool_pos_bias.to(ad).unsqueeze(0)
+        )  # (B, 58, M)
+        w_cell = F.softmax(scores.float(), dim=1).to(ad)
+        map_pooled = torch.bmm(w_cell.transpose(1, 2), actor_cells)  # (B, M, C)
+
+        sp = self.slot_pos.to(ad)
+        tok_syn = self.syn_post_norm(self.syn_in(syn.to(ad))) + sp[:, :q_cnt, :]
+        tok_map = self.map_post_norm(self.map_in(map_pooled)) + sp[:, q_cnt : q_cnt + m_cnt, :]
+        tok_ctx = (
+            self.ctx_post_norm(self.ctx_in(self.ctx_in_norm(ctx_vec.to(ad)))).unsqueeze(1)
+            + sp[:, q_cnt + m_cnt : q_cnt + m_cnt + 1, :]
+        )
+        x = torch.cat([tok_syn, tok_map, tok_ctx], dim=1)
+        for blk in self.blocks:
+            x = blk(x)
+
+        x_syn = x[:, :q_cnt, :]
+        x_map = x[:, q_cnt : q_cnt + m_cnt, :]
+        x_ctx = x[:, q_cnt + m_cnt, :]
+
+        if self.back_attn:
+            assert (
+                self.back_q_norm is not None
+                and self.back_kv_norm is not None
+                and self.back_q is not None
+                and self.back_kv is not None
+                and self.back_out is not None
+                and self.cell_ls is not None
+            )
+            b, n_c, _ = actor_cells.shape
+            q_c = (
+                self.back_q(self.back_q_norm(actor_cells))
+                .view(b, n_c, self.back_heads, self.back_head_dim)
+                .transpose(1, 2)
+            )
+            kv = self.back_kv(self.back_kv_norm(x)).view(
+                b, x.shape[1], 2, self.back_heads, self.back_head_dim
+            )
+            k_c = kv[:, :, 0].transpose(1, 2)
+            v_c = kv[:, :, 1].transpose(1, 2)
+            cell_ctx = (
+                F.scaled_dot_product_attention(q_c, k_c, v_c)
+                .transpose(1, 2)
+                .reshape(b, n_c, -1)
+            )
+            actor_cells_out = actor_cells + torch.tanh(self.cell_ls.float()).to(ad) * self.back_out(cell_ctx)
+        else:
+            actor_cells_out = actor_cells
+
+        w_syn = F.softmax(self.syn_pool_q(x_syn).float(), dim=1).to(ad)
+        syn_summary = (w_syn * x_syn).sum(dim=1)
+        map_summary = self.map_readout_proj(x_map).reshape(x_map.shape[0], -1)
+        summary = self.summary_norm(
+            F.silu(self.summary_proj(torch.cat([x_ctx, syn_summary, map_summary], dim=1)))
+        )
+        return actor_cells_out, summary
+
+
 class FastArkNovaPPONet(nn.Module):
     """High-throughput Route 1 Asymmetric HL-Gauss PPO Network (`v18_housing` + LinearSetAttn + MixHop)."""
 
@@ -1043,6 +1247,19 @@ class FastArkNovaPPONet(nn.Module):
         use_cross_entity: bool = False,
         cross_entity_dim: int = 192,
         cross_entity_layers: int = 2,
+        set_count_queries: int | None = None,
+        count_set_q_bias_init: float = 0.0,
+        syn_mix_mult: int = 2,
+        hex_pure_rings: bool = False,
+        map_out_norm: bool = False,
+        use_hex_state_film: bool = False,
+        cross_entity_version: int = 1,
+        cross_entity_back_attn: bool = True,
+        val_trunk_hidden: int | None = None,
+        val_trunk_blocks: int | None = None,
+        use_inc_aux_pol: bool = True,
+        use_aux_scalars: bool = True,
+        decouple_uow_ent: bool = False,
     ):
         super().__init__()
         self.schema_version = PPO_NET_SCHEMA_VERSION
@@ -1092,6 +1309,22 @@ class FastArkNovaPPONet(nn.Module):
         self.use_cross_entity = bool(use_cross_entity)
         self.cross_entity_dim = int(cross_entity_dim)
         self.cross_entity_layers = int(cross_entity_layers)
+        self.set_count_queries = int(set_count_queries) if set_count_queries is not None else None
+        self.count_set_q_bias_init = float(count_set_q_bias_init)
+        self.syn_mix_mult = int(syn_mix_mult)
+        self.hex_pure_rings = bool(hex_pure_rings)
+        self.map_out_norm_enabled = bool(map_out_norm)
+        self.use_hex_state_film = bool(use_hex_state_film)
+        self.cross_entity_version = int(cross_entity_version)
+        self.cross_entity_back_attn = bool(cross_entity_back_attn)
+        self.val_trunk_hidden = int(val_trunk_hidden) if val_trunk_hidden is not None else None
+        self.val_trunk_blocks = int(val_trunk_blocks) if val_trunk_blocks is not None else None
+        self.use_inc_aux_pol = bool(use_inc_aux_pol)
+        self.use_aux_scalars = bool(use_aux_scalars)
+        self.decouple_uow_ent = bool(decouple_uow_ent)
+        self._word_uow_id = int(encode.WORD_INDEX.get("upgrade_or_worker", -1))
+        self._word_upgrade_id = int(encode.WORD_INDEX.get("upgrade", -1))
+        self._word_worker_id = int(encode.WORD_INDEX.get("worker", -1))
         self.obs_val_dropout = float(val_dropout if obs_val_dropout is None else obs_val_dropout)
         self._compiled_cache = _TransientCompiledCache()
 
@@ -1156,6 +1389,32 @@ class FastArkNovaPPONet(nn.Module):
             self.cfg["use_cross_entity"] = True
             self.cfg["cross_entity_dim"] = self.cross_entity_dim
             self.cfg["cross_entity_layers"] = self.cross_entity_layers
+        if self.set_count_queries is not None:
+            self.cfg["set_count_queries"] = self.set_count_queries
+        if abs(self.count_set_q_bias_init) > 1e-12:
+            self.cfg["count_set_q_bias_init"] = self.count_set_q_bias_init
+        if self.syn_mix_mult != 2:
+            self.cfg["syn_mix_mult"] = self.syn_mix_mult
+        if self.hex_pure_rings:
+            self.cfg["hex_pure_rings"] = True
+        if self.map_out_norm_enabled:
+            self.cfg["map_out_norm"] = True
+        if self.use_hex_state_film:
+            self.cfg["use_hex_state_film"] = True
+        if self.cross_entity_version != 1:
+            self.cfg["cross_entity_version"] = self.cross_entity_version
+        if self.cross_entity_version >= 2 or (not self.cross_entity_back_attn):
+            self.cfg["cross_entity_back_attn"] = self.cross_entity_back_attn
+        if self.val_trunk_hidden is not None:
+            self.cfg["val_trunk_hidden"] = self.val_trunk_hidden
+        if self.val_trunk_blocks is not None:
+            self.cfg["val_trunk_blocks"] = self.val_trunk_blocks
+        if not self.use_inc_aux_pol:
+            self.cfg["use_inc_aux_pol"] = False
+        if not self.use_aux_scalars:
+            self.cfg["use_aux_scalars"] = False
+        if self.decouple_uow_ent:
+            self.cfg["decouple_uow_ent"] = True
 
         size = encode.sizes(max_seats=self.max_seats)
         self._set_extra_dim = size["set_extra"] + (5 if self.encoder_version >= 18 else 0)
@@ -1206,6 +1465,9 @@ class FastArkNovaPPONet(nn.Module):
                         ff_dim=128,
                         use_norm=(i > 0),
                         use_swiglu=self.use_swiglu,
+                        count_queries=self.set_count_queries,
+                        syn_mix_mult=self.syn_mix_mult,
+                        q_cnt_bias_init=self.count_set_q_bias_init,
                     )
                     for i in range(int(set_attention))
                 ]
@@ -1246,10 +1508,21 @@ class FastArkNovaPPONet(nn.Module):
         self.map_cell_pos = nn.Parameter(torch.zeros(encode.N_CELLS, self.map_cell_dim))
         self.map_seat = nn.Embedding(self.max_seats, self.map_cell_dim)
         adj1 = torch.from_numpy(encode.hex_adjacency())
-        adj2 = (adj1 @ adj1).clamp(max=1.0)
-        adj2 = adj2 / adj2.sum(dim=-1, keepdim=True).clamp_min(1.0)
-        adj3 = (adj2 @ adj1).clamp(max=1.0)
-        adj3 = adj3 / adj3.sum(dim=-1, keepdim=True).clamp_min(1.0)
+        if self.hex_pure_rings:
+            a1_b = adj1 > 0
+            eye_b = torch.eye(encode.N_CELLS, dtype=torch.bool)
+            r1 = a1_b & (~eye_b)
+            r2 = ((r1.float() @ r1.float()) > 0) & (~r1) & (~eye_b)
+            r3 = ((r2.float() @ r1.float()) > 0) & (~r2) & (~r1) & (~eye_b)
+            adj2 = r2.float()
+            adj2 = adj2 / adj2.sum(dim=-1, keepdim=True).clamp_min(1.0)
+            adj3 = r3.float()
+            adj3 = adj3 / adj3.sum(dim=-1, keepdim=True).clamp_min(1.0)
+        else:
+            adj2 = (adj1 @ adj1).clamp(max=1.0)
+            adj2 = adj2 / adj2.sum(dim=-1, keepdim=True).clamp_min(1.0)
+            adj3 = (adj2 @ adj1).clamp(max=1.0)
+            adj3 = adj3 / adj3.sum(dim=-1, keepdim=True).clamp_min(1.0)
         self.register_buffer("hex_adj", adj1)
         self.register_buffer("hex_adj2", adj2)
         self.register_buffer("hex_adj3", adj3)
@@ -1260,6 +1533,7 @@ class FastArkNovaPPONet(nn.Module):
             else min(16, max(8, self.map_cell_dim // 4))
         )
         hex_moe_scale = 0.25 if self.moe_split_ffn else 0.01
+        hex_w_in_scale = 0.5 if (self.map_out_norm_enabled or self.hex_pure_rings) else 1.0
         self.hex_gnn = nn.ModuleList(
             [
                 _LinearMixHopLayer(
@@ -1271,10 +1545,12 @@ class FastArkNovaPPONet(nn.Module):
                     moe_experts=hex_moe_k,
                     moe_rank=hex_moe_r,
                     moe_init_scale=hex_moe_scale,
+                    w_in_init_scale=hex_w_in_scale,
                 )
                 for _ in range(self.hex_gnn_layers)
             ]
         )
+        self.map_out_norm: _RMSNorm | None = _RMSNorm(self.map_cell_dim) if self.map_out_norm_enabled else None
 
         v19_extra = 0
         if self.use_v19_map_features:
@@ -1310,17 +1586,56 @@ class FastArkNovaPPONet(nn.Module):
             self.moe_router_norm = None
             self.moe_router = None
 
+        if self.use_hex_state_film:
+            # Pure public Seat-0-only HexStateFiLM: [scalars_masked, v19_flat, actor_hand_pooled(2*D), global_card_feat(D)]
+            film_in_dim = size["scalars"] + v19_extra + 3 * self.card_dim
+            self.hex_film_norm: _RMSNorm | None = _RMSNorm(film_in_dim)
+            self.hex_film_mlp: nn.Sequential | None = nn.Sequential(
+                nn.Linear(film_in_dim, 192),
+                nn.SiLU(),
+                nn.Linear(192, self.hex_gnn_layers * 2 * self.map_cell_dim),
+            )
+            nn.init.zeros_(self.hex_film_mlp[-1].weight)
+            nn.init.zeros_(self.hex_film_mlp[-1].bias)
+            s0_mask = torch.zeros((1, self.max_seats, 1, 1), dtype=torch.float32)
+            s0_mask[0, 0, 0, 0] = 1.0
+            self.register_buffer("_hex_film_seat0_mask", s0_mask, persistent=False)
+        else:
+            self.hex_film_norm = None
+            self.hex_film_mlp = None
+
         if self.use_cross_entity:
             ctx_in_dim = size["scalars"] + v19_extra + 2 * self.word_dim
-            self.cross_entity: _CrossEntityBridge | None = _CrossEntityBridge(
-                self.card_dim,
-                self.map_cell_dim,
-                ctx_in_dim,
-                dim=self.cross_entity_dim,
-                num_heads=4,
-                num_layers=self.cross_entity_layers,
-                num_map_tokens=4,
-            )
+            if self.cross_entity_version >= 2:
+                if self.set_encoder == "count_set" and self.set_blocks:
+                    n_syn_tok = int(self.set_blocks[0].k_m)
+                elif self.set_encoder == "set_film" and self.set_blocks:
+                    n_syn_tok = self.set_queries
+                elif self.set_encoder == "mh_set" and self.set_blocks:
+                    n_syn_tok = int(self.set_blocks[0].k_h)
+                else:
+                    n_syn_tok = 1
+                self.cross_entity: nn.Module | None = _CrossEntityBridgeV2(
+                    self.card_dim,
+                    self.map_cell_dim,
+                    ctx_in_dim,
+                    dim=self.cross_entity_dim,
+                    num_heads=4,
+                    num_layers=self.cross_entity_layers,
+                    num_syn_tokens=n_syn_tok,
+                    num_map_tokens=8,
+                    back_attn=self.cross_entity_back_attn,
+                )
+            else:
+                self.cross_entity = _CrossEntityBridge(
+                    self.card_dim,
+                    self.map_cell_dim,
+                    ctx_in_dim,
+                    dim=self.cross_entity_dim,
+                    num_heads=4,
+                    num_layers=self.cross_entity_layers,
+                    num_map_tokens=4,
+                )
             cross_extra = self.cross_entity_dim
         else:
             self.cross_entity = None
@@ -1373,8 +1688,10 @@ class FastArkNovaPPONet(nn.Module):
             self.priv_position = None
             self.priv_norm = None
 
+        eff_val_hidden = self.val_trunk_hidden if self.val_trunk_hidden is not None else int(trunk_hidden)
+        eff_val_blocks = self.val_trunk_blocks if self.val_trunk_blocks is not None else int(trunk_blocks)
         self.value_trunk = _build_trunk(
-            state_in + priv_in, trunk_hidden, self.state_dim, trunk_blocks, use_swiglu=self.use_swiglu
+            state_in + priv_in, eff_val_hidden, self.state_dim, eff_val_blocks, use_swiglu=self.use_swiglu
         )
 
         # Value heads: 51-bin HL-Gauss OR Scalar MSE (with optional zero-shaping VP-lead residual skip #121!)
@@ -1409,8 +1726,8 @@ class FastArkNovaPPONet(nn.Module):
         self.register_buffer("mgn_edges", mgn_edges, persistent=False)
 
         if self.use_obs_value:
-            obs_hid = trunk_hidden if obs_trunk_full else max(256, trunk_hidden // 2)
-            obs_blk = trunk_blocks if obs_trunk_full else 1
+            obs_hid = eff_val_hidden if obs_trunk_full else max(256, eff_val_hidden // 2)
+            obs_blk = eff_val_blocks if obs_trunk_full else 1
             self.obs_value_trunk = _build_trunk(
                 state_in, obs_hid, self.state_dim, obs_blk, use_swiglu=self.use_swiglu
             )
@@ -1422,7 +1739,7 @@ class FastArkNovaPPONet(nn.Module):
             self.obs_mgn_head = None
 
         if self.use_aux_heads:
-            self.aux_scalars = _mlp(self.state_dim, 128, 5, act="silu")
+            self.aux_scalars = _mlp(self.state_dim, 128, 5, act="silu") if self.use_aux_scalars else None
             self.aux_binary = _mlp(self.state_dim, 128, 16, act="silu")
         else:
             self.aux_scalars = None
@@ -1433,7 +1750,9 @@ class FastArkNovaPPONet(nn.Module):
             self.aux_inc_obs: nn.Sequential | None = (
                 _mlp(self.state_dim, 128, self.inc_aux_dim, act="silu") if self.use_obs_value else None
             )
-            self.aux_inc_pol: nn.Sequential | None = _mlp(self.state_dim, 128, self.inc_aux_dim, act="silu")
+            self.aux_inc_pol: nn.Sequential | None = (
+                _mlp(self.state_dim, 128, self.inc_aux_dim, act="silu") if self.use_inc_aux_pol else None
+            )
         else:
             self.aux_inc_world = None
             self.aux_inc_obs = None
@@ -1468,11 +1787,18 @@ class FastArkNovaPPONet(nn.Module):
                 for head in (self.pol_tail, self.action_cat, self.build_cat):
                     head[-1].weight.mul_(0.05)
                     head[-1].bias.zero_()
-                for head in (self.val_head, self.mgn_head):
-                    head[-1].weight.mul_(0.1)
-                    head[-1].bias.zero_()
-                if self.obs_val_head is not None and self.obs_mgn_head is not None:
-                    for head in (self.obs_val_head, self.obs_mgn_head):
+                for head in (
+                    self.val_head,
+                    self.mgn_head,
+                    self.obs_val_head,
+                    self.obs_mgn_head,
+                    self.aux_scalars,
+                    self.aux_binary,
+                    self.aux_inc_world,
+                    self.aux_inc_obs,
+                    self.aux_inc_pol,
+                ):
+                    if head is not None:
                         head[-1].weight.mul_(0.1)
                         head[-1].bias.zero_()
 
@@ -1594,6 +1920,7 @@ class FastArkNovaPPONet(nn.Module):
         *,
         v19_seat: torch.Tensor | None = None,
         moe_gates: torch.Tensor | None = None,
+        hex_film: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Pure-`nn.Linear` BF16 MixHop map encoder (ZERO Conv1d, ZERO transposes, upstream v19 & MoE!)."""
         w = self.map_cell.weight
@@ -1641,6 +1968,26 @@ class FastArkNovaPPONet(nn.Module):
             if (moe_gates is not None and self.use_policy_moe)
             else None
         )
+        film_g_layers: list[torch.Tensor] | None = None
+        film_b_layers: list[torch.Tensor] | None = None
+        if hex_film is not None and self.use_hex_state_film:
+            hf = hex_film.view(b, self.hex_gnn_layers, 2, self.map_cell_dim)
+            s0m = self._hex_film_seat0_mask.to(ad)  # [1, S, 1, 1], Seat 0 = 1.0, Seats 1..S-1 = 0.0
+            fg_all = 0.5 * torch.tanh(hf[:, :, 0, :].float()).to(ad)
+            fb_all = torch.tanh(hf[:, :, 1, :].float()).to(ad)
+            film_g_layers = [
+                (fg_all[:, li, :].view(b, 1, 1, self.map_cell_dim) * s0m).reshape(
+                    b * self.max_seats, 1, self.map_cell_dim
+                )
+                for li in range(self.hex_gnn_layers)
+            ]
+            film_b_layers = [
+                (fb_all[:, li, :].view(b, 1, 1, self.map_cell_dim) * s0m).reshape(
+                    b * self.max_seats, 1, self.map_cell_dim
+                )
+                for li in range(self.hex_gnn_layers)
+            ]
+
         adj1 = self.hex_adj.to(ad)
         adj2 = self.hex_adj2.to(ad)
         adj3 = self.hex_adj3.to(ad) if self.hex_use_3hop else None
@@ -1648,11 +1995,19 @@ class FastArkNovaPPONet(nn.Module):
             bids = batch["maps_bid"].long().clamp_min(0)
             sm = (bids > 0).reshape(b * self.max_seats, 1, 1).to(ad)
             h3 = h3 * sm
-            for layer in self.hex_gnn:
-                h3 = layer(h3, adj1, adj2, adj3, moe_gates=g_seats) * sm
+            for li, layer in enumerate(self.hex_gnn):
+                fg = film_g_layers[li] if film_g_layers is not None else None
+                fb = film_b_layers[li] if film_b_layers is not None else None
+                h3 = layer(h3, adj1, adj2, adj3, moe_gates=g_seats, film_gamma=fg, film_beta=fb) * sm
+            if self.map_out_norm is not None:
+                h3 = self.map_out_norm(h3) * sm
         else:
-            for layer in self.hex_gnn:
-                h3 = layer(h3, adj1, adj2, adj3, moe_gates=g_seats)
+            for li, layer in enumerate(self.hex_gnn):
+                fg = film_g_layers[li] if film_g_layers is not None else None
+                fb = film_b_layers[li] if film_b_layers is not None else None
+                h3 = layer(h3, adj1, adj2, adj3, moe_gates=g_seats, film_gamma=fg, film_beta=fb)
+            if self.map_out_norm is not None:
+                h3 = self.map_out_norm(h3)
 
         h4 = h3.view(b, self.max_seats, encode.N_CELLS, self.map_cell_dim)
         pooled = torch.cat([h4.mean(dim=2), h4.amax(dim=2)], dim=-1).reshape(b, -1)
@@ -1752,7 +2107,20 @@ class FastArkNovaPPONet(nn.Module):
                 r_logits = self.moe_router(self.moe_router_norm(torch.cat(r_parts, dim=1)))
                 moe_gates = F.softmax(r_logits.float(), dim=-1).to(ad)
 
-        map_feats, actor_cells = self._encode_maps(batch, v19_seat=v19_seat, moe_gates=moe_gates)
+        hex_film: torch.Tensor | None = None
+        if self.use_hex_state_film:
+            assert self.hex_film_norm is not None and self.hex_film_mlp is not None
+            hand_pooled = pooled_sets[:, : 2 * self.card_dim]
+            f_parts = (
+                [scalars, v19_flat, hand_pooled, global_feat]
+                if v19_flat is not None
+                else [scalars, hand_pooled, global_feat]
+            )
+            hex_film = self.hex_film_mlp(self.hex_film_norm(torch.cat(f_parts, dim=1)))
+
+        map_feats, actor_cells = self._encode_maps(
+            batch, v19_seat=v19_seat, moe_gates=moe_gates, hex_film=hex_film
+        )
 
         cross_feat: torch.Tensor | None = None
         if self.cross_entity is not None:
@@ -1973,6 +2341,7 @@ class FastArkNovaPPONet(nn.Module):
         build_entropy_intra_scale: float,
         decouple_build_cat: bool,
         intra_logit_z_weight: float,
+        decouple_uow_ent: bool = False,
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -2043,10 +2412,12 @@ class FastArkNovaPPONet(nn.Module):
         z_cat = (0.5 * (c_diff * c_diff).sum(dim=1) / c_legal_cnt) * (c_legal_cnt_raw >= 2.0).float()
 
         # Default `intra_logit_z_weight == 0.0` preserves exact `#230/#231` & `M4 3B` parity;
-        # when `> 0.0`, also regularizes intra-category `raw_logits` on multi-category Turn/Build frames!
+        # when `> 0.0`, regularizes intra-category `raw_logits` on ALL `act_build` frames w/ >=2 legal
+        # options (`z_raw` already masks `opt_cnt_raw >= 2.0`, closing the single-cat `act_build` blind spot!)
+        # and multi-category Turn frames (`c_legal_cnt_raw >= 2.0`; single-cat non-build already uses `z_raw`).
         if intra_logit_z_weight > 0.0:
             w_iz = float(intra_logit_z_weight)
-            z_build = z_build + w_iz * z_raw * (b_legal_cnt_raw >= 2.0).float()
+            z_build = z_build + w_iz * z_raw
             z_cat = z_cat + w_iz * z_raw * (c_legal_cnt_raw >= 2.0).float()
 
         z_non_build = torch.where(c_legal_cnt_raw >= 2.0, z_cat, z_raw)
@@ -2058,7 +2429,35 @@ class FastArkNovaPPONet(nn.Module):
         p_w = b_p_cat.detach() if decouple_build_cat else b_p_cat
         h_intra = (p_w * h_intra_grp).sum(dim=1)
         h_build = h_cat + float(build_entropy_intra_scale) * h_intra
-        ent = torch.where(is_build_dec, h_build, ent_flat)
+
+        if decouple_uow_ent and self._word_uow_id >= 0 and self._word_upgrade_id >= 0 and self._word_worker_id >= 0:
+            w0_u = ow[:, 0]
+            is_upg_opt = w0_u == self._word_upgrade_id
+            is_wrk_opt = w0_u == self._word_worker_id
+            n_upg = torch.zeros(b, device=state.device, dtype=torch.int64).index_add(
+                0, owner, is_upg_opt.to(torch.int64)
+            )
+            n_wrk = torch.zeros(b, device=state.device, dtype=torch.int64).index_add(
+                0, owner, is_wrk_opt.to(torch.int64)
+            )
+            is_uow_dec = (ctx0 == self._word_uow_id) & (n_upg >= 1) & (n_wrk >= 1)
+            p_opt = logp.exp()
+            q_u = torch.zeros(b, device=state.device, dtype=torch.float32).index_add(
+                0, owner, torch.where(is_upg_opt, p_opt, torch.zeros_like(p_opt))
+            )
+            # NaN-safe binary entropy H_2(q_u) (substitute 0.5 on non-UOW rows before log!)
+            q_safe = torch.where(is_uow_dec, q_u, torch.full_like(q_u, 0.5)).clamp(1e-7, 1.0 - 1e-7)
+            h_bin = -(q_safe * q_safe.log() + (1.0 - q_safe) * (1.0 - q_safe).log())
+            # Exact conditional upgrade entropy H(pi_cond(.|Upgrade)) with d/dz_worker === 0.0!
+            u_logits = torch.where(is_upg_opt, raw_logits, torch.full_like(raw_logits, -1e30))
+            u_logp = log_probabilities(u_logits, owner, b)
+            u_logp_safe = torch.where(is_upg_opt, u_logp, torch.zeros_like(u_logp))
+            u_ent_opt = torch.where(is_upg_opt, -u_logp_safe.exp() * u_logp_safe, torch.zeros_like(u_logp_safe))
+            h_u_cond = torch.zeros(b, device=state.device, dtype=torch.float32).index_add(0, owner, u_ent_opt)
+            h_uow = h_bin + q_u.detach() * h_u_cond
+            ent = torch.where(is_build_dec, h_build, torch.where(is_uow_dec, h_uow, ent_flat))
+        else:
+            ent = torch.where(is_build_dec, h_build, ent_flat)
 
         with torch.no_grad():
             n_bld = is_build_dec.float().sum().clamp_min(1.0)
@@ -2093,6 +2492,7 @@ class FastArkNovaPPONet(nn.Module):
         build_entropy_intra_scale: float = 0.15,
         decouple_build_cat: bool = True,
         intra_logit_z_weight: float = 0.0,
+        decouple_uow_ent: bool | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor] | None]:
         owner = batch["owner"].long()
         ow = batch["option_words"].long()
@@ -2128,6 +2528,7 @@ class FastArkNovaPPONet(nn.Module):
             opt_cnt_raw = torch.zeros(b, device=state.device, dtype=torch.float32).index_add(
                 0, owner, torch.ones(owner.shape[0], device=state.device, dtype=torch.float32)
             )
+        eff_uow = self.decouple_uow_ent if decouple_uow_ent is None else bool(decouple_uow_ent)
         fn_trn = self._compiled_cache.score_train
         if fn_trn is not None and state.is_cuda:
             (
@@ -2143,7 +2544,7 @@ class FastArkNovaPPONet(nn.Module):
             ) = fn_trn(
                 owner, ow, opt_cards_idx, opt_numbers, cell_ids, pslots, scalars, ctx0, b_cat, opt_cnt_raw,
                 cards, card_tok, state, actor_cells,
-                float(build_entropy_intra_scale), bool(decouple_build_cat), float(intra_logit_z_weight),
+                float(build_entropy_intra_scale), bool(decouple_build_cat), float(intra_logit_z_weight), eff_uow,
             )
         else:
             (
@@ -2159,7 +2560,7 @@ class FastArkNovaPPONet(nn.Module):
             ) = self._score_options_train_core(
                 owner, ow, opt_cards_idx, opt_numbers, cell_ids, pslots, scalars, ctx0, b_cat, opt_cnt_raw,
                 cards, card_tok, state, actor_cells,
-                float(build_entropy_intra_scale), bool(decouple_build_cat), float(intra_logit_z_weight),
+                float(build_entropy_intra_scale), bool(decouple_build_cat), float(intra_logit_z_weight), eff_uow,
             )
         ent_info = {
             "entropy": ent,
@@ -2272,9 +2673,9 @@ class FastArkNovaPPONet(nn.Module):
         )
         if not return_aux:
             return (vw, vm, inc_w) if return_inc_aux else (vw, vm)
-        if self.use_aux_heads and self.aux_scalars is not None and self.aux_binary is not None:
-            aux_sc = self.aux_scalars(v_state).float()
-            aux_bin = torch.sigmoid(self.aux_binary(v_state).float())
+        if self.use_aux_heads and (self.aux_scalars is not None or self.aux_binary is not None):
+            aux_sc = self.aux_scalars(v_state).float() if self.aux_scalars is not None else None
+            aux_bin = torch.sigmoid(self.aux_binary(v_state).float()) if self.aux_binary is not None else None
             return (vw, vm, aux_sc, aux_bin, inc_w) if return_inc_aux else (vw, vm, aux_sc, aux_bin)
         return (vw, vm, None, None, inc_w) if return_inc_aux else (vw, vm, None, None)
 
@@ -2289,6 +2690,8 @@ class FastArkNovaPPONet(nn.Module):
         *,
         build_entropy_intra_scale: float = 0.15,
         decouple_build_cat: bool = True,
+        intra_logit_z_weight: float = 0.0,
+        decouple_uow_ent: bool | None = None,
     ) -> dict[str, torch.Tensor]:
         """Policy-only forward from cached `_encode_state` outputs (e.g., Cached-Encoder Pass 2 probe)."""
         state = self.policy_trunk(inputs)
@@ -2302,6 +2705,8 @@ class FastArkNovaPPONet(nn.Module):
             return_entropy=True,
             build_entropy_intra_scale=build_entropy_intra_scale,
             decouple_build_cat=decouple_build_cat,
+            intra_logit_z_weight=intra_logit_z_weight,
+            decouple_uow_ent=decouple_uow_ent,
         )
         out: dict[str, torch.Tensor] = {
             "logp": logp,
@@ -2319,6 +2724,7 @@ class FastArkNovaPPONet(nn.Module):
         build_entropy_intra_scale: float = 0.15,
         decouple_build_cat: bool = True,
         intra_logit_z_weight: float = 0.0,
+        decouple_uow_ent: bool | None = None,
         compute_obs_value: bool = True,
         compute_value: bool = True,
         return_encoded: bool = False,
@@ -2338,6 +2744,7 @@ class FastArkNovaPPONet(nn.Module):
             build_entropy_intra_scale=build_entropy_intra_scale,
             decouple_build_cat=decouple_build_cat,
             intra_logit_z_weight=intra_logit_z_weight,
+            decouple_uow_ent=decouple_uow_ent,
         )
         out: dict[str, torch.Tensor] = {
             "logp": logp,
@@ -2354,7 +2761,7 @@ class FastArkNovaPPONet(nn.Module):
             row_ent = -(g_f * g_f.clamp_min(1e-7).log()).sum(dim=-1).mean() / math.log(max(2.0, float(self.moe_experts)))
             out["moe_bal_loss"] = bal_loss + 0.08 * F.relu(row_ent - 0.35)
             out["moe_row_ent"] = row_ent.detach()
-        if self.use_inc_aux and self.aux_inc_pol is not None:
+        if self.use_inc_aux and self.use_inc_aux_pol and self.aux_inc_pol is not None:
             out["aux_inc_pol"] = self.aux_inc_pol(state).float()
         if return_encoded:
             out["_enc_cards"] = cards.detach()
@@ -2394,9 +2801,11 @@ class FastArkNovaPPONet(nn.Module):
             if self.use_inc_aux and self.aux_inc_obs is not None:
                 out["aux_inc_obs"] = self.aux_inc_obs(o_state).float()
 
-        if self.use_aux_heads and self.aux_scalars is not None and self.aux_binary is not None:
-            out["aux_scalars"] = self.aux_scalars(v_state).float()
-            out["aux_binary"] = self.aux_binary(v_state).float()
+        if self.use_aux_heads:
+            if self.aux_scalars is not None:
+                out["aux_scalars"] = self.aux_scalars(v_state).float()
+            if self.aux_binary is not None:
+                out["aux_binary"] = self.aux_binary(v_state).float()
         if self.use_inc_aux and self.aux_inc_world is not None:
             out["aux_inc_world"] = self.aux_inc_world(v_state).float()
         return out
