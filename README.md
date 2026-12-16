@@ -1,5 +1,7 @@
 # Arkos — High-Performance Rust + PyTorch RL & Search Engine for Ark Nova
 
+**English** | [中文说明（重点：Arkos 1.8 / 1.9 Universal）](README_ZH.md)
+
 **Arkos** is a research and engineering project building superhuman AI agents for **Ark Nova** (Base + Marine Worlds, 2P–4P, all 25 zoo maps), powered by a bit-exact Rust game engine (`arknova-rs`, 0.0-diff parity against the Python rules oracle), large-scale bf16 PPO self-play (`Arkos 1.8` / `1.9 Universal` / `2.0`), and zero-leak public-information determinization search (`MacroSearch v4.3` / `v4.3-MP`).
 
 > **Milestone Weights (`.pt`)**: Model checkpoints are hosted cleanly via **GitHub Releases** (keeping this Git repository lightweight and fast to clone). See the Releases section below.
