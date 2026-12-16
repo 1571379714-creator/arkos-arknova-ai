@@ -1,0 +1,48 @@
+{
+  "source": "https://ludex.dev/ark-nova/cards/",
+  "permission": "Project user confirmed illustration reuse on 2026-11-10.",
+  "files": [
+    {
+      "id": "133",
+      "path": "projects/133.webp",
+      "url": "https://img.ludex.dev/_astro/project-133.D63iTx7N_1x60sT.webp",
+      "sha256": "978365982987fdb232eaba98679492006cd8fc0b388d408a33bf101fc564eaab"
+    },
+    {
+      "id": "134",
+      "path": "projects/134.webp",
+      "url": "https://img.ludex.dev/_astro/project-134.CT-1OU1J_ZHPq8B.webp",
+      "sha256": "55361a6ce3c93b70f7c2185b0317a78b4c58c9274a4875bfb5abb6db72e46b3b"
+    },
+    {
+      "id": "135",
+      "path": "projects/135.webp",
+      "url": "https://img.ludex.dev/_astro/project-135.pQBoHTiV_29ViIL.webp",
+      "sha256": "c6e696365e657274f1d299889825c7b1d84fdeda0b9d09d1b32d90630dc8dd4c"
+    },
+    {
+      "id": "136",
+      "path": "projects/136.webp",
+      "url": "https://img.ludex.dev/_astro/project-136.BF8q-0Oz_VBnVQ.webp",
+      "sha256": "9604470be64a5d39686ef75260e9b46b665d193d0fb2baea151abab113a27ffa"
+    },
+    {
+      "id": "137",
+      "path": "projects/137.webp",
+      "url": "https://img.ludex.dev/_astro/project-137.DceO89U__vflwr.webp",
+      "sha256": "fccf43c5c2fed5cc07675b256dfcbc14d839fe33d3ebe43bd98462ca5e09a1aa"
+    },
+    {
+      "id": "138",
+      "path": "projects/138.webp",
+      "url": "https://img.ludex.dev/_astro/project-138.D5jFM3QU_Zgr5s.webp",
+      "sha256": "b775af6c0996960c8144576c82c29a369eaee8cbe65e366e9e768271346280d0"
+    },
+    {
+      "id": "139",
+      "path": "projects/139.webp",
+      "url": "https://img.ludex.dev/_astro/project-139.B8av-uTT_RgV7k.webp",
+      "sha256": "41c752435436c287d94c3e400b43d15239abc108d92940298a13db58f04d2ff5"
+    }
+  ]
+}

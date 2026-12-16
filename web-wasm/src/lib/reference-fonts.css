@@ -1,1 +1,6 @@
-/* Static GitHub Pages edition uses built-in system fonts and procedural SVG artwork (no external proprietary fonts). */
+.table-card.reference-style .coin-badge,
+.table-card.reference-style .hex-badge,
+.table-card.reference-style .table-slot,
+.table-card.reference-style .paper-bottom > div > span {
+  font-family: 'Ark Reference Numbers', 'Ark Reference Text', 'Microsoft YaHei', sans-serif;
+}

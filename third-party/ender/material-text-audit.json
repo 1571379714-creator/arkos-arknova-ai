@@ -1,0 +1,447 @@
+{
+  "schemaVersion": 1,
+  "auditDate": "2026-10-12",
+  "scope": "仅分析本地下载文本和现有项目术语；无联网、无游戏源码变更、无新增练习题或机制变更",
+  "sourceRole": "查牌站文字是可用的授权呈现素材；不是引擎规则权威。机制仍须以已有 facts、官方规则与官方 FAQ 为依据。",
+  "inputs": [
+    "work/ender-materials/public/locales/en/common.json",
+    "work/ender-materials/public/locales/zh-CN/common.json",
+    "work/ender-materials/src/data/*.ts",
+    "outputs/arknova-training/content/terminology.zh-CN.json",
+    "outputs/arknova-training/web/src/lib/terminology.ts",
+    "outputs/arknova-training/scripts/project-reference.mjs"
+  ],
+  "counts": {
+    "enLeaves": 970,
+    "zhCNLeaves": 1026,
+    "gameDescriptionKeys": {
+      "en": 441,
+      "zhCN": 452
+    },
+    "gameDescriptionGroups": {
+      "abilities": {
+        "en": 66,
+        "zhCN": 66
+      },
+      "sponsors": {
+        "en": 117,
+        "zhCN": 122
+      },
+      "maps": {
+        "en": 42,
+        "zhCN": 42
+      },
+      "endgame": {
+        "en": 21,
+        "zhCN": 21
+      },
+      "project": {
+        "en": 33,
+        "zhCN": 39
+      },
+      "prehistoric": {
+        "en": 13,
+        "zhCN": 13
+      },
+      "actions": {
+        "en": 149,
+        "zhCN": 149
+      }
+    },
+    "zhCNLiteralDescriptions": 448,
+    "descriptionAliases": [
+      {
+        "key": "maps.desc3-2",
+        "target": "maps.desc1-2"
+      },
+      {
+        "key": "maps.desc6-3",
+        "target": "maps.desc1-3"
+      },
+      {
+        "key": "maps.desc7-2",
+        "target": "maps.desc1-2"
+      },
+      {
+        "key": "maps.desc7-3",
+        "target": "maps.desc1-3"
+      }
+    ],
+    "emptyZhValues": [],
+    "missingChineseKeys": 0,
+    "missingEnglishKeys": 56,
+    "missingEnglishDescriptionKeys": 11,
+    "gameDescriptionBodiesIncludingProjectBonus": {
+      "en": 459,
+      "zhCN": 470
+    },
+    "countingNote": "common.json 游戏描述键包含引用与史前纪元；额外双语保护奖励正文在 ProjectBonuses.ts，分别18条，不属于 locale 叶键。"
+  },
+  "translationCoverage": {
+    "missingChineseKeys": [],
+    "missingEnglishDescriptionKeys": [
+      "sponsors.s203_desc2",
+      "sponsors.s203_desc3",
+      "sponsors.s206_desc12",
+      "sponsors.s251_desc2",
+      "sponsors.s252_desc2",
+      "project.desc_134",
+      "project.desc_135",
+      "project.desc_136",
+      "project.desc_137",
+      "project.desc_138",
+      "project.desc_139"
+    ],
+    "otherMissingEnglishKeys": [
+      "Enter your name to submit",
+      "Submit",
+      "View More",
+      "This card has been changed",
+      "Promo",
+      "Conservation Projects",
+      "Final Scoring Cards",
+      "SPECIES DIVERSITY",
+      "HABITAT DIVERSITY",
+      "AFRICA",
+      "AMERICAS",
+      "AUSTRALIA",
+      "ASIA",
+      "EUROPE",
+      "PRIMATES",
+      "REPTILES",
+      "PREDATORS",
+      "HERBIVORES",
+      "BIRDS",
+      "BAVARIAN FOREST NATIONAL PARK",
+      "YOSEMITE NATIONAL PARK",
+      "ANGTHONG NATIONAL PARK",
+      "SERENGETI NATIONAL PARK",
+      "BLUE MOUNTAINS NATIONAL PARK",
+      "SAVANNA",
+      "LOW MOUNTAIN RANGE",
+      "BAMBOO FOREST",
+      "SEA CAVE",
+      "JUNGLE",
+      "BIRD BREEDING PROGRAM",
+      "PREDATOR BREEDING PROGRAM",
+      "REPTILE BREEDING PROGRAM",
+      "HERBIVORE BREEDING PROGRAM",
+      "PRIMATE BREEDING PROGRAM",
+      "AQUATIC",
+      "GEOLOGICAL",
+      "SMALL ANIMALS",
+      "LARGE ANIMALS",
+      "RESEARCH",
+      "SEA ANIMALS",
+      "All Expansions Mode",
+      "BGA Arena Mode",
+      "People Sponsors",
+      "users",
+      "Submitting"
+    ],
+    "untranslatedEnglishProse": [],
+    "note": "叶键全覆盖不等于中文语义完全对齐；中文四个描述值是引用键，其中三个中英相同，不是已翻译正文。",
+    "projectEnglishNameFallback": "Projects.ts 的32个名称键没有英文 locale 叶键，但键本身是英文名称，回退至键可显示英文；这仍不是完整显式翻译覆盖。"
+  },
+  "classification": {
+    "descriptionPatterns": [
+      "abilities.*_description",
+      "sponsors.*_descN",
+      "maps.desc*",
+      "endgame.desc*",
+      "project.desc_*",
+      "prehistoric.sponsors.*_descN",
+      "actions.*_(blue|pink|white)_N"
+    ],
+    "pureNames": "动物、赞助商、项目、终局牌数据的 name 字段经 common.json 顶层键翻译；maps.name* 与 actions.*_name 仅为名称，不是卡牌正文。CardNames.ts 的值是资源文件名映射，不是名称翻译或规则正文。",
+    "mapNameKeys": 17,
+    "actionNameKeys": 20,
+    "nonGameProse": "about、quiz、diy、actions.beta_notice 等为网站/UI说明，不导入游戏规则。maps.alternative_desc 是公告。",
+    "dataNames": {
+      "Animals.ts": {
+        "nameFields": 161,
+        "missingZhNames": [],
+        "missingEnNames": []
+      },
+      "Sponsors.ts": {
+        "nameFields": 82,
+        "missingZhNames": [],
+        "missingEnNames": []
+      },
+      "Projects.ts": {
+        "nameFields": 32,
+        "missingZhNames": [],
+        "missingEnNames": [
+          "SPECIES DIVERSITY",
+          "HABITAT DIVERSITY",
+          "AFRICA",
+          "AMERICAS",
+          "AUSTRALIA",
+          "ASIA",
+          "EUROPE",
+          "PRIMATES",
+          "REPTILES",
+          "PREDATORS",
+          "HERBIVORES",
+          "BIRDS",
+          "BAVARIAN FOREST NATIONAL PARK",
+          "YOSEMITE NATIONAL PARK",
+          "ANGTHONG NATIONAL PARK",
+          "SERENGETI NATIONAL PARK",
+          "BLUE MOUNTAINS NATIONAL PARK",
+          "SAVANNA",
+          "LOW MOUNTAIN RANGE",
+          "BAMBOO FOREST",
+          "SEA CAVE",
+          "JUNGLE",
+          "BIRD BREEDING PROGRAM",
+          "PREDATOR BREEDING PROGRAM",
+          "REPTILE BREEDING PROGRAM",
+          "HERBIVORE BREEDING PROGRAM",
+          "PRIMATE BREEDING PROGRAM",
+          "AQUATIC",
+          "GEOLOGICAL",
+          "SMALL ANIMALS",
+          "LARGE ANIMALS",
+          "RESEARCH"
+        ]
+      },
+      "EndGames.ts": {
+        "nameFields": 17,
+        "missingZhNames": [],
+        "missingEnNames": []
+      },
+      "MapBoards.ts": {
+        "nameFields": 17,
+        "missingZhNames": [],
+        "missingEnNames": []
+      },
+      "AlternativeMapBoards.ts": {
+        "nameFields": 8,
+        "missingZhNames": [],
+        "missingEnNames": []
+      }
+    },
+    "projectBonus": {
+      "file": "work/ender-materials/src/data/ProjectBonuses.ts",
+      "items": 18,
+      "ids": [
+        "upgrade",
+        "call-worker",
+        "reputation-2",
+        "x-3",
+        "build-size-3",
+        "draw-3",
+        "money-5",
+        "money-10",
+        "double-token",
+        "university",
+        "partner-zoo",
+        "ignore-3-requirements",
+        "base-project-icon-plus-1",
+        "overtime",
+        "snap-and-hand-limit-plus-1",
+        "sponsor-money",
+        "adaptation-3",
+        "posture-3"
+      ],
+      "body": "description.zhCN/en 为真正双语奖励正文；title.zhCN/en 仅为名称。",
+      "descriptionCountPerLocale": 18
+    }
+  },
+  "standardTerms": {
+    "resource.money": "钱币",
+    "resource.conservation": "保护点数",
+    "resource.worker": "协会事务员",
+    "resource.x": "X标记",
+    "tag.science": "科研",
+    "tag.sea_animal": "海洋类",
+    "building.aquarium": "水族馆",
+    "building.enclosure": "标准饲养区",
+    "building.large_bird_aviary": "鸟禽馆",
+    "ability.pack": "群居",
+    "ability.flock_animal": "群集动物",
+    "ability.digging": "刨挖"
+  },
+  "replacementRules": [
+    {
+      "from": "研究图标",
+      "to": "科研图标",
+      "scope": "原版赞助商、保护项目正文中的科研图标",
+      "keyCount": 5,
+      "examples": [
+        "sponsors.s201_desc3",
+        "sponsors.s202_desc1",
+        "sponsors.s204_desc1",
+        "sponsors.s208_desc1",
+        "sponsors.s222_desc1"
+      ]
+    },
+    {
+      "from": "研究",
+      "to": "科研",
+      "scope": "project.desc_132 的图标标签；按键替换，保留研究院等专名",
+      "keyCount": 1,
+      "examples": [
+        "project.desc_132"
+      ]
+    },
+    {
+      "from": "金钱",
+      "to": "钱币",
+      "scope": "Money 概念标签",
+      "keyCount": 1,
+      "examples": [
+        "Money"
+      ]
+    },
+    {
+      "from": "海洋馆",
+      "to": "水族馆",
+      "scope": "actions.build_common_blue_3 的建筑标签",
+      "keyCount": 1,
+      "examples": [
+        "actions.build_common_blue_3"
+      ]
+    },
+    {
+      "from": "群居动物",
+      "to": "群集动物",
+      "scope": "maps.desc9-6 的 Flock Animal 能力名；群居仍用于 Pack",
+      "keyCount": 1,
+      "examples": [
+        "maps.desc9-6"
+      ]
+    },
+    {
+      "from": "挖掘1",
+      "to": "刨挖1",
+      "scope": "maps.desc10-4 的 Digging 能力名",
+      "keyCount": 1,
+      "examples": [
+        "maps.desc10-4"
+      ]
+    },
+    {
+      "from": "元/块钱",
+      "to": "钱币",
+      "scope": "确认表示 money 的数值单位；按资源上下文替换，数字和 X 参数原样保留",
+      "keyCount": 45,
+      "examples": [
+        "maps.desc4-1",
+        "maps.desc7-1",
+        "maps.desc11-1",
+        "actions.build_common_blue_2",
+        "actions.build_1_blue_4",
+        "actions.build_1_pink_4",
+        "actions.build_1_white_1",
+        "actions.build_1_white_2"
+      ]
+    },
+    {
+      "from": "X 标记",
+      "to": "X标记",
+      "scope": "资源术语空格统一；保留 {XToken} 插值标记",
+      "keyCount": 4,
+      "examples": [
+        "actions.association_3_blue_2",
+        "actions.association_3_pink_3",
+        "actions.sponsors_1_blue_4",
+        "actions.sponsors_1_pink_4"
+      ]
+    }
+  ],
+  "semanticReview": {
+    "status": "需要逐项核对，不应自动以中文覆盖已核验引擎说明",
+    "examples": [
+      {
+        "keys": [
+          "maps.desc10-3",
+          "maps.desc10-4"
+        ],
+        "finding": "中英同键段落对应错位：英文 desc10-3 是三张卡上限，中文三张卡上限在 desc10-4；中文 desc10-3 写图标/需求，英文 desc10-4 写不检查前置条件/不支付成本/不需要安置。"
+      },
+      {
+        "key": "maps.desc9-6",
+        "finding": "中文只保留群集动物不触发奖励部分；英文还包含动物移入独有建筑时的奖励情形。"
+      },
+      {
+        "keys": [
+          "maps.desc3-2",
+          "maps.desc7-2"
+        ],
+        "finding": "中文值为 maps.desc1-2 形式的引用；英文相应值为独立的地图说明正文。不可在当前项目中原样显示为键名。"
+      },
+      {
+        "file": "src/data/ProjectBonuses.ts",
+        "id": "sponsor-money",
+        "finding": "中文写与赞助商等级相等的费用，英文写与 Sponsors action strength 相等的费用，存在机制语义差异；不得作为引擎行为来源。"
+      }
+    ],
+    "placeholderDifferences": {
+      "count": 4,
+      "note": "仅结构风险提示；有些译文把图标写成文字，不能据此自动判定机制差异。导入须保留花括号动态参数与 HTML/Markdown 内容，并由项目统一渲染。",
+      "examples": [
+        {
+          "key": "abilities.inventive_bear_description",
+          "en": [
+            "{XToken}",
+            "{}"
+          ],
+          "zh": [
+            "{XToken}"
+          ]
+        },
+        {
+          "key": "sponsors.s227_desc1",
+          "en": [],
+          "zh": [
+            "{SizeAnimal-2}",
+            "{SizeAnimal-4}"
+          ]
+        },
+        {
+          "key": "sponsors.s250_desc1",
+          "en": [],
+          "zh": [
+            "{Money-4}"
+          ]
+        },
+        {
+          "key": "sponsors.s273_desc1",
+          "en": [
+            "{Money-1}",
+            "{ScienceIcon}"
+          ],
+          "zh": [
+            "{Money-1}",
+            "{ScienceTag}"
+          ]
+        }
+      ]
+    }
+  },
+  "fanMade": {
+    "present": true,
+    "label": {
+      "key": "Fan Made",
+      "zhCN": "史前纪元"
+    },
+    "evidence": [
+      "abilities.pack_prehistoric_description",
+      "prehistoric.sponsors.* 共 13 条描述",
+      "CardNames.ts: // Prehistoric Sponsors；831—836 六张赞助商映射",
+      "diy.add_new_ability=添加自创能力"
+    ],
+    "identifiedIds": [
+      "831",
+      "832",
+      "833",
+      "834",
+      "835",
+      "836"
+    ],
+    "isolatingRule": "正文与资源都按现有 base/marine 白名单筛选；史前纪元、自创内容及 DIY UI 不得混入原版牌库。",
+    "limit": "下载的 Animals.ts/Sponsors.ts/Projects.ts/EndGames.ts 没有 FAN/prehistoric CardSource 分支；自制完整牌池不在本次这些文件内，不能声称仅有六张自制卡。"
+  }
+}

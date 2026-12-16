@@ -137,3 +137,8 @@ cd arknova-rs-u19   # 或 cd arknova-rs
 cargo build --release -p arknova-py
 cp target/release/libarknova_rs.so py_pkg/arknova_rs.so
 ```
+
+---
+
+## 致谢与素材署名
+- 静态网页版及本地 UI 的参考站卡面、游戏图标与组件素材源自 [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN)（开源仓库 [Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)），完整清单与许可声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [	hird-party/](third-party/)。

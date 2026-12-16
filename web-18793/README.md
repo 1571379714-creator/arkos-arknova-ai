@@ -7,7 +7,7 @@
 
 本目录收录了原本地 `18793` 完整前端与 Go/Python 神经推理桥接源码，并按公开仓库要求做了以下清理：
 1. **彻底移除远程联机功能**：删除了 `remote_tunnel.py`、`start-remote.cmd`、`stop-remote.cmd`、Cloudflare 隧道脚本、房间邀请链接/加入房间/跨设备转移 UI 与 `.remote/` 配置，仅保留本机单人/人机/热座对局。
-2. **隐私与版权清理**：排除了本地私有存档 `saves/`、运行日志 `logs/`、编译产物 `bin/*.exe` 以及第三方卡面扫描图（界面默认使用内置自绘矢量卡面 `SemanticCardArt.svelte`）。
+2. **隐私与版权清理**：排除了本地私有存档 `saves/`、运行日志 `logs/`、编译产物 `bin/*.exe` ；图标与卡面参考素材取自 [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN) / [Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)（详见根目录 THIRD-PARTY-NOTICES.md 与 	hird-party/，统一存放于 ../web-wasm/static/，界面默认开启参考站卡面并支持与自绘卡面一键切换）。
 
 ### 目录结构
 - `web_src/`：`18793` 最新 SvelteKit 前端源码（含 `Arkos 1.8` / `1.9 Universal` 5 档思考深度与 GPU/CPU 算力模式选择、本地存档管理、完整 25 图与海洋世界交互界面）。

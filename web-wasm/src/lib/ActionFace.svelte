@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {base} from '$app/paths';
  import {onMount} from 'svelte';
  import {visualStyle,initializeVisualStyle} from './visual-style';
  import ActionArt from './ActionArt.svelte';import GameIcon from './GameIcon.svelte';
@@ -7,7 +8,7 @@
  let failedSource='';
  onMount(initializeVisualStyle);
  $: face=actionFace(card,upgraded);
- $: referenceSource=`/reference-cards/actions/${face.kind}_${face.variant}_${upgraded?2:1}.webp`;
+ $: referenceSource=`${base}/reference-cards/actions/${face.kind}_${face.variant}_${upgraded?2:1}.webp`;
  $: reference=$visualStyle==='reference'&&failedSource!==referenceSource;
  $: accessibleText=[`${label(face.kind)}${face.variant||''} ${upgraded?'II':'I'} 面效果`,...face.lines,face.tableLabel,face.values.map((value,i)=>`强度${i+1}：${value}`).join('；'),face.extra,face.fullExtra,power===undefined?'':`当前强度 ${power}`].filter(Boolean).join('。');
 </script>

@@ -49,7 +49,7 @@
 
 <style>
  .paper-tags .provided-water{display:flex;justify-content:center;gap:1px;width:auto;min-width:24px;padding-right:2px;border-radius:4px;font-size:10px}
- .table-card.reference-style{font-family:'Ark Reference Text','Microsoft YaHei',sans-serif;padding:0;border-radius:3px;grid-template-rows:auto 24px minmax(0,1fr) 24px;background-image:url('/reference-cards/card-backgrounds.jpg');background-size:700% 100%;background-position:33.3333% 0}
+ .table-card.reference-style{font-family:'Ark Reference Text','Microsoft YaHei',sans-serif;padding:0;border-radius:3px;grid-template-rows:auto 24px minmax(0,1fr) 24px;background-image:var(--ref-card-bg);background-size:700% 100%;background-position:33.3333% 0}
  .reference-style.sponsor{background-position:16.6667% 0}.reference-style.project{background-position:83.3333% 0}.reference-style.endgame{background-position:66.6667% 0}
  .reference-style .paper-picture{height:auto;aspect-ratio:var(--reference-art-ratio);border:0;border-radius:3px 3px 0 0}
  .reference-style .paper-name{background:var(--open-card-animals);border:0}.reference-style.sponsor .paper-name{background:var(--open-card-sponsors);color:#fff}.reference-style.project .paper-name{background:var(--open-card-projects);color:#fff}.reference-style.endgame .paper-name{background:var(--open-card-endgame);color:#fff}

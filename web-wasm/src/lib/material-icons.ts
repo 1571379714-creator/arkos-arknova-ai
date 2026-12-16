@@ -1,3 +1,4 @@
+import {base} from '$app/paths';
 // Coordinates refer to the unmodified, locally bundled reference atlases.
 // Keep original pixel proportions; the renderer fits each crop inside its slot.
 export type MaterialIcon={file:string;x:number;y:number;width:number;height:number;sheetWidth:number;sheetHeight:number;round?:boolean};
@@ -16,7 +17,10 @@ export const materialIcons:Record<string,MaterialIcon>={
  break:icon(1023,234,118,118),income:icon(949,734,116,83),endgame:icon(1843,369,69.5,117),
  clever:icon(614.5,369.5,85.5,117),multiplier:icon(805,369.5,117,117),determination:icon(710,369.5,85.5,117),snapping:icon(1059.5,369.5,85.5,117),
  enclosure:icon(244,622.5,115,100),kiosk:icon(10,496.5,130.5,117),pavilion:icon(994,10,130.5,150),
- large_bird_aviary:icon(1313.5,622.5,87.5,100),reptile_house:icon(1543,622.5,70.5,100),petting_zoo:icon(1411,622.5,122,100),aquarium:icon(1307,822,85,109,true),
+ enclosure_regular:icon(244,622.5,115,100),enclosure_regular_rock:icon(369,622.5,179,100),enclosure_regular_rock_rock:icon(558,622.5,179,100),enclosure_regular_rock_water:icon(747,622.5,179,100),enclosure_regular_water:icon(936,622.5,179,100),enclosure_regular_water_water:icon(1125,622.5,179,100),
+ enclosure_forbidden:icon(244,826,115,102),enclosure_forbidden_rock:icon(369,826,179,102),enclosure_forbidden_rock_rock:icon(558,826,179,102),enclosure_forbidden_rock_water:icon(747,826,179,102),enclosure_forbidden_water:icon(936,826,179,102),enclosure_forbidden_water_water:icon(1125,826,179,102),
+ money_badge:icon(865,734,74,75),reef_banner:icon(118,10,303,180),seahorse:icon(1322,735,38,59),
+ large_bird_aviary:icon(1313.5,622,87.5,101),reptile_house:icon(1543,622,70.5,101),petting_zoo:icon(1411,622,122,101),aquarium:icon(1312,825,92,104,true),
  coral:icon(1406,820,128,110,true),wave:icon(1624,801,308,131,true),flag:icon(624,496.5,115,117),
  venom:icon(146,234,126,126),constriction:icon(1641,10,126,126),hypnosis:icon(1777,10,126,126),pilfering:icon(10,234,126,126),
  hunter:icon(365,496.5,115,117),perception:icon(740,496.5,115,117),pouch:icon(865,496.5,115,117),sunbathing:icon(990,496.5,115,117),
@@ -25,5 +29,5 @@ export const materialIcons:Record<string,MaterialIcon>={
  forbidden_electrical_enclosure:icon(369,822,179,110,true),forbidden_electrical_rock_enclosure:icon(555,822,179,110,true),
  bonus_appeal:bonus(0),bonus_conservation:bonus(1),bonus_reputation:bonus(2)
 };
-export const materialIconUrl=(file:string)=>'/reference-materials/img/'+file;
+export const materialIconUrl=(file:string)=>`${base}/reference-materials/img/`+file;
 export const materialIcon=(kind:string)=>materialIcons[kind]||materialIcons[kind.replaceAll('-','_')];

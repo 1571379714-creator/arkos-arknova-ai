@@ -78,3 +78,8 @@ cp target/release/libarknova_rs.so py_pkg/arknova_rs.so
 ```
 
 See [`docs/MAIN_TRAINING_HANDOFF_V4.md`](docs/MAIN_TRAINING_HANDOFF_V4.md) and [`docs/ARKOS_2_0_DESIGN_IDEAS.md`](docs/ARKOS_2_0_DESIGN_IDEAS.md) for full training, evaluation, and search recipes.
+
+---
+
+## Acknowledgements & Asset Attribution
+- Reference card artwork, game icons, and UI material atlases used in the Web UI are credited to [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN) ([Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [	hird-party/](third-party/) for full manifests and notices.
