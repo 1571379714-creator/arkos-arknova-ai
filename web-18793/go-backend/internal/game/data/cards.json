@@ -1,0 +1,5826 @@
+[
+  {
+    "id": "401",
+    "name": "猎豹",
+    "kind": "animal",
+    "cost": 17,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "predator",
+      "predator",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 5 格的空标准饲养区。",
+      "steps": [
+        "疾跑 3：从牌库抽 3 张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "402",
+    "name": "狮子",
+    "kind": "animal",
+    "cost": 16,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "predator",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 3 枚食肉类图标。\n安置条件：至少 4 格的空标准饲养区。",
+      "steps": [
+        "群居：自己每有一枚食肉类图标，就获得 1 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "403",
+    "name": "花豹",
+    "kind": "animal",
+    "cost": 20,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "predator",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（非洲）。\n安置条件：至少 3 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "狩猎 4：公开翻开牌库顶 4 张，选一张动物入手，其余弃掉。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "404",
+    "name": "狞猫",
+    "kind": "animal",
+    "cost": 9,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "predator",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "狩猎 2：公开翻开牌库顶 2 张，选一张动物入手，其余弃掉。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "405",
+    "name": "耳廓狐",
+    "kind": "animal",
+    "cost": 8,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "predator",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "机灵：本次行动结束并滑动后，可把任意一张自己的行动卡移到 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "406",
+    "name": "西伯利亚虎",
+    "kind": "animal",
+    "cost": 30,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "predator",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 3 枚亚洲图标。\n安置条件：至少 5 格的空标准饲养区。",
+      "steps": [
+        "无额外能力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "407",
+    "name": "苏门答腊虎",
+    "kind": "animal",
+    "cost": 26,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "predator",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚科研图标。\n安置条件：至少 4 格的空标准饲养区。\n所用饲养区须邻接至少 2 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "无额外能力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "408",
+    "name": "懒熊",
+    "kind": "animal",
+    "cost": 14,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "predator",
+      "bear",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 3 格的空标准饲养区。",
+      "steps": [
+        "推动：协会：本次行动结束并滑动后，可把协会卡移到 1 或 5。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "409",
+    "name": "马来熊",
+    "kind": "animal",
+    "cost": 16,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "predator",
+      "bear",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（亚洲）。\n安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "行动：协会：本次行动结束并滑动后，可按当前卡面和强度再做一次协会，可以花 X 加强。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "410",
+    "name": "黄喉貂",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "predator",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "狩猎 1：公开翻开牌库顶 1 张，选一张动物入手，其余弃掉。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "411",
+    "name": "灰棕熊",
+    "kind": "animal",
+    "cost": 22,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "predator",
+      "bear",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚食肉类图标。\n动物行动须已升级为 II 面。\n安置条件：至少 5 格的空标准饲养区。",
+      "steps": [
+        "创造力：熊：所有动物园每有一枚熊图标，你就获得 1 枚 X，最多 3 枚。",
+        "呼唤：解锁一名协会事务员，立即放入可用区，并领取该格奖励。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "412",
+    "name": "美洲豹",
+    "kind": "animal",
+    "cost": 16,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "predator",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚美洲图标。\n安置条件：至少 4 格的空标准饲养区。",
+      "steps": [
+        "狩猎 4：公开翻开牌库顶 4 张，选一张动物入手，其余弃掉。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "413",
+    "name": "美洲狮",
+    "kind": "animal",
+    "cost": 10,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "predator",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 3 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "跳跃 3：获得 3 元，休息标记前进 3 格。单人只拿钱。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "414",
+    "name": "南浣熊",
+    "kind": "animal",
+    "cost": 11,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "predator",
+      "bear",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "创造力：获得 1 枚 X。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "415",
+    "name": "北美浣熊",
+    "kind": "animal",
+    "cost": 11,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "predator",
+      "bear",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "推动：协会：本次行动结束并滑动后，可把协会卡移到 1 或 5。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "416",
+    "name": "普通棕熊",
+    "kind": "animal",
+    "cost": 20,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "predator",
+      "bear",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚熊类图标。\n动物行动须已升级为 II 面。\n安置条件：至少 5 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "双重：协会：在协会卡上放一枚双重标记。下次做协会时可花掉它，按同一基础强度再做一次。两次分别花 X，最后只滑动一次。休息时清除。",
+        "呼唤：解锁一名协会事务员，立即放入可用区，并领取该格奖励。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "417",
+    "name": "狼",
+    "kind": "animal",
+    "cost": 12,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "predator",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 4 格的空标准饲养区。",
+      "steps": [
+        "群居：自己每有一枚食肉类图标，就获得 1 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "418",
+    "name": "猞猁",
+    "kind": "animal",
+    "cost": 11,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "predator",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚欧洲图标。\n安置条件：至少 3 格的空标准饲养区。",
+      "steps": [
+        "标志性动物：所有动物园每有一枚欧洲图标，你就获得 1 魅力，最多 8。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "419",
+    "name": "欧洲獾",
+    "kind": "animal",
+    "cost": 5,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "predator",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "推动：动物：本次行动结束并滑动后，可把动物卡移到 1 或 5。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "420",
+    "name": "白鼬",
+    "kind": "animal",
+    "cost": 4,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "predator",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚欧洲图标。\n安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "狩猎 1：公开翻开牌库顶 1 张，选一张动物入手，其余弃掉。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "421",
+    "name": "新澳海狗",
+    "kind": "animal",
+    "cost": 17,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "predator",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物行动须已升级为 II 面。\n安置条件：至少 5 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "呼唤：解锁一名协会事务员，立即放入可用区，并领取该格奖励。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "422",
+    "name": "澳海狮",
+    "kind": "animal",
+    "cost": 18,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "predator",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（澳洲）。\n安置条件：至少 4 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "日光浴 3：可弃至多 3 张手牌，每张换 4 元。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "423",
+    "name": "新西兰海狮",
+    "kind": "animal",
+    "cost": 17,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "predator",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 3 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "群居：自己每有一枚食肉类图标，就获得 1 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "424",
+    "name": "澳洲野犬",
+    "kind": "animal",
+    "cost": 13,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "predator",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "群居：自己每有一枚食肉类图标，就获得 1 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "425",
+    "name": "袋獾",
+    "kind": "animal",
+    "cost": 11,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "predator",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚科研图标。\n安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "育儿袋 1：可把至多 1 张手牌垫在本牌下，每张得 2 魅力。本动物放归时，垫牌一并弃掉。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "426",
+    "name": "非洲草原象",
+    "kind": "animal",
+    "cost": 36,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "africa",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物行动须已升级为 II 面。\n安置条件：至少 5 格的空标准饲养区。",
+      "steps": [
+        "抵抗：抽两张终局计分卡，选一张加入原有终局牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "427",
+    "name": "白犀牛",
+    "kind": "animal",
+    "cost": 24,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚科研图标。\n安置条件：至少 4 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "执着：可从尚未入局的基础保护项目中选一张入手，以后可像手牌项目一样公布并支持。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "428",
+    "name": "长颈鹿",
+    "kind": "animal",
+    "cost": 16,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 3 格的空标准饲养区。",
+      "steps": [
+        "推动：赞助商：本次行动结束并滑动后，可把赞助商卡移到 1 或 5。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "429",
+    "name": "细纹斑马",
+    "kind": "animal",
+    "cost": 12,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 3 枚非洲图标。\n安置择一：至少 2 格的空标准饲养区；或满足群集动物：自己已有另一张食草动物，其印刷饲养区需求至少 2；此时本牌无需新增占用标准饲养区。",
+      "steps": [
+        "推动：赞助商：本次行动结束并滑动后，可把赞助商卡移到 1 或 5。",
+        "群集动物 2：如果园内已有另一只需要至少 2 格的食草动物，本牌可以不占新饲养区。按动物牌印刷尺寸算。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "430",
+    "name": "倭河马",
+    "kind": "animal",
+    "cost": 15,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（非洲）。\n安置条件：至少 2 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "行动：赞助商：本次行动结束并滑动后，可按当前卡面和强度再做一次赞助商，可以花 X 加强。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "431",
+    "name": "亚洲象",
+    "kind": "animal",
+    "cost": 33,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "asia",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物行动须已升级为 II 面。\n安置条件：至少 5 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "抵抗：抽两张终局计分卡，选一张加入原有终局牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "432",
+    "name": "印度犀",
+    "kind": "animal",
+    "cost": 25,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物行动须已升级为 II 面。\n安置条件：至少 4 格的空标准饲养区。",
+      "steps": [
+        "执着：可从尚未入局的基础保护项目中选一张入手，以后可像手牌项目一样公布并支持。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "433",
+    "name": "大熊猫",
+    "kind": "animal",
+    "cost": 27,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "bear",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚食草类图标。\n园内已有 1 枚熊类图标。\n已有本牌对应洲别的合作动物园（亚洲）。\n安置条件：至少 3 格的空标准饲养区。",
+      "steps": [
+        "无额外能力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "434",
+    "name": "小熊猫",
+    "kind": "animal",
+    "cost": 16,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "bear",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚科研图标。\n安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "双重：赞助商：在赞助商卡上放一枚双重标记。下次做赞助商时可花掉它，按同一基础强度再做一次。两次分别花 X，最后只滑动一次。休息时清除。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "435",
+    "name": "亚洲貘",
+    "kind": "animal",
+    "cost": 17,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "刨挖 3：可做至多 3 次：弃一张展示区牌并立刻补满，或弃一张手牌再从牌库抽一张。每次重新选。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "436",
+    "name": "美洲野牛",
+    "kind": "animal",
+    "cost": 18,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "americas",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 3 枚美洲图标。\n安置条件：至少 5 格的空标准饲养区。",
+      "steps": [
+        "标志性动物：所有动物园每有一枚美洲图标，你就获得 1 魅力，最多 8。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "437",
+    "name": "麝牛",
+    "kind": "animal",
+    "cost": 13,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚美洲图标。\n安置条件：至少 4 格的空标准饲养区。",
+      "steps": [
+        "招商：拿走展示区所有赞助商，不限声望。回合结束再补牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "438",
+    "name": "驯鹿",
+    "kind": "animal",
+    "cost": 12,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 3 格的空标准饲养区；或满足群集动物：自己已有另一张食草动物，其印刷饲养区需求至少 3；此时本牌无需新增占用标准饲养区。",
+      "steps": [
+        "群集动物 3：如果园内已有另一只需要至少 3 格的食草动物，本牌可以不占新饲养区。按动物牌印刷尺寸算。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "439",
+    "name": "大羊驼",
+    "kind": "animal",
+    "cost": 10,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 2 格的空标准饲养区；或满足群集动物：自己已有另一张食草动物，其印刷饲养区需求至少 2；此时本牌无需新增占用标准饲养区。",
+      "steps": [
+        "群集动物 2：如果园内已有另一只需要至少 2 格的食草动物，本牌可以不占新饲养区。按动物牌印刷尺寸算。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "440",
+    "name": "山貘",
+    "kind": "animal",
+    "cost": 15,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "刨挖 2：可做至多 2 次：弃一张展示区牌并立刻补满，或弃一张手牌再从牌库抽一张。每次重新选。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "441",
+    "name": "欧洲野牛",
+    "kind": "animal",
+    "cost": 19,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "europe",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（欧洲、欧洲）。\n安置条件：至少 5 格的空标准饲养区。",
+      "steps": [
+        "招商：拿走展示区所有赞助商，不限声望。回合结束再补牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "442",
+    "name": "驼鹿",
+    "kind": "animal",
+    "cost": 19,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚食草类图标。\n安置择一：至少 4 格的空标准饲养区；或满足群集动物：自己已有另一张食草动物，其印刷饲养区需求至少 4；此时本牌无需新增占用标准饲养区。",
+      "steps": [
+        "双重：赞助商：在赞助商卡上放一枚双重标记。下次做赞助商时可花掉它，按同一基础强度再做一次。两次分别花 X，最后只滑动一次。休息时清除。",
+        "群集动物 4：如果园内已有另一只需要至少 4 格的食草动物，本牌可以不占新饲养区。按动物牌印刷尺寸算。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "443",
+    "name": "马鹿",
+    "kind": "animal",
+    "cost": 12,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 3 格的空标准饲养区；或满足群集动物：自己已有另一张食草动物，其印刷饲养区需求至少 3；此时本牌无需新增占用标准饲养区。",
+      "steps": [
+        "群集动物 3：如果园内已有另一只需要至少 3 格的食草动物，本牌可以不占新饲养区。按动物牌印刷尺寸算。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "444",
+    "name": "羱羊",
+    "kind": "animal",
+    "cost": 10,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。\n所用饲养区须邻接至少 2 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "跳跃 2：获得 2 元，休息标记前进 2 格。单人只拿钱。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "445",
+    "name": "非洲冕豪猪",
+    "kind": "animal",
+    "cost": 8,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "刨挖 2：可做至多 2 次：弃一张展示区牌并立刻补满，或弃一张手牌再从牌库抽一张。每次重新选。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "446",
+    "name": "儒艮",
+    "kind": "animal",
+    "cost": 25,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "australia",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物行动须已升级为 II 面。\n安置条件：至少 5 格的空标准饲养区。\n所用饲养区须邻接至少 2 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "刨挖 4：可做至多 4 次：弃一张展示区牌并立刻补满，或弃一张手牌再从牌库抽一张。每次重新选。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "447",
+    "name": "红袋鼠",
+    "kind": "animal",
+    "cost": 23,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 4 格的空标准饲养区；或满足群集动物：自己已有另一张食草动物，其印刷饲养区需求至少 4；此时本牌无需新增占用标准饲养区。",
+      "steps": [
+        "育儿袋 2：可把至多 2 张手牌垫在本牌下，每张得 2 魅力。本动物放归时，垫牌一并弃掉。",
+        "群集动物 4：如果园内已有另一只需要至少 4 格的食草动物，本牌可以不占新饲养区。按动物牌印刷尺寸算。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "448",
+    "name": "树袋熊",
+    "kind": "animal",
+    "cost": 21,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "bear",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚澳洲图标。\n安置条件：至少 3 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "育儿袋 2：可把至多 2 张手牌垫在本牌下，每张得 2 魅力。本动物放归时，垫牌一并弃掉。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "449",
+    "name": "鸭嘴兽",
+    "kind": "animal",
+    "cost": 10,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "毒液 1：对魅力至少 5 且领先你的对手，在其最左 1 张行动卡上各放一枚毒。对手回合结束时若仍有毒且本回合没清过毒，支付 2 元。休息清除。单人改得 1 枚 X。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "单人或开局已约定的和平模式：只将本牌的毒液替换为创造力 1。立即获得 1 枚 X，仍受 X 持有上限约束。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "450",
+    "name": "塔斯马尼亚袋熊",
+    "kind": "animal",
+    "cost": 9,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "herbivore",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "育儿袋 1：可把至多 1 张手牌垫在本牌下，每张得 2 魅力。本动物放归时，垫牌一并弃掉。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "451",
+    "name": "长鼻猴",
+    "kind": "animal",
+    "cost": 32,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "primate",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚灵长类图标。\n动物行动须已升级为 II 面。\n安置条件：至少 5 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "支配：若基础保护项目「灵长类」尚未入局，可把它加入手牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "452",
+    "name": "塞内加尔婴猴",
+    "kind": "animal",
+    "cost": 10,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "primate",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚非洲图标。\n安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "标志性动物：所有动物园每有一枚非洲图标，你就获得 1 魅力，最多 8。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "453",
+    "name": "白颈白眉猴",
+    "kind": "animal",
+    "cost": 20,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "primate",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚非洲图标。\n安置条件：至少 4 格的空标准饲养区。",
+      "steps": [
+        "行动：卡牌：本次行动结束并滑动后，可按当前卡面和强度再做一次卡牌，可以花 X 加强。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "454",
+    "name": "环尾狐猴",
+    "kind": "animal",
+    "cost": 12,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "primate",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 3 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "日光浴 3：可弃至多 3 张手牌，每张换 4 元。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "455",
+    "name": "东非黑白疣猴",
+    "kind": "animal",
+    "cost": 13,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "primate",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 3 格的空标准饲养区。",
+      "steps": [
+        "机灵：本次行动结束并滑动后，可把任意一张自己的行动卡移到 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "456",
+    "name": "地中海猕猴",
+    "kind": "animal",
+    "cost": 13,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "primate",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（非洲）。\n安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "偷窃1：魅力最高且符合条件的对手，选给你 5 元，或让你随机抽他一张手牌。目标至少有 5 魅力；并列由你选，选到自己则跳过。单人改抽一张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "单人或开局已约定的和平模式：只将本牌的偷窃1替换为疾跑 1。立即从牌库抽 1 张进入手牌；不是从展示区选牌。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "457",
+    "name": "山魈",
+    "kind": "animal",
+    "cost": 28,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "primate",
+      "primate",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 3 枚灵长类图标。\n安置条件：至少 5 格的空标准饲养区。",
+      "steps": [
+        "双重：卡牌：在卡牌卡上放一枚双重标记。下次做卡牌时可花掉它，按同一基础强度再做一次。两次分别花 X，最后只滑动一次。休息时清除。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "458",
+    "name": "日本猕猴",
+    "kind": "animal",
+    "cost": 18,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "primate",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚亚洲图标。\n安置条件：至少 3 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "偷窃2：对符合条件的魅力最高者和保护点数最高者各偷窃一次，可以是同一人。每次由对方选给你 5 元，或让你随机抽他一张手牌。目标须有 5 魅力，保护点数目标还须有至少 1 点。单人改抽两张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "单人或开局已约定的和平模式：只将本牌的偷窃2替换为疾跑 2。立即从牌库抽 2 张进入手牌；不是从展示区选牌。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "459",
+    "name": "红腿白臀叶猴",
+    "kind": "animal",
+    "cost": 17,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "primate",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚科研图标。\n安置条件：至少 4 格的空标准饲养区。",
+      "steps": [
+        "创造力：灵长类：自己有 1、3、5 枚灵长类图标时，分别获得 1、2、3 枚 X，只取最高一档。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "460",
+    "name": "郁乌叶猴",
+    "kind": "animal",
+    "cost": 12,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "primate",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "机灵：本次行动结束并滑动后，可把任意一张自己的行动卡移到 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "461",
+    "name": " 邦加跗猴",
+    "kind": "animal",
+    "cost": 14,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "primate",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（亚洲）。\n安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "跳跃 4：获得 4 元，休息标记前进 4 格。单人只拿钱。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "462",
+    "name": "印度灰叶猴",
+    "kind": "animal",
+    "cost": 13,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "primate",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 3 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "跳跃 3：获得 3 元，休息标记前进 3 格。单人只拿钱。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "463",
+    "name": "巴拿马白面卷尾猴",
+    "kind": "animal",
+    "cost": 11,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "primate",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（美洲）。\n安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "偷窃1：魅力最高且符合条件的对手，选给你 5 元，或让你随机抽他一张手牌。目标至少有 5 魅力；并列由你选，选到自己则跳过。单人改抽一张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "单人或开局已约定的和平模式：只将本牌的偷窃1替换为疾跑 1。立即从牌库抽 1 张进入手牌；不是从展示区选牌。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "464",
+    "name": "棕蜘蛛猴",
+    "kind": "animal",
+    "cost": 17,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "primate",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚灵长类图标。\n安置条件：至少 4 格的空标准饲养区。",
+      "steps": [
+        "创造力：灵长类：自己有 1、3、5 枚灵长类图标时，分别获得 1、2、3 枚 X，只取最高一档。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "465",
+    "name": "金狮面狨",
+    "kind": "animal",
+    "cost": 10,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "primate",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "机灵：本次行动结束并滑动后，可把任意一张自己的行动卡移到 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "466",
+    "name": "玻利维亚红吼猴",
+    "kind": "animal",
+    "cost": 12,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "primate",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 3 格的空标准饲养区。",
+      "steps": [
+        "推动：卡牌：本次行动结束并滑动后，可把卡牌卡移到 1 或 5。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "467",
+    "name": "厄瓜多尔松鼠猴",
+    "kind": "animal",
+    "cost": 12,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "primate",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "机灵：本次行动结束并滑动后，可把任意一张自己的行动卡移到 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "468",
+    "name": "绒顶柽柳猴",
+    "kind": "animal",
+    "cost": 15,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "primate",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚科研图标。\n安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "无额外能力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "469",
+    "name": "尼罗鳄",
+    "kind": "animal",
+    "cost": 13,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 3 枚爬行类图标。\n安置择一：至少 5 格的空标准饲养区；或已建爬行馆的 3 容量。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "捕捉2：从展示区拿两张，不限声望。第一张拿完后，可先补满再拿第二张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "470",
+    "name": "西部绿曼巴蛇",
+    "kind": "animal",
+    "cost": 13,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚非洲图标。\n园内已有 1 枚爬行类图标。\n安置择一：至少 2 格的空标准饲养区；或已建爬行馆的 1 容量。",
+      "steps": [
+        "毒液 2：对魅力至少 5 且领先你的对手，在其最左 2 张行动卡上各放一枚毒。对手回合结束时若仍有毒且本回合没清过毒，支付 2 元。休息清除。单人改得 2 枚 X。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "单人或开局已约定的和平模式：只将本牌的毒液替换为创造力 2。立即获得 2 枚 X，仍受 X 持有上限约束。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "471",
+    "name": "苏卡达陆龟",
+    "kind": "animal",
+    "cost": 22,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 3 格的空标准饲养区；或已建爬行馆的 2 容量。",
+      "steps": [
+        "日光浴 3：可弃至多 3 张手牌，每张换 4 元。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "472",
+    "name": "岩巨蜥",
+    "kind": "animal",
+    "cost": 12,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 2 格的空标准饲养区；或已建爬行馆的 1 容量。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "日光浴 3：可弃至多 3 张手牌，每张换 4 元。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "473",
+    "name": "彩虹飞蜥",
+    "kind": "animal",
+    "cost": 9,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 1 格的空标准饲养区；或已建爬行馆的 0 容量。",
+      "steps": [
+        "日光浴 2：可弃至多 2 张手牌，每张换 4 元。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "爬行馆即使已满也可安置，仍须有符合条件的馆。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "474",
+    "name": "印度蟒",
+    "kind": "animal",
+    "cost": 14,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚爬行类图标。\n安置择一：至少 2 格的空标准饲养区；或已建爬行馆的 1 容量。",
+      "steps": [
+        "缠绕：对魅力至少 5 的对手，每有一条轨领先你就放一枚缠绕：一枚放槽 5，两枚放槽 4 和 5。对应行动强度 −2，使用后或休息时清除。单人改用机灵。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "单人或开局已约定的和平模式：只将本牌的缠绕替换为机灵。等本次完整行动结束且行动卡滑到 1 后，可将另一张行动卡移到 1。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "475",
+    "name": "印度眼镜蛇",
+    "kind": "animal",
+    "cost": 13,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚科研图标。\n动物行动须已升级为 II 面。\n安置择一：至少 2 格的空标准饲养区；或已建爬行馆的 1 容量。",
+      "steps": [
+        "催眠 3：本次行动结束并滑动后，可借魅力最高对手槽 1–3 的一张行动卡。用他的卡面和强度、你的资源和 X，最后把他的卡移到 1。目标不足 5 魅力或你自己领先时跳过。单人改用果断。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "单人或开局已约定的和平模式：只将本牌的催眠替换为果断。等本次完整行动结束且行动卡滑到 1 后，额外执行一次自己的任意行动，也可选择取 X；仍检查该行动的费用和条件。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "476",
+    "name": "科莫多巨蜥",
+    "kind": "animal",
+    "cost": 14,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚亚洲图标。\n安置择一：至少 3 格的空标准饲养区；或已建爬行馆的 2 容量。",
+      "steps": [
+        "标志性动物：所有动物园每有一枚亚洲图标，你就获得 1 魅力，最多 8。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "477",
+    "name": "高冠变色龙",
+    "kind": "animal",
+    "cost": 14,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 1 格的空标准饲养区；或已建爬行馆的 0 容量。",
+      "steps": [
+        "捕捉1：从展示区任选一张入手，不限声望。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "爬行馆即使已满也可安置，仍须有符合条件的馆。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "478",
+    "name": "长鬣蜥",
+    "kind": "animal",
+    "cost": 8,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 1 格的空标准饲养区；或已建爬行馆的 0 容量。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "日光浴 2：可弃至多 2 张手牌，每张换 4 元。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "爬行馆即使已满也可安置，仍须有符合条件的馆。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "479",
+    "name": "美洲短吻鳄",
+    "kind": "animal",
+    "cost": 18,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 4 格的空标准饲养区；或已建爬行馆的 2 容量。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "捕捉1：从展示区任选一张入手，不限声望。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "480",
+    "name": "宽吻凯门鳄",
+    "kind": "animal",
+    "cost": 16,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 4 格的空标准饲养区；或已建爬行馆的 2 容量。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "捕捉1：从展示区任选一张入手，不限声望。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "481",
+    "name": "圣克鲁斯岛加拉帕戈斯象龟",
+    "kind": "animal",
+    "cost": 30,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚美洲图标。\n动物行动须已升级为 II 面。\n安置择一：至少 3 格的空标准饲养区；或已建爬行馆的 2 容量。",
+      "steps": [
+        "日光浴 4：可弃至多 4 张手牌，每张换 4 元。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "482",
+    "name": "亚马逊森蚺",
+    "kind": "animal",
+    "cost": 13,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（美洲）。\n安置择一：至少 2 格的空标准饲养区；或已建爬行馆的 1 容量。",
+      "steps": [
+        "缠绕：对魅力至少 5 的对手，每有一条轨领先你就放一枚缠绕：一枚放槽 5，两枚放槽 4 和 5。对应行动强度 −2，使用后或休息时清除。单人改用机灵。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "单人或开局已约定的和平模式：只将本牌的缠绕替换为机灵。等本次完整行动结束且行动卡滑到 1 后，可将另一张行动卡移到 1。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "483",
+    "name": "红尾蚺",
+    "kind": "animal",
+    "cost": 16,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚科研图标。\n安置择一：至少 2 格的空标准饲养区；或已建爬行馆的 1 容量。",
+      "steps": [
+        "缠绕：对魅力至少 5 的对手，每有一条轨领先你就放一枚缠绕：一枚放槽 5，两枚放槽 4 和 5。对应行动强度 −2，使用后或休息时清除。单人改用机灵。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "单人或开局已约定的和平模式：只将本牌的缠绕替换为机灵。等本次完整行动结束且行动卡滑到 1 后，可将另一张行动卡移到 1。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "484",
+    "name": "欧洲泽龟",
+    "kind": "animal",
+    "cost": 9,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 1 格的空标准饲养区；或已建爬行馆的 1 容量。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "无额外能力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "485",
+    "name": "极北蝰",
+    "kind": "animal",
+    "cost": 10,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（欧洲）。\n安置择一：至少 1 格的空标准饲养区；或已建爬行馆的 0 容量。",
+      "steps": [
+        "催眠 3：本次行动结束并滑动后，可借魅力最高对手槽 1–3 的一张行动卡。用他的卡面和强度、你的资源和 X，最后把他的卡移到 1。目标不足 5 魅力或你自己领先时跳过。单人改用果断。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "爬行馆即使已满也可安置，仍须有符合条件的馆。",
+        "单人或开局已约定的和平模式：只将本牌的催眠替换为果断。等本次完整行动结束且行动卡滑到 1 后，额外执行一次自己的任意行动，也可选择取 X；仍检查该行动的费用和条件。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "486",
+    "name": "普通壁蜥",
+    "kind": "animal",
+    "cost": 4,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 1 格的空标准饲养区；或已建爬行馆的 0 容量。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "无额外能力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "爬行馆即使已满也可安置，仍须有符合条件的馆。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "487",
+    "name": "领纹蛇",
+    "kind": "animal",
+    "cost": 8,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 1 格的空标准饲养区；或已建爬行馆的 0 容量。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "机灵：本次行动结束并滑动后，可把任意一张自己的行动卡移到 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "爬行馆即使已满也可安置，仍须有符合条件的馆。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "488",
+    "name": "蛇蜥",
+    "kind": "animal",
+    "cost": 4,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 1 格的空标准饲养区；或已建爬行馆的 0 容量。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "无额外能力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "爬行馆即使已满也可安置，仍须有符合条件的馆。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "489",
+    "name": "湾鳄",
+    "kind": "animal",
+    "cost": 23,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "reptile",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（澳洲）。\n安置择一：至少 5 格的空标准饲养区；或已建爬行馆的 3 容量。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "捕捉2：从展示区拿两张，不限声望。第一张拿完后，可先补满再拿第二张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "490",
+    "name": "砂巨蜥",
+    "kind": "animal",
+    "cost": 15,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 3 格的空标准饲养区；或已建爬行馆的 2 容量。",
+      "steps": [
+        "食腐 2：洗混弃牌堆，随机翻出 2 张，选一张入手，其余放回。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "491",
+    "name": "伞蜥",
+    "kind": "animal",
+    "cost": 12,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 2 格的空标准饲养区；或已建爬行馆的 1 容量。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "疾跑 1：从牌库抽 1 张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "492",
+    "name": "细鳞太攀蛇",
+    "kind": "animal",
+    "cost": 10,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚澳洲图标。\n园内已有 1 枚科研图标。\n安置择一：至少 2 格的空标准饲养区；或已建爬行馆的 1 容量。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "毒液 2：对魅力至少 5 且领先你的对手，在其最左 2 张行动卡上各放一枚毒。对手回合结束时若仍有毒且本回合没清过毒，支付 2 元。休息清除。单人改得 2 枚 X。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "单人或开局已约定的和平模式：只将本牌的毒液替换为创造力 2。立即获得 2 枚 X，仍受 X 持有上限约束。其他能力、珊瑚效果、费用、图标和印刷分数照常结算；不能临时改选攻击。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "493",
+    "name": "棘蜥",
+    "kind": "animal",
+    "cost": 6,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "reptile",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 1 格的空标准饲养区；或已建爬行馆的 0 容量。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "无额外能力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "爬行馆即使已满也可安置，仍须有符合条件的馆。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "494",
+    "name": "非洲鸵鸟",
+    "kind": "animal",
+    "cost": 20,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "bird",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 5 格的空标准饲养区；或已建鸟禽馆的 4 容量。",
+      "steps": [
+        "疾跑 2：从牌库抽 2 张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "495",
+    "name": "蛇鹫",
+    "kind": "animal",
+    "cost": 14,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "bird",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 4 格的空标准饲养区；或已建鸟禽馆的 1 容量。",
+      "steps": [
+        "无额外能力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "496",
+    "name": "秃鹳",
+    "kind": "animal",
+    "cost": 10,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "bird",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 3 格的空标准饲养区；或已建鸟禽馆的 1 容量。",
+      "steps": [
+        "食腐 2：洗混弃牌堆，随机翻出 2 张，选一张入手，其余放回。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "497",
+    "name": "小红鹳",
+    "kind": "animal",
+    "cost": 15,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "bird",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "姿态 1：可免费放至多 1 个贩售亭或休憩亭，照常领取覆盖奖励和休憩亭魅力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "498",
+    "name": "鲸头鹳",
+    "kind": "animal",
+    "cost": 9,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "bird",
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚科研图标。\n安置择一：至少 1 格的空标准饲养区；或已建鸟禽馆的 1 容量。",
+      "steps": [
+        "无额外能力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "499",
+    "name": "秃鹫",
+    "kind": "animal",
+    "cost": 16,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "bird",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置择一：至少 5 格的空标准饲养区；或已建鸟禽馆的 1 容量。",
+      "steps": [
+        "食腐 3：洗混弃牌堆，随机翻出 3 张，选一张入手，其余放回。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "500",
+    "name": "长喙兀鹫",
+    "kind": "animal",
+    "cost": 20,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "bird",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚科研图标。\n安置择一：至少 4 格的空标准饲养区；或已建鸟禽馆的 1 容量。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "食腐 3：洗混弃牌堆，随机翻出 3 张，选一张入手，其余放回。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "501",
+    "name": "蓝孔雀",
+    "kind": "animal",
+    "cost": 18,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "bird",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚亚洲图标。\n安置条件：至少 3 格的空标准饲养区。",
+      "steps": [
+        "姿态 2：可免费放至多 2 个贩售亭或休憩亭，照常领取覆盖奖励和休憩亭魅力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "502",
+    "name": "双角犀鸟",
+    "kind": "animal",
+    "cost": 13,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "bird",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "推动：建造：本次行动结束并滑动后，可把建造卡移到 1 或 5。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "503",
+    "name": "雪鸮",
+    "kind": "animal",
+    "cost": 11,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "bird",
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚鸟类图标。\n安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "洞察力4：从牌库私下抽四张，留两张，弃两张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "504",
+    "name": "安第斯神鹫",
+    "kind": "animal",
+    "cost": 17,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "bird",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚鸟类图标。\n安置择一：至少 5 格的空标准饲养区；或已建鸟禽馆的 1 容量。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "食腐 4：洗混弃牌堆，随机翻出 4 张，选一张入手，其余放回。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "505",
+    "name": "白头海雕",
+    "kind": "animal",
+    "cost": 23,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "bird",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物行动须已升级为 II 面。\n安置择一：至少 4 格的空标准饲养区；或已建鸟禽馆的 1 容量。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "果断：本次行动结束并滑动后，可额外做一次自己的行动，也可以取 X。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "506",
+    "name": "王鹫",
+    "kind": "animal",
+    "cost": 12,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "bird",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 3 枚鸟类图标。\n安置择一：至少 3 格的空标准饲养区；或已建鸟禽馆的 1 容量。",
+      "steps": [
+        "食腐 5：洗混弃牌堆，随机翻出 5 张，选一张入手，其余放回。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "507",
+    "name": "大美洲鸵",
+    "kind": "animal",
+    "cost": 12,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "bird",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "疾跑 1：从牌库抽 1 张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "508",
+    "name": "五彩金刚鹦鹉",
+    "kind": "animal",
+    "cost": 16,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "bird",
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（美洲）。\n安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "姿态 3：可免费放至多 3 个贩售亭或休憩亭，照常领取覆盖奖励和休憩亭魅力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "509",
+    "name": "金雕",
+    "kind": "animal",
+    "cost": 20,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "bird",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物行动须已升级为 II 面。\n安置择一：至少 5 格的空标准饲养区；或已建鸟禽馆的 1 容量。\n所用饲养区须邻接至少 1 个不同岩石六角格；同一地形格只计算一次。",
+      "steps": [
+        "果断：本次行动结束并滑动后，可额外做一次自己的行动，也可以取 X。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "510",
+    "name": "白鹳",
+    "kind": "animal",
+    "cost": 9,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "bird",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚欧洲图标。\n安置择一：至少 4 格的空标准饲养区；或已建鸟禽馆的 1 容量。",
+      "steps": [
+        "双重：建造：在建造卡上放一枚双重标记。下次做建造时可花掉它，按同一基础强度再做一次。两次分别花 X，最后只滑动一次。休息时清除。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "511",
+    "name": "大红鹳",
+    "kind": "animal",
+    "cost": 16,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "bird",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 3 格的空标准饲养区。\n所用饲养区须邻接至少 1 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "姿态 1：可免费放至多 1 个贩售亭或休憩亭，照常领取覆盖奖励和休憩亭魅力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "512",
+    "name": "雕鸮",
+    "kind": "animal",
+    "cost": 10,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "bird",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（欧洲）。\n安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "洞察力4：从牌库私下抽四张，留两张，弃两张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "513",
+    "name": "仓鸮",
+    "kind": "animal",
+    "cost": 12,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "bird",
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "洞察力4：从牌库私下抽四张，留两张，弃两张。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "514",
+    "name": "鸸鹋",
+    "kind": "animal",
+    "cost": 22,
+    "size": 5,
+    "level": 0,
+    "tags": [
+      "bird",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 2 枚澳洲图标。\n安置条件：至少 5 格的空标准饲养区。",
+      "steps": [
+        "炫耀：可免费建一个鸟禽馆，建造卡 I 也能用。版图上的 II 格仍须解锁。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "515",
+    "name": "澳大利亚鹈鹕",
+    "kind": "animal",
+    "cost": 13,
+    "size": 4,
+    "level": 0,
+    "tags": [
+      "bird",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 4 格的空标准饲养区。\n所用饲养区须邻接至少 2 个不同水域六角格；同一地形格只计算一次。",
+      "steps": [
+        "行动：建造：本次行动结束并滑动后，可按当前卡面和强度再做一次建造，可以花 X 加强。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "516",
+    "name": "单垂鹤鸵",
+    "kind": "animal",
+    "cost": 12,
+    "size": 3,
+    "level": 0,
+    "tags": [
+      "bird",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有本牌对应洲别的合作动物园（澳洲）。\n安置条件：至少 3 格的空标准饲养区。",
+      "steps": [
+        "双重：建造：在建造卡上放一枚双重标记。下次做建造时可花掉它，按同一基础强度再做一次。两次分别花 X，最后只滑动一次。休息时清除。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "517",
+    "name": "笑翠鸟",
+    "kind": "animal",
+    "cost": 9,
+    "size": 2,
+    "level": 0,
+    "tags": [
+      "bird",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "园内已有 1 枚澳洲图标。\n安置条件：至少 2 格的空标准饲养区。",
+      "steps": [
+        "标志性动物：所有动物园每有一枚澳洲图标，你就获得 1 魅力，最多 8。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "518",
+    "name": "小极乐鸟",
+    "kind": "animal",
+    "cost": 15,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "bird",
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：至少 1 格的空标准饲养区。",
+      "steps": [
+        "姿态 1：可免费放至多 1 个贩售亭或休憩亭，照常领取覆盖奖励和休憩亭魅力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "519",
+    "name": "家山羊",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "pet"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：已建萌宠园的 1 容量。本牌不能进入标准饲养区。",
+      "steps": [
+        "萌宠：自己每有一枚萌宠图标，就获得 3 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "分类尺寸 1 只用于判断小型／大型等条件，不是本牌的特殊饲养区容量，也不允许据此放进标准饲养区。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "520",
+    "name": "绵羊",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "pet"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：已建萌宠园的 1 容量。本牌不能进入标准饲养区。",
+      "steps": [
+        "萌宠：自己每有一枚萌宠图标，就获得 3 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "分类尺寸 1 只用于判断小型／大型等条件，不是本牌的特殊饲养区容量，也不允许据此放进标准饲养区。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "521",
+    "name": "马",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "pet"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：已建萌宠园的 1 容量。本牌不能进入标准饲养区。",
+      "steps": [
+        "萌宠：自己每有一枚萌宠图标，就获得 3 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "分类尺寸 1 只用于判断小型／大型等条件，不是本牌的特殊饲养区容量，也不允许据此放进标准饲养区。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "522",
+    "name": "驴",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "pet"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：已建萌宠园的 1 容量。本牌不能进入标准饲养区。",
+      "steps": [
+        "创造力：获得 1 枚 X。",
+        "萌宠：自己每有一枚萌宠图标，就获得 3 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "分类尺寸 1 只用于判断小型／大型等条件，不是本牌的特殊饲养区容量，也不允许据此放进标准饲养区。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "523",
+    "name": "家兔",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "pet"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：已建萌宠园的 1 容量。本牌不能进入标准饲养区。",
+      "steps": [
+        "萌宠：自己每有一枚萌宠图标，就获得 3 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "分类尺寸 1 只用于判断小型／大型等条件，不是本牌的特殊饲养区容量，也不允许据此放进标准饲养区。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "524",
+    "name": "曼加利察猪",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "pet"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：已建萌宠园的 1 容量。本牌不能进入标准饲养区。",
+      "steps": [
+        "刨挖 1：可做至多 1 次：弃一张展示区牌并立刻补满，或弃一张手牌再从牌库抽一张。每次重新选。",
+        "萌宠：自己每有一枚萌宠图标，就获得 3 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "分类尺寸 1 只用于判断小型／大型等条件，不是本牌的特殊饲养区容量，也不允许据此放进标准饲养区。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "525",
+    "name": "豚鼠",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "pet"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：已建萌宠园的 1 容量。本牌不能进入标准饲养区。",
+      "steps": [
+        "萌宠：自己每有一枚萌宠图标，就获得 3 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "分类尺寸 1 只用于判断小型／大型等条件，不是本牌的特殊饲养区容量，也不允许据此放进标准饲养区。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "526",
+    "name": "羊驼",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "pet"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：已建萌宠园的 1 容量。本牌不能进入标准饲养区。",
+      "steps": [
+        "萌宠：自己每有一枚萌宠图标，就获得 3 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "分类尺寸 1 只用于判断小型／大型等条件，不是本牌的特殊饲养区容量，也不允许据此放进标准饲养区。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "527",
+    "name": "虹彩吸蜜鹦鹉",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "pet"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：已建萌宠园的 1 容量。本牌不能进入标准饲养区。",
+      "steps": [
+        "萌宠：自己每有一枚萌宠图标，就获得 3 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "分类尺寸 1 只用于判断小型／大型等条件，不是本牌的特殊饲养区容量，也不允许据此放进标准饲养区。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "528",
+    "name": "红颈袋鼠",
+    "kind": "animal",
+    "cost": 7,
+    "size": 1,
+    "level": 0,
+    "tags": [
+      "pet"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "♧",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "安置条件：已建萌宠园的 1 容量。本牌不能进入标准饲养区。",
+      "steps": [
+        "育儿袋 1：可把至多 1 张手牌垫在本牌下，每张得 2 魅力。本动物放归时，垫牌一并弃掉。",
+        "萌宠：自己每有一枚萌宠图标，就获得 3 魅力，包含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "分类尺寸 1 只用于判断小型／大型等条件，不是本牌的特殊饲养区容量，也不允许据此放进标准饲养区。"
+      ],
+      "source": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf"
+    }
+  },
+  {
+    "id": "201",
+    "name": "科学实验室",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "赞助商行动卡须为 II 面。",
+      "steps": [
+        "打出及每次收入各取1张：牌库或当前声望范围的展示区。",
+        "终局科研3/6枚对应保护点数1/2，只取最高档。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "202",
+    "name": "发言人",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 1 枚科研图标（不含待打出的本牌）。",
+      "steps": [
+        "自己每新增1枚科研图标获1声望；含本牌，因此本牌打出也触发。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "203",
+    "name": "兽医",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出按大学数1/2/3获得 2 元/5/10；保护点数任务强度改为4，协会事务员要求不变。",
+        "终局3所大学获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "204",
+    "name": "科学博物馆",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 4 枚科研图标（不含待打出的本牌）。",
+      "steps": [
+        "打出按自己科研总数每枚获得 2 元；自己新增科研每枚获得 1 保护点数，含本牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "205",
+    "name": "大猩猩野外研究",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 3 枚科研图标（不含待打出的本牌）。",
+      "steps": [
+        "打出时获得 2 声望、1 保护点数，并带来 1 枚科研图标。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "206",
+    "name": "医学突破",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 4 枚科研图标（不含待打出的本牌）。",
+      "steps": [
+        "打出按已支持次数每次获得 2 魅力。",
+        "每次收入获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "207",
+    "name": "基础研究",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "赞助商行动卡须为 II 面。\n魅力不超过 25。",
+      "steps": [
+        "合计不同洲别和动物类别，每2种获得 1 保护点数；每获1保护点数，其他每人获得 2 元。科研不计；魅力须≤25且赞助商II。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "208",
+    "name": "科学图书馆",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出按科研数获等量魅力；任何玩家新增科研每枚使自己获得 2 元。",
+        "终局至少5类动物获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "209",
+    "name": "技术研究所",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出及每次收入各获X1（总上限5）。",
+        "终局3所大学获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "210",
+    "name": "美洲专家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "americas"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "本牌及未来自己每枚美洲触发免费贩售亭1；打出按美洲数获魅力。",
+        "终局亭≥5获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "211",
+    "name": "欧洲专家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "europe"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "本牌及未来自己每枚欧洲触发免费1格饲养区；打出按欧洲数获魅力。",
+        "终局已占用1格饲养区≥5获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "212",
+    "name": "澳洲专家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "australia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出按澳洲数获魅力；自己每新增澳洲可把手牌1张压本牌下换魅力2，打出本牌也触发。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "213",
+    "name": "亚洲专家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "asia"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出按亚洲数获魅力；自己每新增亚洲可免费建休憩亭1（照常获休憩亭魅力），打出本牌也触发。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "214",
+    "name": "非洲专家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "africa"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出按非洲数获魅力；每新增非洲登记一次行动结束后可移任意行动到1的效果。",
+        "终局每X获得 1 魅力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "215",
+    "name": "全球繁育计划",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "已有至少 2 个合作动物园。",
+      "steps": [
+        "打出放2枚本牌标记；支持协会板图下方基础项目时可消耗本牌1枚代替1图标，同次不可耗本牌2枚。",
+        "终局支持≥5次获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "216",
+    "name": "优秀的协调员",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "赞助商行动卡须为 II 面。",
+      "steps": [
+        "立即解锁最下方未聘协会事务员1并取该格奖励。",
+        "终局声望≥9获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "217",
+    "name": "工程师",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "每次建造行动最多额外复制1个本次所建同款建筑，标准饲养区须同大小；照常付钱但不额外耗强度，不能复制特殊饲养区。",
+        "终局铺满获得 5 魅力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "218",
+    "name": "育种计划",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 2 枚科研图标（不含待打出的本牌）。",
+      "steps": [
+        "打出放2枚本牌标记；支持协会板图下方基础项目时可消耗本牌1枚代替1图标，同次不可耗本牌2枚。",
+        "终局支持≥5次获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "219",
+    "name": "综合研究员",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "赞助商行动卡须为 II 面。",
+      "steps": [
+        "打出每枚水/岩图标获得 2 元；允许覆盖水岩并忽略动物及独有建筑的水岩邻接；仍保留牌上图标。",
+        "终局每对水+岩获得 2 魅力，上限6。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "220",
+    "name": "联邦资助金",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出及收入各获得 3 元。",
+        "终局声望≥9获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "221",
+    "name": "考古学家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 1 枚科研图标（不含待打出的本牌）。",
+      "steps": [
+        "覆盖边界奖励格时额外选择一个当前仍未覆盖的奖励；不覆盖/消耗所选格，多个触发可重复选同格。",
+        "终局可建设边格全覆盖获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "222",
+    "name": "发布专利",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "魅力不超过 25。",
+      "steps": [
+        "魅力须≤25；自己按科研数获保护点数，上限3；每获1保护点数，其他每人获得 2 元。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "223",
+    "name": "科研机构",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [
+      "science",
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "仅提供2枚科研图标；两个图标分别触发其他适用效果，没有额外印刷奖励。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "224",
+    "name": "迁徙记录",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 1 枚科研图标（不含待打出的本牌）。",
+      "steps": [
+        "打出X1；每次放归项目额外保护点数1，可再次支持同一放归项目，但每协会行动仍只放1支持标记。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "225",
+    "name": "检疫实验室",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出X1；免疫毒液/缠绕/催眠/偷窃，比较目标排名时跳过你。",
+        "终局五洲俱全获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "226",
+    "name": "海外研究所",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 6,
+    "tags": [
+      "science"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "印刷打出时获得 2 声望。",
+        "终局五洲俱全获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "227",
+    "name": "世界动物园协会特别任务",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 6,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "声望至少 6。",
+      "steps": [
+        "声望≥6；选择小型或大型并从牌库依次翻至该类动物入手；以后禁打相反类，选小每次加魅力2/选大加4，3格动物完全不受此牌限制。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "228",
+    "name": "世界动物园协会小型动物计划",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "声望至少 3。",
+      "steps": [
+        "声望≥3；打出每只既有小动物获得 2 元；动物行动只打小型时，可额外从手打1小型，随后可拿展示区1小型（无视声望）；跳过加打仍可拿牌。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "229",
+    "name": "小型动物专家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出按已有小型动物每只获得 1 魅力；以后对应动物费用减3，其余条件与饲养区不变。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "230",
+    "name": "大型动物专家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出按已有大型动物每只获得 2 魅力；以后对应动物费用减4，其余条件与饲养区不变。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "231",
+    "name": "灵长类资助计划",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 1 枚灵长类图标（不含待打出的本牌）。",
+      "steps": [
+        "打出按灵长类图标数获等量魅力。",
+        "收入时0/1–2/3–4/5+枚对应0 元/3/6/9，不是累计档位。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "232",
+    "name": "爬行类资助计划",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 1 枚爬行类图标（不含待打出的本牌）。",
+      "steps": [
+        "打出按爬行类图标数获等量魅力。",
+        "收入时0/1–2/3–4/5+枚对应0 元/3/6/9，不是累计档位。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "233",
+    "name": "秃鹫资助计划",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 1 枚鸟类图标（不含待打出的本牌）。",
+      "steps": [
+        "打出按鸟类图标数获等量魅力。",
+        "收入时0/1–2/3–4/5+枚对应0 元/3/6/9，不是累计档位。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "234",
+    "name": "狮子资助计划",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 1 枚食肉类图标（不含待打出的本牌）。",
+      "steps": [
+        "打出按食肉类图标数获等量魅力。",
+        "收入时0/1–2/3–4/5+枚对应0 元/3/6/9，不是累计档位。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "235",
+    "name": "大象资助计划",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "动物园已有至少 1 枚食草类图标（不含待打出的本牌）。",
+      "steps": [
+        "打出按食草类图标数获等量魅力。",
+        "收入时0/1–2/3–4/5+枚对应0 元/3/6/9，不是累计档位。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "236",
+    "name": "灵长类动物学家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "primate"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "任何玩家每新增1枚灵长类图标，你获得 3 元；包括本牌自带图标，双图标触发两次。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "237",
+    "name": "爬行类动物学家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "reptile"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "任何玩家每新增1枚爬行类图标，你获得 3 元；包括本牌自带图标，双图标触发两次。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "238",
+    "name": "鸟类学家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "bird"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "任何玩家每新增1枚鸟类图标，你获得 3 元；包括本牌自带图标，双图标触发两次。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "239",
+    "name": "食肉动物专家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "predator"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "任何玩家每新增1枚食肉类图标，你获得 3 元；包括本牌自带图标，双图标触发两次。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "240",
+    "name": "食草动物专家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 4,
+    "tags": [
+      "herbivore"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "任何玩家每新增1枚食草类图标，你获得 3 元；包括本牌自带图标，双图标触发两次。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "241",
+    "name": "水文学家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "water"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出每枚水图标获得 1 魅力；此后每覆盖1个与对应地形相邻的格获得 1 元，多侧相邻不加倍。",
+        "终局所有剩余对应地形均邻接建筑获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "242",
+    "name": "地质学家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "rock"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "打出每2枚岩图标获得 3 魅力，向下取整；此后每覆盖1个与对应地形相邻的格获得 1 元，多侧相邻不加倍。",
+        "终局所有剩余对应地形均邻接建筑获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "243",
+    "name": "狐獴窝",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "herbivore"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "声望至少 3。\n必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑须邻接至少 1 个不同岩石格。",
+      "steps": [
+        "必须免费放置对应独有建筑；自己每新增1枚食草类获得 2 魅力（含自身）。",
+        "终局该图标≥6枚获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "244",
+    "name": "企鹅馆",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "bird"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "声望至少 3。\n必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑须邻接至少 1 个不同水域格。",
+      "steps": [
+        "必须免费放置对应独有建筑；自己每新增1枚鸟类获得 2 魅力（含自身）。",
+        "终局该图标≥6枚获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "245",
+    "name": "水族馆",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "声望至少 3。\n必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑须邻接至少 2 个不同水域格。",
+      "steps": [
+        "必须免费放置对应独有建筑；自己每新增1枚水域获得 2 魅力（含自身）。",
+        "终局该图标≥6枚获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "246",
+    "name": "空中索道",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 6,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑须邻接至少 2 个不同岩石格。",
+      "steps": [
+        "必须免费放置对应独有建筑；自己每新增1枚岩石获得 2 魅力（含自身）。",
+        "终局该图标≥6枚获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "247",
+    "name": "狒狒栖息岩",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 6,
+    "tags": [
+      "primate"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑须邻接至少 1 个不同岩石格。",
+      "steps": [
+        "必须免费放置对应独有建筑；自己每新增1枚灵长类获得 2 魅力（含自身）。",
+        "终局该图标≥6枚获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "248",
+    "name": "猕猴园",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "primate"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。",
+      "steps": [
+        "必须放置独有建筑；自己每新增灵长图标获X1，含打出本牌也触发。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "249",
+    "name": "猫头鹰棚屋",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 6,
+    "tags": [
+      "bird"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。",
+      "steps": [
+        "必须放置独有建筑；自己每新增鸟图标抽2选留1，另一张弃掉，打出本牌也触发。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "250",
+    "name": "海龟水族箱",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "reptile"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑须邻接至少 1 个不同水域格。",
+      "steps": [
+        "必须邻水放置建筑；自己每新增爬行图标可卖手牌0–2张，每张4 元，打出本牌也触发。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "251",
+    "name": "北极熊展",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "bear",
+      "predator"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑须邻接至少 1 个不同水域格。",
+      "steps": [
+        "必须邻水放置建筑；任意玩家每新增熊图标，你获得 2 魅力。",
+        "终局熊3/6枚获得 1 保护点数/2；别人在行动中使你交叉，不立刻触发终局。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "252",
+    "name": "斑鬣狗围场",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "predator"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑须邻接至少 1 个不同岩石格。",
+      "steps": [
+        "必须邻岩放置建筑；每新增捕食图标，按此刻全部捕食数执行狩猎；双图标依次执行两次，两次都计入新牌两枚。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "253",
+    "name": "霍加狓棚厩",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 6,
+    "tags": [
+      "herbivore"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。",
+      "steps": [
+        "必须建独有建筑并放3枚标记；每新增食草可花1枚，按手牌赞助商的等级付钱打出，照常满足条件；本牌打出就能花一枚。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "254",
+    "name": "动物园课外学校",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑至少 2 格位于地图边界。",
+      "steps": [
+        "建筑至少占2边格；印刷奖励声望1/保护点数1；另取牌库或声望范围牌1张，诸即时收益顺序由你选择。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "255",
+    "name": "儿童游乐园",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑须邻接至少 1 个不同岩石格。",
+      "steps": [
+        "独有建筑邻岩1；印刷打出时获得 4 魅力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "256",
+    "name": "水上乐园",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑须邻接至少 1 个不同水域格。",
+      "steps": [
+        "独有建筑邻水1；印刷打出时获得 4 魅力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "257",
+    "name": "园区边门",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "必须能免费放置该牌的专属建筑。可旋转、不可镜像；仍检查覆盖奖励、地形邻接与 II 区域。\n专属建筑至少 2 格位于地图边界。",
+      "steps": [
+        "两格均须在边界，可与旧建筑断开；后续建筑可接本建筑；收入每相邻合格建筑获得 2 元（不算空标准饲养区）。",
+        "终局铺满获得 5 魅力。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "258",
+    "name": "本地海鸟",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "bird"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "魅力不超过 25。",
+      "steps": [
+        "魅力须≤25；打出每个已邻接建筑且未覆盖的水域格获得 1 魅力。",
+        "终局每2个未邻接建筑的该地形格获得 1 保护点数，向下取整。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "259",
+    "name": "本地蜥蜴",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "reptile"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "魅力不超过 25。",
+      "steps": [
+        "魅力须≤25；打出每个已邻接建筑且未覆盖的岩石格获得 1 魅力。",
+        "终局每2个未邻接建筑的该地形格获得 1 保护点数，向下取整。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "260",
+    "name": "本地农牧动物",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "herbivore"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "魅力不超过 25。",
+      "steps": [
+        "魅力须≤25；打出每个未建且已接建筑的可建设边格获得 1 魅力。",
+        "终局每个未建设连通区独立按格数÷6向下取整获保护点数，岩水不计，锁定II格计。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "261",
+    "name": "导游学校参观",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 3,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "印刷打出时获得 1 保护点数与魅力1。",
+        "终局至少5种不同动物类别（含熊和萌宠）获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "262",
+    "name": "探险家",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "赞助商行动卡须为 II 面。",
+      "steps": [
+        "打出每种已有洲/动物类别获得 2 元；以后自己首次取得此前没有的某类图标获得 1 魅力和2 元；同张新增同类双图标只算一次。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "263",
+    "name": "世界动物园协会大型动物计划",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "赞助商行动卡须为 II 面。\n声望至少 6。",
+      "steps": [
+        "赞助商II且声望≥6；可免费放5格饲养区；以后大型动物可忽略左侧1枚条件，不可忽略饲养区/费用/水岩，三捕食条件只减为两枚，可与地图6叠加。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "264",
+    "name": "自由放养的新世界猴",
+    "kind": "sponsor",
+    "cost": 0,
+    "size": 0,
+    "level": 5,
+    "tags": [
+      "primate"
+    ],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "魅力不超过 25。",
+      "steps": [
+        "魅力须≤25；打出每个未覆盖且已接建筑的奖励格获得 1 魅力。",
+        "终局每2个未接建筑的未覆盖奖励格获得 1 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Sponsors.ts"
+    }
+  },
+  {
+    "id": "113",
+    "name": "巴伐利亚森林国家公园",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "从自己已打出的动物中，选择一张具有欧洲图标的动物放归。",
+        "左档：放归一只牌面尺寸为 4 或 5 格的动物，获得 5 保护点数。",
+        "中档：放归一只牌面尺寸为 3 格的动物，获得 4 保护点数。",
+        "右档：放归一只牌面尺寸为 1 或 2 格的动物，获得 3 保护点数。",
+        "首次打出本项目时，额外获得声望，数量为 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "选择园内具有对应标签的1张动物；档位按其卡上印刷的标准饲养区需求分组，不能用较大动物领取较小档。",
+        "仅首次把本项目打出的人额外得1声望；支持已公开项目无该奖励。",
+        "先扣除该动物印刷的魅力，动物离园失去其标签，再结算保护点数和其他奖励；不扣此前获得的保护点数、声望或能力额外魅力。",
+        "能从特殊馆移除对应容量时必须优先移除；否则按官方最小可行已占标准饲养区规则腾空。兽群动物也按相同规则腾空。",
+        "通常本人只能支持一次；若自己有赞助商224，可再放归另一动物来重复支持此项目的另一空档，并按224额外获得保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "114",
+    "name": "优胜美地国家公园",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "从自己已打出的动物中，选择一张具有美洲图标的动物放归。",
+        "左档：放归一只牌面尺寸为 4 或 5 格的动物，获得 5 保护点数。",
+        "中档：放归一只牌面尺寸为 3 格的动物，获得 4 保护点数。",
+        "右档：放归一只牌面尺寸为 1 或 2 格的动物，获得 3 保护点数。",
+        "首次打出本项目时，额外获得声望，数量为 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "选择园内具有对应标签的1张动物；档位按其卡上印刷的标准饲养区需求分组，不能用较大动物领取较小档。",
+        "仅首次把本项目打出的人额外得1声望；支持已公开项目无该奖励。",
+        "先扣除该动物印刷的魅力，动物离园失去其标签，再结算保护点数和其他奖励；不扣此前获得的保护点数、声望或能力额外魅力。",
+        "能从特殊馆移除对应容量时必须优先移除；否则按官方最小可行已占标准饲养区规则腾空。兽群动物也按相同规则腾空。",
+        "通常本人只能支持一次；若自己有赞助商224，可再放归另一动物来重复支持此项目的另一空档，并按224额外获得保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "115",
+    "name": "安通国家公园",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "从自己已打出的动物中，选择一张具有亚洲图标的动物放归。",
+        "左档：放归一只牌面尺寸为 4 或 5 格的动物，获得 5 保护点数。",
+        "中档：放归一只牌面尺寸为 3 格的动物，获得 4 保护点数。",
+        "右档：放归一只牌面尺寸为 1 或 2 格的动物，获得 3 保护点数。",
+        "首次打出本项目时，额外获得声望，数量为 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "选择园内具有对应标签的1张动物；档位按其卡上印刷的标准饲养区需求分组，不能用较大动物领取较小档。",
+        "仅首次把本项目打出的人额外得1声望；支持已公开项目无该奖励。",
+        "先扣除该动物印刷的魅力，动物离园失去其标签，再结算保护点数和其他奖励；不扣此前获得的保护点数、声望或能力额外魅力。",
+        "能从特殊馆移除对应容量时必须优先移除；否则按官方最小可行已占标准饲养区规则腾空。兽群动物也按相同规则腾空。",
+        "通常本人只能支持一次；若自己有赞助商224，可再放归另一动物来重复支持此项目的另一空档，并按224额外获得保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "116",
+    "name": "塞伦盖蒂国家公园",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "从自己已打出的动物中，选择一张具有非洲图标的动物放归。",
+        "左档：放归一只牌面尺寸为 4 或 5 格的动物，获得 5 保护点数。",
+        "中档：放归一只牌面尺寸为 3 格的动物，获得 4 保护点数。",
+        "右档：放归一只牌面尺寸为 1 或 2 格的动物，获得 3 保护点数。",
+        "首次打出本项目时，额外获得声望，数量为 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "选择园内具有对应标签的1张动物；档位按其卡上印刷的标准饲养区需求分组，不能用较大动物领取较小档。",
+        "仅首次把本项目打出的人额外得1声望；支持已公开项目无该奖励。",
+        "先扣除该动物印刷的魅力，动物离园失去其标签，再结算保护点数和其他奖励；不扣此前获得的保护点数、声望或能力额外魅力。",
+        "能从特殊馆移除对应容量时必须优先移除；否则按官方最小可行已占标准饲养区规则腾空。兽群动物也按相同规则腾空。",
+        "通常本人只能支持一次；若自己有赞助商224，可再放归另一动物来重复支持此项目的另一空档，并按224额外获得保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "117",
+    "name": "蓝山国家公园",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "从自己已打出的动物中，选择一张具有澳洲图标的动物放归。",
+        "左档：放归一只牌面尺寸为 4 或 5 格的动物，获得 5 保护点数。",
+        "中档：放归一只牌面尺寸为 3 格的动物，获得 4 保护点数。",
+        "右档：放归一只牌面尺寸为 1 或 2 格的动物，获得 3 保护点数。",
+        "首次打出本项目时，额外获得声望，数量为 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "选择园内具有对应标签的1张动物；档位按其卡上印刷的标准饲养区需求分组，不能用较大动物领取较小档。",
+        "仅首次把本项目打出的人额外得1声望；支持已公开项目无该奖励。",
+        "先扣除该动物印刷的魅力，动物离园失去其标签，再结算保护点数和其他奖励；不扣此前获得的保护点数、声望或能力额外魅力。",
+        "能从特殊馆移除对应容量时必须优先移除；否则按官方最小可行已占标准饲养区规则腾空。兽群动物也按相同规则腾空。",
+        "通常本人只能支持一次；若自己有赞助商224，可再放归另一动物来重复支持此项目的另一空档，并按224额外获得保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "118",
+    "name": "热带大草原",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "从自己已打出的动物中，选择一张具有食肉类图标的动物放归。",
+        "左档：放归一只牌面尺寸为 4 或 5 格的动物，获得 5 保护点数。",
+        "中档：放归一只牌面尺寸为 3 格的动物，获得 4 保护点数。",
+        "右档：放归一只牌面尺寸为 1 或 2 格的动物，获得 3 保护点数。",
+        "首次打出本项目时，额外获得声望，数量为 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "选择园内具有对应标签的1张动物；档位按其卡上印刷的标准饲养区需求分组，不能用较大动物领取较小档。",
+        "仅首次把本项目打出的人额外得1声望；支持已公开项目无该奖励。",
+        "先扣除该动物印刷的魅力，动物离园失去其标签，再结算保护点数和其他奖励；不扣此前获得的保护点数、声望或能力额外魅力。",
+        "能从特殊馆移除对应容量时必须优先移除；否则按官方最小可行已占标准饲养区规则腾空。兽群动物也按相同规则腾空。",
+        "通常本人只能支持一次；若自己有赞助商224，可再放归另一动物来重复支持此项目的另一空档，并按224额外获得保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "119",
+    "name": "低矮山脉",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "从自己已打出的动物中，选择一张具有鸟类图标的动物放归。",
+        "左档：放归一只牌面尺寸为 4 或 5 格的动物，获得 5 保护点数。",
+        "中档：放归一只牌面尺寸为 3 格的动物，获得 4 保护点数。",
+        "右档：放归一只牌面尺寸为 1 或 2 格的动物，获得 3 保护点数。",
+        "首次打出本项目时，额外获得声望，数量为 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "选择园内具有对应标签的1张动物；档位按其卡上印刷的标准饲养区需求分组，不能用较大动物领取较小档。",
+        "仅首次把本项目打出的人额外得1声望；支持已公开项目无该奖励。",
+        "先扣除该动物印刷的魅力，动物离园失去其标签，再结算保护点数和其他奖励；不扣此前获得的保护点数、声望或能力额外魅力。",
+        "能从特殊馆移除对应容量时必须优先移除；否则按官方最小可行已占标准饲养区规则腾空。兽群动物也按相同规则腾空。",
+        "通常本人只能支持一次；若自己有赞助商224，可再放归另一动物来重复支持此项目的另一空档，并按224额外获得保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "120",
+    "name": "竹林",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "从自己已打出的动物中，选择一张具有食草类图标的动物放归。",
+        "左档：放归一只牌面尺寸为 4 或 5 格的动物，获得 5 保护点数。",
+        "中档：放归一只牌面尺寸为 3 格的动物，获得 4 保护点数。",
+        "右档：放归一只牌面尺寸为 1 或 2 格的动物，获得 3 保护点数。",
+        "首次打出本项目时，额外获得声望，数量为 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "选择园内具有对应标签的1张动物；档位按其卡上印刷的标准饲养区需求分组，不能用较大动物领取较小档。",
+        "仅首次把本项目打出的人额外得1声望；支持已公开项目无该奖励。",
+        "先扣除该动物印刷的魅力，动物离园失去其标签，再结算保护点数和其他奖励；不扣此前获得的保护点数、声望或能力额外魅力。",
+        "能从特殊馆移除对应容量时必须优先移除；否则按官方最小可行已占标准饲养区规则腾空。兽群动物也按相同规则腾空。",
+        "通常本人只能支持一次；若自己有赞助商224，可再放归另一动物来重复支持此项目的另一空档，并按224额外获得保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "121",
+    "name": "海蚀洞",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "从自己已打出的动物中，选择一张具有爬行类图标的动物放归。",
+        "左档：放归一只牌面尺寸为 4 或 5 格的动物，获得 5 保护点数。",
+        "中档：放归一只牌面尺寸为 3 格的动物，获得 4 保护点数。",
+        "右档：放归一只牌面尺寸为 1 或 2 格的动物，获得 3 保护点数。",
+        "首次打出本项目时，额外获得声望，数量为 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "选择园内具有对应标签的1张动物；档位按其卡上印刷的标准饲养区需求分组，不能用较大动物领取较小档。",
+        "仅首次把本项目打出的人额外得1声望；支持已公开项目无该奖励。",
+        "先扣除该动物印刷的魅力，动物离园失去其标签，再结算保护点数和其他奖励；不扣此前获得的保护点数、声望或能力额外魅力。",
+        "能从特殊馆移除对应容量时必须优先移除；否则按官方最小可行已占标准饲养区规则腾空。兽群动物也按相同规则腾空。",
+        "通常本人只能支持一次；若自己有赞助商224，可再放归另一动物来重复支持此项目的另一空档，并按224额外获得保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "122",
+    "name": "丛林",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "从自己已打出的动物中，选择一张具有灵长类图标的动物放归。",
+        "左档：放归一只牌面尺寸为 4 或 5 格的动物，获得 5 保护点数。",
+        "中档：放归一只牌面尺寸为 3 格的动物，获得 4 保护点数。",
+        "右档：放归一只牌面尺寸为 1 或 2 格的动物，获得 3 保护点数。",
+        "首次打出本项目时，额外获得声望，数量为 1。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "选择园内具有对应标签的1张动物；档位按其卡上印刷的标准饲养区需求分组，不能用较大动物领取较小档。",
+        "仅首次把本项目打出的人额外得1声望；支持已公开项目无该奖励。",
+        "先扣除该动物印刷的魅力，动物离园失去其标签，再结算保护点数和其他奖励；不扣此前获得的保护点数、声望或能力额外魅力。",
+        "能从特殊馆移除对应容量时必须优先移除；否则按官方最小可行已占标准饲养区规则腾空。兽群动物也按相同规则腾空。",
+        "通常本人只能支持一次；若自己有赞助商224，可再放归另一动物来重复支持此项目的另一空档，并按224额外获得保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "123",
+    "name": "鸟类动物繁育计划",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "自己已有一张鸟类动物，且拥有与这张动物至少一个洲别图标匹配的合作动物园。",
+        "左档：获得 2 保护点数、2 声望。",
+        "中档：获得 1 保护点数、2 声望。",
+        "右档：获得 2 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "三档的资格相同，可任选仍空的档位；必须已有对应类别动物，且有与这张动物洲标签匹配的合作动物园。",
+        "动物保持在园内，不弃牌、不放归。奖励从左到右为2保护点数+2声望、1保护点数+2声望、2保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "124",
+    "name": "食肉类动物繁育计划",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "自己已有一张食肉类动物，且拥有与这张动物至少一个洲别图标匹配的合作动物园。",
+        "左档：获得 2 保护点数、2 声望。",
+        "中档：获得 1 保护点数、2 声望。",
+        "右档：获得 2 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "三档的资格相同，可任选仍空的档位；必须已有对应类别动物，且有与这张动物洲标签匹配的合作动物园。",
+        "动物保持在园内，不弃牌、不放归。奖励从左到右为2保护点数+2声望、1保护点数+2声望、2保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "125",
+    "name": "爬行类动物繁育计划",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "自己已有一张爬行类动物，且拥有与这张动物至少一个洲别图标匹配的合作动物园。",
+        "左档：获得 2 保护点数、2 声望。",
+        "中档：获得 1 保护点数、2 声望。",
+        "右档：获得 2 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "三档的资格相同，可任选仍空的档位；必须已有对应类别动物，且有与这张动物洲标签匹配的合作动物园。",
+        "动物保持在园内，不弃牌、不放归。奖励从左到右为2保护点数+2声望、1保护点数+2声望、2保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "126",
+    "name": "食草类动物繁育计划",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "自己已有一张食草类动物，且拥有与这张动物至少一个洲别图标匹配的合作动物园。",
+        "左档：获得 2 保护点数、2 声望。",
+        "中档：获得 1 保护点数、2 声望。",
+        "右档：获得 2 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "三档的资格相同，可任选仍空的档位；必须已有对应类别动物，且有与这张动物洲标签匹配的合作动物园。",
+        "动物保持在园内，不弃牌、不放归。奖励从左到右为2保护点数+2声望、1保护点数+2声望、2保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "127",
+    "name": "灵长类动物繁育计划",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "自己已有一张灵长类动物，且拥有与这张动物至少一个洲别图标匹配的合作动物园。",
+        "左档：获得 2 保护点数、2 声望。",
+        "中档：获得 1 保护点数、2 声望。",
+        "右档：获得 2 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "三档的资格相同，可任选仍空的档位；必须已有对应类别动物，且有与这张动物洲标签匹配的合作动物园。",
+        "动物保持在园内，不弃牌、不放归。奖励从左到右为2保护点数+2声望、1保护点数+2声望、2保护点数。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "128",
+    "name": "水生态",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "园内水域图标数，相同图标分别计算。",
+        "左档：至少 5，获得 4 保护点数。",
+        "中档：至少 4，获得 3 保护点数。",
+        "右档：至少 2，获得 2 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "支持时达到所选档的条件且档位无人占用；同一玩家对本项目仅可支持一次。",
+        "动物及特殊建筑卡左上角的水域/岩石住房要求本身也提供相应图标，重复图标逐个计算；左侧成本/等级下方的出牌前置条件不提供标签。地图水格/岩格本身及本项目图标不计入。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "129",
+    "name": "地质学",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "园内岩石图标数，相同图标分别计算。",
+        "左档：至少 5，获得 4 保护点数。",
+        "中档：至少 4，获得 3 保护点数。",
+        "右档：至少 2，获得 2 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "支持时达到所选档的条件且档位无人占用；同一玩家对本项目仅可支持一次。",
+        "动物及特殊建筑卡左上角的水域/岩石住房要求本身也提供相应图标，重复图标逐个计算；左侧成本/等级下方的出牌前置条件不提供标签。地图水格/岩格本身及本项目图标不计入。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "130",
+    "name": "小型动物",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "园内至多需要 2 格的小型动物数，按牌面尺寸算，萌宠也计入。",
+        "左档：至少 8，获得 4 保护点数。",
+        "中档：至少 5，获得 3 保护点数。",
+        "右档：至少 2，获得 2 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "支持时达到所选档的条件且档位无人占用；同一玩家对本项目仅可支持一次。",
+        "统计园内符合规则的实际标签；牌左侧前置条件不计为标签；本项目自身图标不计入园内。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "131",
+    "name": "大型动物",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "园内至少需要 4 格的大型动物数，按牌面尺寸算。",
+        "左档：至少 4，获得 4 保护点数。",
+        "中档：至少 3，获得 3 保护点数。",
+        "右档：至少 2，获得 2 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "支持时达到所选档的条件且档位无人占用；同一玩家对本项目仅可支持一次。",
+        "统计园内符合规则的实际标签；牌左侧前置条件不计为标签；本项目自身图标不计入园内。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  },
+  {
+    "id": "132",
+    "name": "科研",
+    "kind": "project",
+    "cost": 0,
+    "size": 0,
+    "level": 0,
+    "tags": [],
+    "requirements": [],
+    "effects": [],
+    "engineReady": false,
+    "icon": "◇",
+    "provenance": "原版对应牌；完整结算未验收",
+    "teaching": {
+      "timing": "",
+      "prerequisites": "",
+      "steps": [
+        "园内科研图标数，相同图标分别计算。",
+        "左档：至少 5，获得 4 保护点数。",
+        "中档：至少 4，获得 3 保护点数。",
+        "右档：至少 2，获得 2 保护点数。"
+      ],
+      "ongoing": "依该牌所列原版时机执行，未接入效果不能跳过。",
+      "pitfalls": [
+        "支持时达到所选档的条件且档位无人占用；同一玩家对本项目仅可支持一次。",
+        "统计园内符合规则的实际标签；牌左侧前置条件不计为标签；本项目自身图标不计入园内。"
+      ],
+      "source": "https://raw.githubusercontent.com/Ender-Wiggin2019/Next-Ark-Nova-Cards/main/src/data/Projects.ts"
+    }
+  }
+]

@@ -1,0 +1,53 @@
+.match-action-picker{display:flex;flex-wrap:wrap;gap:7px}.root-action-detail{display:flex;flex-wrap:wrap;align-items:center;gap:9px;padding:10px 0}.root-action-detail>p{flex-basis:100%}.root-action-detail>button{min-height:38px}.boost-buttons{display:flex;align-items:center;gap:4px}.boost-buttons button{width:32px;height:32px;padding:0}.match-toolbar{gap:12px}.match-toolbar>div{margin-right:auto}.connection-status{font-size:12px;color:#477356}.release-animals{display:flex;gap:5px;flex-wrap:wrap;align-items:center}.release-animals button{height:32px;font-size:12px}.my-objectives{padding:12px;background:#ede5cb;border:1px solid #c5bca0}.my-objectives .card-row{display:flex;gap:8px;flex-wrap:wrap}.my-objectives .card-row>*{width:140px}.match-results{width:100%;padding:12px}.result-scores{display:flex;gap:12px;flex-wrap:wrap}.result-scores article{background:#f4efd9;padding:18px;border:1px solid #b4bf9b;display:grid;gap:7px;min-width:220px}.result-scores article>b{font-size:36px;color:#287c80}.result-scores span{font-size:13px}.inspect-zoo{width:100%;font-size:12px;min-height:28px}.opponent-zoo{position:fixed;z-index:160;inset:6vh max(14px,calc((100vw - 920px)/2));background:#f0ead4;border:1px solid #9cae84;padding:22px;overflow:auto;border-radius:8px}.opponent-zoo .card-row{display:flex;flex-wrap:wrap;gap:8px}.opponent-zoo .card-row>*{width:145px}.opponent-zoo>svg{max-height:550px}.opponent-zoo .close{float:right}.bga-layout .actions button.chosen{outline:3px solid #c68e25;outline-offset:-3px}@media(max-width:650px){.connection-status{display:none}.match-results{padding:0}.result-scores article{min-width:0;width:100%}}
+.bga-layout .control .boost-buttons button{min-width:32px;width:32px;height:32px;padding:0}.bga-layout .live-player button.inspect-zoo{margin:2px 0 8px;padding:4px 7px;border:1px solid #a69b7b;background:#f4edd5;color:#38594f;border-radius:4px;font-size:11px;cursor:pointer}.bga-layout .live-player button.inspect-zoo:hover{background:#e2e7ce}
+.exercise-shell.bga-layout .control .cards-after-digging>button.primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;width:auto;min-width:min(270px,100%);max-width:100%;height:auto;min-height:42px;padding:5px 12px;line-height:20px;font-size:12px;white-space:normal;vertical-align:middle;margin-bottom:10px}
+
+/* Long matches must not let the side log stretch the control row. */
+@media(min-width:1101px){.exercise-shell.bga-layout .table-layout{grid-template-rows:min-content 1fr}}
+.exercise-shell .journal ol{max-height:520px;overflow:auto;scrollbar-gutter:stable;padding-right:4px}
+
+.sequential-draw,.animal-reputation-choice{width:100%;min-width:0}.draw-progress{display:flex;align-items:center;gap:10px}.draw-progress strong{font-size:18px}.draw-progress small,.draw-deck small{display:block;font-size:12px;font-weight:400;margin-top:3px}.exercise-shell .control .draw-deck{display:inline-flex;align-items:center;gap:10px;min-height:60px;padding:10px 16px}.animal-reputation-choice>svg{float:left;margin:0 10px 8px 0}.animal-reputation-choice>small{display:block;margin-top:8px}
+
+@media(min-width:1101px){.sequential-draw{display:grid;grid-template-columns:260px minmax(0,1fr);column-gap:14px;align-items:start}.sequential-draw .draw-progress{grid-column:1;grid-row:1}.sequential-draw>p{grid-column:1;grid-row:2}.sequential-draw>.draw-deck{grid-column:1;grid-row:3}.sequential-draw>.card-choices{grid-column:2;grid-row:1/span 3}.sequential-draw>small{grid-column:1/-1;margin-top:7px}}
+
+.bga-layout .hand .hand-card-info{box-sizing:border-box;display:grid;place-items:center;width:38px;min-width:38px;max-width:38px;height:24px;min-height:24px;max-height:24px;padding:0;font:11px/16px Arial,'Microsoft YaHei',sans-serif;white-space:nowrap;letter-spacing:0;overflow:hidden;bottom:29px}
+
+.sponsor-four-choice{width:100%;min-width:0}.sponsor-four-choice h3{font-size:12px;line-height:18px;margin:12px 0 7px}.sponsor-four-confirm{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.sponsor-four-choice>small{display:block;font-size:12px;margin-top:8px;color:#667460}
+
+/* The physical action cards carry the rules; the upper controls only choose and execute. */
+.exercise-shell.bga-layout .actions>button{display:block;position:relative;height:246px;padding:0;border:0;background:transparent;overflow:visible;box-shadow:none;text-align:left}
+.exercise-shell.bga-layout .actions>button>b.action-power{top:4px;right:5px;font-size:15px;min-width:25px;line-height:24px}
+.exercise-shell.bga-layout .actions>button>em{top:5px;left:5px;bottom:auto;padding:1px 4px;background:#f1d378;border-radius:3px;font:12px/21px Arial}
+.exercise-shell.bga-layout .actions>button .attack-token{position:absolute;top:5px;left:33px;z-index:4;font-size:12px;font-weight:700;line-height:16px;background:linear-gradient(135deg,#c92c61,#8c1941);color:#fff6f9;border:1.5px solid #ffdbe6;border-radius:4px;padding:2px 6px;box-shadow:0 2px 6px #590c2766}
+.exercise-shell.bga-layout .actions>button.venom{box-shadow:0 0 0 3px #853bc2,0 6px 14px #5e249155;border-radius:6px}
+.exercise-shell.bga-layout .actions>button.constricted{box-shadow:0 0 0 3px #c82a5f,0 6px 14px #93194255;border-radius:6px}
+.exercise-shell.bga-layout .actions>button.venom.constricted{box-shadow:0 0 0 3px #c82a5f,0 0 0 6px #853bc2cc,0 6px 14px #5e249166}
+.exercise-shell.bga-layout .actions>button.hint-highlight,.bga-layout .actions button.hint-highlight{outline:3px solid #1f7a8c;outline-offset:3px;box-shadow:0 0 0 6px #1f7a8c44}
+.exercise-shell.bga-layout .actions>button.chosen{outline-offset:2px;border-radius:5px}
+.exercise-shell.bga-layout .control .action-choice{width:93px;min-width:93px;height:86px;padding:3px;flex:none;font-size:12px}
+.exercise-shell.bga-layout .control .action-choice>small{font-size:12px;line-height:16px}
+.exercise-shell.bga-layout .control .action-choice>span{margin:0}
+.exercise-shell.bga-layout .control .root-action-detail{padding:0;gap:7px}
+.exercise-shell.bga-layout .control .root-action-detail>button{height:38px;font-size:12px}
+.exercise-shell.bga-layout .control .boost-buttons{flex-wrap:wrap;font-size:12px}
+.exercise-shell.bga-layout .control .match-action-picker{gap:6px}
+.exercise-shell.bga-layout .control:has(.match-action-picker){align-items:center}
+.exercise-shell.bga-layout .control .extra-action-buttons{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 100%;align-items:flex-start}
+.exercise-shell.bga-layout .control .sponsor-coupon,.exercise-shell.bga-layout .control .association-extra-workers{flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.sponsor-coupon>small,.association-extra-workers>small{font-size:12px}
+.sponsor-coupon>button,.association-extra-workers>span{display:flex;align-items:center;justify-content:center;gap:7px}
+.exercise-shell.bga-layout .control .association-extra-workers>button{width:124px;height:38px}
+.exercise-shell.bga-layout .control .hire-worker-choice{display:flex;align-items:center;justify-content:center;gap:7px;flex-wrap:wrap;width:238px;height:72px;font-size:13px}
+.hire-worker-choice>small{width:100%;font-size:11px}
+
+.bga-layout .live-player.green{border-top-color:#56823f}.bga-layout .live-player.green .live-player-name{color:#477033}.bga-layout .live-player.gold{border-top-color:#b79232}.bga-layout .live-player.gold .live-player-name{color:#8d6c1f}
+
+.free-small-buildings{display:flex;gap:8px;flex-wrap:wrap;width:100%}
+
+.venom-token{position:absolute;right:4px;bottom:4px;display:grid;place-items:center;min-width:34px;height:28px;padding:0 7px;border:2px solid #f7e9ff;border-radius:999px;background:linear-gradient(135deg,#8a3bc7,#571e87);color:#fff;font-size:12px;font-weight:700;z-index:4;font-style:normal;box-shadow:0 2px 7px #3e146677}.player-mini-actions>span{position:relative}.player-mini-actions .venom{box-shadow:inset 0 0 0 3px #853bc2,0 0 0 1px #6a28a1;background:#f3e7fc}.player-mini-actions .constricted{box-shadow:inset 0 0 0 3px #c82a5f,0 0 0 1px #9e1b47;background:#fce7ef}.player-mini-actions .venom.constricted{box-shadow:inset 0 0 0 3px #c82a5f,0 0 0 2px #853bc2}.mini-status{position:absolute;top:-5px;right:-4px;padding:0 3px;border-radius:3px;font-style:normal;font-size:9px;font-weight:700;line-height:12px;color:#fff;box-shadow:0 1px 2px #0004}.mini-status.venom{background:#7d32ba}.mini-status.constricted{left:-4px;right:auto;background:#be2458}.venom-repair{display:grid;gap:8px;max-width:850px}.venom-repair small{font-size:12px;color:#744559}
+
+.exercise-shell.bga-layout .control .copy-abilities{flex:1 1 100%;justify-content:flex-start}.exercise-shell.bga-layout .control .copy-chain-help{flex:1 1 100%;font-size:12px;line-height:18px}
+
+.exercise-shell.bga-layout.room-screen{background:#eff1e8;padding-bottom:0}.room-screen .training-tools{display:none}.spectator-mode{color:#557267;font-size:12px}
+.room-lobby .three-seats .table-felt{padding-bottom:250px;box-sizing:border-box}
+.runtime-bot-label{font-size:11px;color:#476351;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}@media(max-width:900px){.runtime-bot-label{display:none}}

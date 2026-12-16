@@ -1,0 +1,309 @@
+{
+  "schemaVersion": 1,
+  "asOf": "2026-10-07",
+  "scope": "BGA public-facing configuration UI and publisher rules, independently summarized; no game implementation code copied",
+  "status": "verified_current_ui_partial_compatibility_matrix",
+  "sources": {
+    "bgaConfiguration": "https://boardgamearena.com/gamepanel?game=arknova",
+    "bgaGameRelease": "260803-1142",
+    "bgaChangesAnnouncement": "https://boardgamegeek.com/thread/3735354/changes-to-ark-nova-on-boardgamearena-bga",
+    "publisherAlternativeMaps": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/ArcheNova_ZooMap_Alternate_1_8a_DE_Web.pdf",
+    "baseRules": "https://www.feuerland-spiele.de/fileadmin/game/Arche_Nova/Arche_Nova_Rules_EN_Low_2022_01.pdf",
+    "marineRules": "https://capstone-games.com/cdn/shop/files/AN_Exp1_Rules_EN_0-7_low.pdf?v=3049443834535182443"
+  },
+  "defaultCautionZh": "界面会记忆用户偏好。研究中看到的已选值不能当作新用户默认值；除发布商锁定项外，默认值均未确认。",
+  "options": [
+    {
+      "id": "players",
+      "nameZh": "玩家人数",
+      "values": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "default": null,
+      "evidence": "current BGA lobby player-count dropdown"
+    },
+    {
+      "id": "expansion",
+      "nameZh": "扩展",
+      "values": [
+        "base",
+        "marine_worlds"
+      ],
+      "default": null,
+      "effectZh": "基础牌库，或海洋世界牌库、海洋动物/水族馆/珊瑚/浪潮、大学与替代行动卡规则。",
+      "evidence": "current BGA lobby major option"
+    },
+    {
+      "id": "competitive_level",
+      "nameZh": "玩家竞技水平/地图分配",
+      "default": null,
+      "values": [
+        {
+          "id": "first_game",
+          "nameZh": "首次游戏",
+          "map": "A",
+          "effectZh": "所有玩家使用地图A。"
+        },
+        {
+          "id": "beginner",
+          "nameZh": "初学者",
+          "map": "0",
+          "effectZh": "地图0；描述仍待逐项展开核实。"
+        },
+        {
+          "id": "normal",
+          "nameZh": "常规",
+          "effectZh": null
+        },
+        {
+          "id": "custom",
+          "nameZh": "自定义设置",
+          "effectZh": null
+        },
+        {
+          "id": "custom_no_beginner_maps",
+          "nameZh": "自定义设置（没有地图A和地图0）",
+          "excludedMapIds": [
+            "A",
+            "0"
+          ],
+          "effectZh": null
+        },
+        {
+          "id": "same_map",
+          "nameZh": "所有玩家使用相同地图",
+          "effectZh": "所有玩家使用同一张地图；另出现指定地图/随机菜单。"
+        }
+      ],
+      "evidence": "all six entries read from current visible BGA dropdown"
+    },
+    {
+      "id": "peaceful_mode",
+      "nameZh": "和平模式",
+      "values": [
+        false,
+        true
+      ],
+      "default": null,
+      "players": [
+        2,
+        3,
+        4
+      ],
+      "effectZh": "开局统一使用原卡印刷的蓝框单人替代能力，不能出牌时临时改选；已记录16张对应关系。费用、图标、分数、其他能力及珊瑚效果不变。",
+      "evidence": "current BGA lobby toggle and description"
+    },
+    {
+      "id": "map_pack_1",
+      "nameZh": "动物园地图包1",
+      "values": [
+        false
+      ],
+      "forcedValue": false,
+      "status": "disabled_by_publisher",
+      "mapIds": [
+        "9",
+        "10"
+      ],
+      "effectZh": "当前界面标明发布商决定禁用；不能据历史菜单把它当作当前可用。",
+      "evidence": "current BGA selector: disabled by publisher"
+    },
+    {
+      "id": "map_pack_2",
+      "nameZh": "动物园地图包2",
+      "values": [
+        false,
+        true
+      ],
+      "default": null,
+      "mapIds": [
+        "11",
+        "12",
+        "13",
+        "14",
+        "T1"
+      ],
+      "evidence": "current BGA toggle; map dropdown exposes those ids"
+    },
+    {
+      "id": "players_map",
+      "nameZh": "玩家地图",
+      "default": null,
+      "visibleWhen": {
+        "competitive_level": "same_map"
+      },
+      "values": [
+        "random",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "T1"
+      ],
+      "effectZh": "随机或指定所有玩家使用同一地图。界面仍列出9/10，但地图包1已锁定关闭；不能将菜单残留认定为可合法开局。",
+      "effectiveAdvancedBaseMapIds": [
+        "1a",
+        "2a",
+        "3a",
+        "4a",
+        "5a",
+        "6a",
+        "7a",
+        "8a"
+      ],
+      "evidence": "current BGA visible dropdown; server validation combinations not tested"
+    },
+    {
+      "id": "alternative_maps",
+      "nameZh": "替代地图",
+      "values": [
+        true
+      ],
+      "forcedValue": true,
+      "status": "enabled_by_publisher",
+      "replaces": {
+        "1": "1a",
+        "2": "2a",
+        "3": "3a",
+        "4": "4a",
+        "5": "5a",
+        "6": "6a",
+        "7": "7a",
+        "8": "8a"
+      },
+      "effectZh": "当前BGA使用1a至8a变体。出版商PDF说明它们是提供变化的正式替代地图，不宣称是原版的平衡修正版。",
+      "evidence": "current BGA selector: enabled by publisher; official alternate map PDF cover"
+    },
+    {
+      "id": "solo_difficulty",
+      "nameZh": "单人难度",
+      "players": [
+        1
+      ],
+      "default": null,
+      "values": [
+        {
+          "id": "normal",
+          "startingAppeal": 20
+        }
+      ],
+      "status": "other_values_pending_dropdown_check",
+      "evidence": "current BGA solo UI normal description"
+    },
+    {
+      "id": "solo_challenge",
+      "nameZh": "单人挑战",
+      "players": [
+        1
+      ],
+      "values": [
+        false,
+        true
+      ],
+      "default": null,
+      "effectZh": null,
+      "evidence": "current BGA solo toggle"
+    }
+  ],
+  "drafting": {
+    "marineActionCards": {
+      "exists": true,
+      "independentBgaToggleObserved": false,
+      "source": "marineRules pages 2-3",
+      "effectZh": "海洋扩展准备包含替代行动卡选择；具体轮抽顺序遵循扩展规则，不能把动物园起手牌轮抽推定为同一选项。"
+    },
+    "startingZooCardsDraft": {
+      "bgaAvailability": "unknown",
+      "reasonZh": "当前所见配置面板没有独立起手动物园牌轮抽开关；论坛建议不能作为已实现证据。"
+    },
+    "reverseOrderMapDraft": {
+      "physicalRulesExist": true,
+      "bgaAvailability": "unknown",
+      "source": "baseRules page 4",
+      "effectZh": "实体规则允许展示玩家数+1张进阶地图，按行动顺序逆序各选一张；当前BGA未核实此选项。"
+    }
+  },
+  "knownConstraints": [
+    {
+      "when": {
+        "players": 1
+      },
+      "visibleOptions": [
+        "solo_difficulty",
+        "solo_challenge"
+      ],
+      "hiddenOptions": [
+        "peaceful_mode"
+      ]
+    },
+    {
+      "always": {
+        "map_pack_1": false,
+        "alternative_maps": true
+      },
+      "scope": "current BGA only; local training implementation may additionally retain original published components"
+    },
+    {
+      "when": {
+        "competitive_level": "first_game"
+      },
+      "mapIds": [
+        "A"
+      ]
+    },
+    {
+      "when": {
+        "competitive_level": "same_map"
+      },
+      "allPlayersSameMap": true
+    }
+  ],
+  "unknowns": [
+    "All unforced new-user defaults",
+    "Complete server-side legality matrix, especially stale map9/10 selection",
+    "Precise normal/custom map assignment descriptions",
+    "Full solo difficulty list and challenge changes",
+    "Whether BGA exposes any separate starter-hand draft option outside inspected lobby",
+    "Exact Arena Season27 rules separate from ordinary-game settings"
+  ],
+  "localImplementation": {
+    "checkedAt": "2026-10-08",
+    "rulesVersion": 12,
+    "defaultRulesProfile": "bga",
+    "profiles": {
+      "bga": {
+        "aquariumMigration": "only_first_building_in_small_large_tunnel_family",
+        "evidence": [
+          "https://boardgamearena.com/bug?id=170947",
+          "https://boardgamearena.com/bug?id=243689"
+        ]
+      },
+      "publisher": {
+        "aquariumMigration": "each_new_aquarium_as_published",
+        "evidence": [
+          "https://capstone-games.com/cdn/shop/files/AN_Exp1_Rules_EN_0-7_low.pdf?v=3049443834535182443"
+        ]
+      }
+    },
+    "peaceful": {
+      "configurableBeforeStart": true,
+      "soloAutomatic": true,
+      "printedCardBindings": 16,
+      "evidenceFile": "content/mechanics/remaining-animal-procedures.json",
+      "completeMatchesEnabled": false
+    }
+  }
+}

@@ -1,0 +1,786 @@
+"""Persistent WSL2 ROCm GPU / Pure-CPU MacroSearch v4.3 / v4.3-MP worker for Arkos 1.9 Universal 600M.
+
+Serves all non-Arkos-1.8 rooms across 2P / 3P / 4P x Base / Marine Worlds x Draft / NoDraft
+x Standard / Peaceful x Promo x all 25 maps using isolated `/root/arknova-rs-u19-v43/pylibs`:
+  - fast / low:         0-sim Arkos 1.9 Universal 600M policy + calibrated zero-leak V_obs
+  - medium:             MacroSearch v4.3 (2P) / v4.3-MP (3P/4P) light (~0.17–0.61s/step GPU)
+  - standard / high:    MacroSearch v4.3 (2P) / v4.3-MP (3P/4P) high  (~0.37–1.14s/step GPU)
+  - deep / ultra:       MacroSearch v4.3 (2P) / v4.3-MP (3P/4P) ultra (~0.35–1.47s/step GPU)
+
+Supports two ops on one shared GPU/CPU model:
+  1. `macro_choose`: Incremental `ParityEnv` + `PublicKnowledgeTracker` + zero-copy `PinnedStagingBuffer`
+     `MacroSearcher.next_batch_into(...)` using `V_world` (`obs_only=False`) inside determinized worlds.
+  2. `choose`: Bit-exact 4-seat Python `observe_v18_universal` direct policy + calibrated zero-leak `V_obs`
+     (`obs_only=True`) for real-time hints, post-game analysis, AI assist, and synthetic-state fallback.
+
+Exits cleanly on stdin EOF (managed by Windows `_U286MWSLClient` with 150s idle auto-unload).
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+from collections import OrderedDict
+import json
+import os
+import pickle
+import re
+import sys
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+import torch
+
+_OPT_OVERFLOW_RE = re.compile(r"M=(\d+)")
+_SPECIAL_HOUSING_KINDS = frozenset({"petting_zoo", "reptile_house", "aviary"})
+_ZOO_BASES_4P = (24, 72, 170, 242)
+_INT_KEYS = frozenset({
+    "context",
+    "sets",
+    "option_words",
+    "option_cards",
+    "option_slots",
+    "option_cell_ids",
+    "counts",
+    "owner",
+    "maps_bid",
+    "priv_sets",
+})
+
+_U19_V43_COMMON: dict[str, Any] = {
+    "kind": "macro",
+    "max_seats": 4,
+    "v18_housing": True,
+    "privileged": True,
+    "max_cands": 4,
+    "opening_max_cands": 6,
+    "endgame_vp_thresh": -22,
+    "endgame_horizon_turns": 99,
+    "skip_p1_thresh": 0.975,
+    "turn_skip_p1_thresh": 0.988,
+    "endgame_skip_p1_thresh": 0.992,
+    "min_cand_prob": 0.008,
+    "frame_scope": 2,
+    "prior_weight": 0.003,
+    "endgame_proj_blend": 0.0,
+    "rollout_temp": 0.0,
+    "term_mgn_w": 0.15,
+    "belief_final_beta": 0.0,
+    "expand_turn_macros": 2,
+    "opp_reply_cands": 2,
+    "opp_reply_p_thresh": 0.85,
+    "opp_minimax_w": 0.70,
+    "opp_pikl_eta": 6.0,
+    "traj_val_turn": 8,
+    "traj_val_weight": 0.45,
+    "me_next_cands": 0,
+    "me_next_p_thresh": 0.80,
+    "me_max_w": 0.75,
+    "verify_margin": 0.07,
+    "verify_top_k": 3,
+    "opp_sub_fork": False,
+    "me_sub_fork": False,
+    "traj_val_turn2": 0,
+    "traj_val_weight2": 0.0,
+    "verify_t_thresh": 2.2,
+    "verify_stage3_t_thresh": 1.9,
+    # Locked MacroSearch v4.3 / v4.3-MP upgrades:
+    "terminal_anchor_mode": 1,
+    "soft_term_anchor_turns": 2,
+    "dynamic_score_center": True,
+    "score_center_scale": 20.0,
+    "use_public_info_v2": True,
+    "use_packed_obs": True,
+    # Explicitly keep eliminated options OFF:
+    "top_two_racing": False,
+    "force_expand_all_upgrades": False,
+}
+
+U19_MACRO_PRESETS: dict[str, dict[str, Any]] = {
+    "medium": {
+        **_U19_V43_COMMON,
+        "num_worlds": 8,
+        "opening_worlds": 10,
+        "endgame_worlds": 12,
+        "horizon_turns": 12,
+        "opening_horizon_turns": 12,
+        "max_rollout_steps": 220,
+        "halving_first_worlds": 4,
+        "verify_extra_worlds": 4,
+        "verify_stage3_worlds": 0,
+    },
+    "high": {
+        **_U19_V43_COMMON,
+        "num_worlds": 12,
+        "opening_worlds": 16,
+        "endgame_worlds": 16,
+        "horizon_turns": 16,
+        "opening_horizon_turns": 14,
+        "max_rollout_steps": 260,
+        "halving_first_worlds": 6,
+        "verify_extra_worlds": 8,
+        "verify_stage3_worlds": 8,
+    },
+    "ultra": {
+        **_U19_V43_COMMON,
+        "num_worlds": 16,
+        "opening_worlds": 24,
+        "endgame_worlds": 24,
+        "horizon_turns": 18,
+        "opening_horizon_turns": 16,
+        "max_rollout_steps": 260,
+        "halving_first_worlds": 6,
+        "verify_extra_worlds": 12,
+        "verify_stage3_worlds": 16,
+    },
+}
+
+_PRESET_ALIASES = {
+    "low": "low",
+    "fast": "low",
+    "none": "low",
+    "medium": "medium",
+    "light": "medium",
+    "high": "high",
+    "standard": "high",
+    "max": "ultra",
+    "ultra": "ultra",
+    "deep": "ultra",
+    "v43": "ultra",
+}
+
+
+def _default_research_roots() -> tuple[Path, Path, Path]:
+    here = Path(__file__).resolve()
+    base = here.parents[4] / "research"
+    oracle = base / "python-marine-draft-20261114"
+    rs_repo = Path(os.environ.get("ARKNOVA_RS_U19_V43_ROOT", "/root/arknova-rs-u19-v43"))
+    rs_pkg = Path(os.environ.get("ARKNOVA_RS_U19_V43_PKG", str(rs_repo / "pylibs")))
+    return oracle, rs_repo, rs_pkg
+
+
+def _norm_key(k_json: str) -> str:
+    return json.dumps(json.loads(k_json), separators=(",", ":"), ensure_ascii=False)
+
+
+def _softmax(logits: np.ndarray) -> list[float]:
+    if logits.size == 0:
+        return []
+    m = float(np.max(logits))
+    exps = np.exp(logits.astype(np.float64) - m)
+    z = float(np.sum(exps)) or 1.0
+    return [float(x / z) for x in exps]
+
+
+def _blend_leaf_value(vw: torch.Tensor, vm: torch.Tensor) -> torch.Tensor:
+    return 0.85 * vw.float().clamp(-1.0, 1.0) + 0.15 * torch.tanh(vm.float() / 20.0)
+
+
+def _build_spec(preset: str, n_players: int, *, use_packed: bool) -> dict[str, Any]:
+    spec = dict(U19_MACRO_PRESETS[preset])
+    spec["use_packed_obs"] = bool(use_packed)
+    if int(n_players) >= 3:
+        spec["opp_reply_cands"] = 0
+        spec["opp_pikl_eta"] = 0.0
+        spec["me_next_cands"] = 0
+    return spec
+
+
+def _hydrate_research_state(st: Any) -> None:
+    """Adapt a pickled work/runtime State instance to research/arknova expectations."""
+    st.cached_options = None
+    st._cached_legal = None
+    st._enc_deck_cache = None
+    st._enc_disc_cache = None
+    st.cache_options = False
+    st.log = None
+    st.ledger = None
+    for pl in st.players:
+        if hasattr(pl, "_icons"):
+            delattr(pl, "_icons")
+        zoo = pl.zoo
+        zoo._enc_map_cache = None
+        if not hasattr(zoo, "_map_ver"):
+            zoo._map_ver = 0
+        if not hasattr(zoo, "_aquariums"):
+            zoo._sync_masks()
+
+
+def observe_v18_universal(
+    state: Any,
+    options: Sequence[Any],
+    *,
+    privileged: bool = False,
+    max_seats: int = 4,
+) -> dict[str, np.ndarray]:
+    """Encode a 2P/3P/4P Python State with bit-exact 4-seat `v18_housing` matching `arknova-rs-u19`."""
+    from arknova import cards as an_cards
+    from arknova.rl import encode as enc17
+
+    obs = enc17.observe(
+        state,
+        options,
+        lookahead=False,
+        privileged=bool(privileged),
+        compact_maps=True,
+        max_seats=int(max_seats),
+        compact_option_cells=True,
+        omit_option_effects=True,
+    )
+    se_old = obs["set_extras"]
+    se_new = np.zeros((se_old.shape[0], se_old.shape[1] + 5), dtype=np.float32)
+    se_new[:, : se_old.shape[1]] = se_old
+
+    md_old = obs["maps_dyn"]
+    md_new = np.zeros((md_old.shape[0], md_old.shape[1], md_old.shape[2] + 2), dtype=np.uint8)
+    md_new[:, :, : md_old.shape[2]] = md_old
+
+    frame = state.stack[-1]
+    me_idx = int(frame.player)
+    n_p = int(state.n)
+    cidx = enc17.CELL_INDEX
+    for s in range(n_p):
+        seat_idx = (me_idx - s) % n_p
+        pl = state.players[seat_idx]
+        base = _ZOO_BASES_4P[s]
+        bldg_by_id = {b.id: b for b in pl.zoo.buildings}
+        bldg_cnt: dict[int, int] = {}
+        bldg_ap: dict[int, int] = {}
+        for cid, (bid, _spaces) in pl.housing.items():
+            bldg_cnt[bid] = bldg_cnt.get(bid, 0) + 1
+            ap = max(0, int(an_cards.player_card(pl, cid).get("appeal") or 0))
+            bldg_ap[bid] = bldg_ap.get(bid, 0) + ap
+        for i, cid in enumerate(pl.zoo_cards[:48]):
+            at = base + i
+            h_info = pl.housing.get(cid)
+            if h_info is not None:
+                b = bldg_by_id.get(h_info[0])
+                if b is not None:
+                    se_new[at, 4] = float(b.size) / 5.0
+                    se_new[at, 6] = 1.0 if b.kind in _SPECIAL_HOUSING_KINDS else 0.0
+                    se_new[at, 7] = float(pl.zoo.adjacent_terrain(b.cells, "rock")) / 3.0
+                    se_new[at, 8] = float(pl.zoo.adjacent_terrain(b.cells, "water")) / 3.0
+            elif cid in pl.aquarium_animals:
+                se_new[at, 4] = 0.6
+                se_new[at, 5] = 1.0
+        for b in pl.zoo.buildings:
+            if not b.cells:
+                continue
+            acnt = min(255, bldg_cnt.get(b.id, 0))
+            aap = min(255, bldg_ap.get(b.id, 0) // 2)
+            for cell in b.cells:
+                ci = cidx[cell]
+                md_new[s, ci, 11] = acnt
+                md_new[s, ci, 12] = aap
+
+    obs["set_extras"] = se_new
+    obs["maps_dyn"] = md_new
+    return obs
+
+
+def main() -> None:
+    def_oracle, def_rs, def_pkg = _default_research_roots()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--device", default="cuda", choices=("cuda", "cpu"))
+    parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--workers", type=int, default=0)  # accepted for CLI backward compatibility
+    parser.add_argument("--repo", default=str(def_oracle))
+    parser.add_argument("--rs-repo", default=str(def_rs))
+    parser.add_argument("--arknova-rs-pkg", default=str(def_pkg))
+    args = parser.parse_args()
+
+    oracle_repo = Path(args.repo).resolve()
+    rs_repo = Path(args.rs_repo).resolve()
+    rs_pkg = Path(args.arknova_rs_pkg).resolve()
+    os.environ["ARKNOVA_ORACLE_ROOT"] = str(oracle_repo)
+    os.environ["ARKNOVA_RS_ROOT"] = str(rs_repo)
+    for p in (str(oracle_repo), str(rs_repo), str(rs_pkg)):
+        if p in sys.path:
+            sys.path.remove(p)
+    sys.path.insert(0, str(rs_pkg))
+    sys.path.insert(1, str(rs_repo))
+    sys.path.insert(2, str(oracle_repo))
+
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
+
+    if args.device == "cpu":
+        torch.set_num_threads(max(1, min(int(args.threads), os.cpu_count() or 4)))
+
+    import arknova_rs
+    from arknova import engine, state as S
+    from arknova.rl import encode as enc17
+    from python.ppo import model_ppo
+    from python.ppo.buffers import PinnedStagingBuffer
+
+    if not hasattr(arknova_rs, "MacroSearcher"):
+        raise RuntimeError(f"arknova_rs 缺少 MacroSearcher（请检查隔离扩展 {rs_pkg}）")
+
+    device = torch.device(args.device)
+    is_cuda = device.type == "cuda"
+    use_bf16 = bool(is_cuda and torch.cuda.is_bf16_supported())
+    max_bs = 2048 if is_cuda else 512
+
+    net, _meta = model_ppo.load_ppo_checkpoint(str(args.checkpoint), device, use_ema=True)
+    net.eval()
+
+    enc_ver = int(getattr(net, "encoder_version", 0))
+    max_seats = int(getattr(net, "max_seats", 0))
+    assume_full = bool(getattr(net, "assume_full_seats", True))
+    if enc_ver != 18 or max_seats != 4 or assume_full:
+        raise RuntimeError(
+            f"Arkos 1.9 Universal 600M 校验失败: encoder_version={enc_ver}, "
+            f"max_seats={max_seats}, assume_full_seats={assume_full}"
+        )
+    if not getattr(net, "use_obs_value", False) or getattr(net, "obs_value_trunk", None) is None:
+        raise RuntimeError("Arkos 1.9 Universal 600M 缺少已校准的 V_obs 价值头")
+
+    use_packed = hasattr(arknova_rs.MacroSearcher, "next_batch_into")
+    staging_buf: PinnedStagingBuffer | None = (
+        PinnedStagingBuffer(
+            max_bs,
+            encoder_version=18,
+            max_seats=4,
+            privileged=True,
+            option_cap=max(65536, max_bs * 64),
+            pin_memory=is_cuda,
+        )
+        if use_packed
+        else None
+    )
+
+    pol_keys = tuple(model_ppo.UNPACKED_POL_KEYS)
+    val_world_keys = tuple(
+        k
+        for k in (tuple(model_ppo.UNPACKED_POL_KEYS) + tuple(model_ppo.PRIV_KEYS))
+        if not k.startswith("option_") and k not in ("counts", "owner")
+    )
+    val_obs_keys = tuple(
+        k for k in model_ppo.UNPACKED_POL_KEYS if not k.startswith("option_") and k not in ("counts", "owner")
+    )
+    empty_f32 = np.zeros(0, dtype=np.float32)
+
+    def _to_tensors(batch: dict[str, Any], keys: tuple[str, ...]) -> dict[str, torch.Tensor]:
+        tb: dict[str, torch.Tensor] = {}
+        counts = batch.get("counts")
+        n = int(len(counts)) if counts is not None else 0
+        for k in keys:
+            if k == "owner" and k not in batch and counts is not None:
+                arr = np.repeat(np.arange(n, dtype=np.int64), counts)
+            elif k in batch and batch[k] is not None:
+                arr = np.ascontiguousarray(batch[k])
+            else:
+                continue
+            t = torch.from_numpy(arr)
+            if k != "maps_dyn":
+                t = t.to(torch.int64 if k in _INT_KEYS else torch.float32)
+            if is_cuda:
+                t = t.pin_memory().to(device, non_blocking=True)
+            tb[k] = t
+        return tb
+
+    def _forward_unpacked_policy_only(batch: dict[str, Any], pk: int) -> np.ndarray:
+        tb = _to_tensors(batch, pol_keys)
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            logp, _, _ = net.forward_act(tb, pack_len=pk, need_value=False)
+        return np.ascontiguousarray(logp.float().reshape(-1).cpu().numpy(), dtype=np.float32)
+
+    def _forward_unpacked_value_only(batch: dict[str, Any], pk: int, *, obs_only: bool) -> np.ndarray:
+        tb = _to_tensors(batch, val_obs_keys if obs_only else val_world_keys)
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            vw, vm = net.forward_value(tb, pack_len=pk, obs_only=obs_only)
+            out = vw.float().clamp(-1.0, 1.0) if obs_only else _blend_leaf_value(vw, vm)
+        return np.ascontiguousarray(out.reshape(-1).cpu().numpy(), dtype=np.float32)
+
+    def _forward_unpacked_policy_value(batch: dict[str, Any], pk: int, *, obs_only: bool) -> tuple[np.ndarray, np.ndarray]:
+        keys = pol_keys if obs_only else (pol_keys + tuple(model_ppo.PRIV_KEYS))
+        tb = _to_tensors(batch, keys)
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            if obs_only:
+                cards, card_tok, inputs, actor_cells, p_opt_slots = net._encode_state(tb, pack_len=pk)
+                pol_s = net.policy_trunk(inputs)
+                logp, _, _ = net._score_options(
+                    tb, cards, card_tok, pol_s, actor_cells, p_opt_slots, return_entropy=False
+                )
+                o_state = net.obs_value_trunk(inputs)
+                vw, _ = net.value_from_logits(
+                    net.obs_val_head(o_state), net.obs_mgn_head(o_state), batch=tb
+                )
+                val_t = vw.float().clamp(-1.0, 1.0)
+            else:
+                logp, vw, vm = net.forward_act(tb, pack_len=pk, need_value=True)
+                val_t = _blend_leaf_value(vw, vm)
+        return (
+            np.ascontiguousarray(logp.float().reshape(-1).cpu().numpy(), dtype=np.float32),
+            np.ascontiguousarray(val_t.reshape(-1).cpu().numpy(), dtype=np.float32),
+        )
+
+    def _forward_packed_policy_only(buf: PinnedStagingBuffer, n: int, m: int, pk: int) -> np.ndarray:
+        tb = buf.to_gpu(device, n=n, m=m, pack_len=pk, include_priv=False, include_options=True)
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            logp, _, _ = net.forward_act(tb, pack_len=pk, need_value=False)
+        return np.ascontiguousarray(logp.float().reshape(-1).cpu().numpy(), dtype=np.float32)
+
+    def _forward_packed_value_only(buf: PinnedStagingBuffer, n: int, pk: int, *, obs_only: bool = False) -> np.ndarray:
+        tb = buf.to_gpu(device, n=n, m=0, pack_len=pk, include_priv=(not obs_only), include_options=False)
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            vw, vm = net.forward_value(tb, pack_len=pk, obs_only=obs_only)
+            v_leaf = vw.float().clamp(-1.0, 1.0) if obs_only else _blend_leaf_value(vw, vm)
+        return np.ascontiguousarray(v_leaf.reshape(-1).cpu().numpy(), dtype=np.float32)
+
+    def _forward_packed_policy_value(
+        buf: PinnedStagingBuffer, n: int, m: int, pk: int, *, obs_only: bool = False
+    ) -> tuple[np.ndarray, np.ndarray]:
+        tb = buf.to_gpu(device, n=n, m=m, pack_len=pk, include_priv=(not obs_only), include_options=True)
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            if obs_only:
+                cards, card_tok, inputs, actor_cells, p_opt_slots = net._encode_state(tb, pack_len=pk)
+                pol_s = net.policy_trunk(inputs)
+                logp, _, _ = net._score_options(
+                    tb, cards, card_tok, pol_s, actor_cells, p_opt_slots, return_entropy=False
+                )
+                o_state = net.obs_value_trunk(inputs)
+                vw, _ = net.value_from_logits(
+                    net.obs_val_head(o_state), net.obs_mgn_head(o_state), batch=tb
+                )
+                v_leaf = vw.float().clamp(-1.0, 1.0)
+            else:
+                logp, vw, vm = net.forward_act(tb, pack_len=pk, need_value=True)
+                v_leaf = _blend_leaf_value(vw, vm)
+        return (
+            np.ascontiguousarray(logp.float().reshape(-1).cpu().numpy(), dtype=np.float32),
+            np.ascontiguousarray(v_leaf.reshape(-1).cpu().numpy(), dtype=np.float32),
+        )
+
+    def _root_obs_value(env: Any) -> float:
+        vb = env.encode_v17(
+            privileged=False,
+            max_seats=4,
+            compact_option_cells=True,
+            omit_option_effects=True,
+            v18_housing=True,
+        )
+        vpk = int(vb.pop("pack_len"))
+        return float(_forward_unpacked_value_only(vb, vpk, obs_only=True)[0])
+
+    # Warm up ROCm bf16 policy + V_obs + V_world kernels once at startup to eliminate first-move cold latency.
+    if is_cuda:
+        try:
+            warm_env = arknova_rs.ParityEnv(
+                seed=0,
+                use_py_rng=True,
+                map_name="map0",
+                n_players=2,
+                ruleset="marine",
+                marine_draft=True,
+                peaceful=False,
+                promo_packs="none",
+            )
+            wb = warm_env.encode_v17(
+                privileged=True,
+                max_seats=4,
+                compact_option_cells=True,
+                omit_option_effects=True,
+                v18_housing=True,
+            )
+            wpk = int(wb.pop("pack_len"))
+            _ = _forward_unpacked_policy_value(wb, wpk, obs_only=True)
+            _ = _forward_unpacked_value_only(wb, wpk, obs_only=False)
+            torch.cuda.synchronize(device)
+        except Exception:
+            pass
+
+    # room_code -> (cfg_key, synced_norm_keys, ParityEnv)
+    env_cache: OrderedDict[str, tuple[tuple[Any, ...], list[str], Any]] = OrderedDict()
+    cache_max = 16
+
+    def _sync_env(
+        code: str,
+        seed: int,
+        n_players: int,
+        ruleset: str,
+        marine_draft: bool,
+        peaceful: bool,
+        seat_maps: tuple[str, ...],
+        promo_packs: list[str],
+        history_keys: list[str],
+    ) -> Any:
+        promo_spec = ",".join(sorted({str(p).strip().lower() for p in promo_packs if str(p).strip()})) or "none"
+        cfg_key = (
+            int(seed),
+            int(n_players),
+            str(ruleset),
+            bool(marine_draft),
+            bool(peaceful),
+            tuple(str(m) for m in seat_maps),
+            promo_spec,
+        )
+        norm_hist = [_norm_key(k) for k in history_keys]
+        entry = env_cache.get(code)
+        env = None
+        synced: list[str] = []
+        if entry is not None:
+            prev_cfg, prev_hist, prev_env = entry
+            if prev_cfg == cfg_key and len(prev_hist) <= len(norm_hist) and norm_hist[: len(prev_hist)] == prev_hist:
+                env = prev_env
+                synced = prev_hist
+                env_cache.move_to_end(code)
+        if env is None:
+            env = arknova_rs.ParityEnv(
+                seed=int(seed),
+                use_py_rng=True,
+                map_name=seat_maps[0],
+                seat_maps=list(seat_maps),
+                n_players=int(n_players),
+                ruleset=str(ruleset),
+                marine_draft=bool(marine_draft),
+                peaceful=bool(peaceful),
+                promo_packs=promo_spec,
+            )
+            synced = []
+        for k in norm_hist[len(synced) :]:
+            env.step_by_key_json(k)
+        env_cache[code] = (cfg_key, norm_hist, env)
+        env_cache.move_to_end(code)
+        while len(env_cache) > cache_max:
+            env_cache.popitem(last=False)
+        return env
+
+    sys.stdout.write(
+        json.dumps(
+            {
+                "ready": True,
+                "device": str(device),
+                "model": "arkos-1.9-universal-600m",
+                "encoderVersion": enc_ver,
+                "maxSeats": max_seats,
+                "assumeFullSeats": assume_full,
+                "packed": use_packed,
+                "searchVersion": "v4.3/v4.3-MP",
+            }
+        )
+        + "\n"
+    )
+    sys.stdout.flush()
+
+    for line in sys.stdin:
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            req = json.loads(raw)
+            op = req.get("op")
+            if op == "ping":
+                resp: dict[str, Any] = {
+                    "ok": True,
+                    "device": str(device),
+                    "model": "arkos-1.9-universal-600m",
+                    "packed": use_packed,
+                    "searchVersion": "v4.3/v4.3-MP",
+                }
+            elif op == "macro_choose":
+                code = str(req.get("code") or "")
+                seed = int(req.get("seed") or 0)
+                n_players = int(req.get("n_players") or 2)
+                ruleset = str(req.get("ruleset") or "marine")
+                marine_draft = bool(req.get("marine_draft", False))
+                peaceful = bool(req.get("peaceful", False))
+                raw_sm = req.get("seat_maps")
+                if isinstance(raw_sm, (list, tuple)) and len(raw_sm) == n_players:
+                    seat_maps = tuple(str(m) for m in raw_sm)
+                else:
+                    seat_maps = (str(req.get("map_name") or "map0"),) * n_players
+                promo_packs = [str(p) for p in (req.get("promo_packs") or [])]
+                history_keys = [str(k) for k in (req.get("history_keys") or [])]
+                caller_keys = [str(k) for k in (req.get("caller_keys") or [])]
+                actor = int(req.get("actor", 0))
+                raw_preset = str(req.get("preset") or "ultra").strip().lower()
+                preset = _PRESET_ALIASES.get(raw_preset, "ultra")
+                raw_det = req.get("det_seed")
+                if raw_det is None:
+                    det_seed = (20261216 ^ ((seed * 131 + len(history_keys)) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
+                else:
+                    det_seed = int(raw_det) & 0xFFFFFFFFFFFFFFFF
+
+                try:
+                    env = _sync_env(
+                        code,
+                        seed,
+                        n_players,
+                        ruleset,
+                        marine_draft,
+                        peaceful,
+                        seat_maps,
+                        promo_packs,
+                        history_keys,
+                    )
+                except Exception as sync_exc:
+                    resp = {"ok": True, "fallback": True, "reason": f"ParityEnv sync failed: {sync_exc}"}
+                    sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                    sys.stdout.flush()
+                    continue
+
+                if env.is_over() or env.to_move() != actor:
+                    resp = {
+                        "ok": True,
+                        "fallback": True,
+                        "reason": f"actor/over mismatch (over={env.is_over()} actor={actor})",
+                    }
+                    sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                    sys.stdout.flush()
+                    continue
+
+                rs_keys = [_norm_key(k) for k in env.legal_keys_json()]
+                caller_norm = [_norm_key(k) for k in caller_keys]
+                caller_idx_by_key = {k: i for i, k in enumerate(caller_norm)}
+                if len(rs_keys) != len(caller_norm) or set(rs_keys) != set(caller_norm):
+                    resp = {
+                        "ok": True,
+                        "fallback": True,
+                        "reason": f"legal_keys mismatch (rs={len(rs_keys)} py={len(caller_norm)})",
+                    }
+                    sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                    sys.stdout.flush()
+                    continue
+
+                if preset == "low" or len(rs_keys) <= 1:
+                    pb = env.encode_v17(
+                        privileged=False,
+                        max_seats=4,
+                        compact_option_cells=True,
+                        omit_option_effects=True,
+                        v18_housing=True,
+                    )
+                    ppk = int(pb.pop("pack_len"))
+                    logits, vals = _forward_unpacked_policy_value(pb, ppk, obs_only=True)
+                    rs_probs = _softmax(logits)
+                    val = float(vals[0]) if vals.size else 0.0
+                    caller_probs = [0.0] * len(caller_norm)
+                    for r_i, rk in enumerate(rs_keys):
+                        caller_probs[caller_idx_by_key[rk]] = rs_probs[r_i]
+                    chosen_caller_idx = max(range(len(caller_probs)), key=caller_probs.__getitem__) if caller_probs else 0
+                    resp = {
+                        "ok": True,
+                        "fallback": False,
+                        "preset": "low",
+                        "probs": caller_probs,
+                        "chosen_idx": chosen_caller_idx,
+                        "val": val,
+                        "searched": False,
+                        "verified": False,
+                    }
+                else:
+                    spec = _build_spec(preset, n_players, use_packed=use_packed)
+                    searcher = arknova_rs.MacroSearcher(
+                        env,
+                        spec,
+                        det_seed=det_seed,
+                        num_threads=int(args.threads),
+                        max_batch_size=max_bs,
+                    )
+                    if use_packed and staging_buf is not None:
+                        while not searcher.is_done():
+                            while True:
+                                try:
+                                    nxt_p = searcher.next_batch_into(staging_buf.rust_dict)
+                                    break
+                                except BufferError as exc:
+                                    msg = str(exc)
+                                    if "option buffer overflow" not in msg and "M=" not in msg:
+                                        raise
+                                    m_match = _OPT_OVERFLOW_RE.search(msg)
+                                    needed = int(m_match.group(1)) if m_match else (staging_buf.option_cap * 2)
+                                    staging_buf.ensure_option_cap(needed)
+                            if nxt_p is None:
+                                break
+                            bkind, bs, tot_opts, pk, _priv_flag = nxt_p
+                            if bkind == "policy":
+                                l_np = _forward_packed_policy_only(staging_buf, bs, tot_opts, pk)
+                                v_np = empty_f32
+                            elif bkind == "value":
+                                l_np = empty_f32
+                                v_np = _forward_packed_value_only(staging_buf, bs, pk, obs_only=False)
+                            else:
+                                l_np, v_np = _forward_packed_policy_value(staging_buf, bs, tot_opts, pk, obs_only=False)
+                            searcher.submit_evals(l_np, v_np)
+                    else:
+                        while not searcher.is_done():
+                            nxt = searcher.next_batch()
+                            if nxt is None:
+                                break
+                            bkind, batch = nxt
+                            pk = int(batch.pop("pack_len"))
+                            if bkind == "policy":
+                                l_np = _forward_unpacked_policy_only(batch, pk)
+                                v_np = empty_f32
+                            elif bkind == "value":
+                                l_np = empty_f32
+                                v_np = _forward_unpacked_value_only(batch, pk, obs_only=False)
+                            else:
+                                l_np, v_np = _forward_unpacked_policy_value(batch, pk, obs_only=False)
+                            searcher.submit_evals(l_np, v_np)
+                    res = searcher.result()
+                    rs_probs = [float(x) for x in res["root_probs"]]
+                    caller_probs = [0.0] * len(caller_norm)
+                    for r_i, rk in enumerate(rs_keys):
+                        caller_probs[caller_idx_by_key[rk]] = rs_probs[r_i]
+                    chosen_rs_key = _norm_key(str(res["chosen_key_json"]))
+                    chosen_caller_idx = caller_idx_by_key[chosen_rs_key]
+                    best_sc = res.get("best_score")
+                    val = float(best_sc) if best_sc is not None else _root_obs_value(env)
+                    resp = {
+                        "ok": True,
+                        "fallback": False,
+                        "preset": preset,
+                        "probs": caller_probs,
+                        "chosen_idx": chosen_caller_idx,
+                        "val": val,
+                        "searched": bool(res["searched"]),
+                        "verified": bool(res["verified"]),
+                    }
+            elif op == "choose":
+                st = pickle.loads(base64.b64decode(req["state_b64"]))
+                caller_keys = pickle.loads(base64.b64decode(req["caller_keys_b64"]))
+                _hydrate_research_state(st)
+
+                res_opts = engine.legal_options(st)
+                key_to_res = {o.key: o for o in res_opts}
+                eval_opts = [key_to_res.get(k, S.Option(k)) for k in caller_keys]
+                if not eval_opts:
+                    resp = {
+                        "ok": True,
+                        "probs": [],
+                        "val": 0.0,
+                        "chosen_key_b64": base64.b64encode(pickle.dumps(None)).decode("ascii"),
+                        "info": {"mode": "fast", "model": "arkos-1.9-universal-600m"},
+                    }
+                else:
+                    obs = observe_v18_universal(st, eval_opts, privileged=False, max_seats=4)
+                    col = enc17.collate([obs])
+                    pk = max(1, int((col["sets"] > 0).sum(axis=1).max()))
+                    logits, vals = _forward_unpacked_policy_value(col, pk, obs_only=True)
+                    probs_list = _softmax(logits)
+                    val = float(vals[0]) if vals.size else 0.0
+                    best_idx = max(range(len(caller_keys)), key=probs_list.__getitem__)
+                    best_key = caller_keys[best_idx]
+                    resp = {
+                        "ok": True,
+                        "probs": [float(x) for x in probs_list],
+                        "val": val,
+                        "chosen_key_b64": base64.b64encode(pickle.dumps(best_key)).decode("ascii"),
+                        "info": {"mode": "fast", "model": "arkos-1.9-universal-600m"},
+                    }
+            else:
+                resp = {"ok": False, "error": f"Unknown op: {op}"}
+        except Exception as exc:
+            resp = {"ok": False, "error": str(exc)}
+        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

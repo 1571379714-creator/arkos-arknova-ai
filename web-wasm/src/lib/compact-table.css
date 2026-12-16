@@ -1,0 +1,67 @@
+/* Stable base height; taller action content grows in normal document flow. */
+div.exercise-shell.bga-layout .table-header{box-sizing:border-box;height:36px;min-height:36px;gap:14px;padding:0 12px;background:#f6f5ef;border:0;border-bottom:1px solid #d0d1c6;color:#46635d;justify-content:flex-start}
+.table-header .brand{font-size:13px}.table-header .brand>b{font-size:13px;border-radius:3px;padding:3px 4px;background:#54746c}.table-header .match-summary{font-size:11px;color:#6d786d}.table-header .connection-status{font-size:11px;margin-left:auto;color:#56786b}.table-header .seat-switch{display:flex;gap:3px}.table-header button{box-sizing:border-box;height:26px;padding:0 10px;border:1px solid #c8cdc0;border-radius:5px;background:#fffdf6;color:#48695e;font:11px/24px Arial,'Microsoft YaHei',sans-serif;cursor:pointer}.table-header .seat-switch button.active{background:#e4eee5;border-color:#759b87;color:#315e4c}.table-header .seat-switch button:disabled{opacity:.45}.table-header .table-menu{position:relative;font-size:12px}.table-header .table-menu summary{list-style:none;cursor:pointer;padding:5px 8px}.table-header .table-menu summary::-webkit-details-marker{display:none}
+div.exercise-shell.bga-layout .table-header .table-menu nav{position:absolute;right:0;top:29px;z-index:100;display:flex;flex-direction:column;gap:0;width:150px;padding:5px;background:#fffdf5;border:1px solid #d0d4c6;border-radius:7px;box-shadow:0 8px 24px #233a2924}.table-menu nav a{padding:9px 10px;border-radius:4px;white-space:nowrap}.table-menu nav a:hover{background:#eaf0e5}
+div.exercise-shell.bga-layout .turn-bar{box-sizing:border-box;height:38px;min-height:38px;max-height:38px;flex-wrap:nowrap;padding:3px 12px;gap:10px;background:#f4f5ee;border:0;border-bottom:1px solid #c7cdbd;box-shadow:none;font-size:12px}
+div.exercise-shell.bga-layout .turn-bar>strong{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+div.exercise-shell.bga-layout .turn-bar .dot{width:6px;height:6px;background:#749983}
+div.exercise-shell.bga-layout .turn-bar .undo-controls button{height:27px;min-width:104px;font-size:11px;border-color:#c6cdbb;background:#fafbf5}
+div.exercise-shell.bga-layout .turn-bar .undo-controls .undo-settings summary{height:27px;width:27px}
+div.exercise-shell.bga-layout .bga-action-bar{--action-bar-base-height:100px;position:relative;box-sizing:border-box;height:auto;min-height:var(--action-bar-base-height);max-height:none;isolation:isolate;z-index:20}
+div.exercise-shell.bga-layout .bga-action-bar.hand-selection{margin-top:0}
+div.exercise-shell.bga-layout .bga-action-bar .control{box-sizing:border-box;height:auto;min-height:var(--action-bar-base-height);max-height:max(var(--action-bar-base-height),min(65vh,640px));width:100%;align-items:center;align-content:flex-start;gap:7px 10px;padding:10px 108px 10px 12px;overflow:auto;scrollbar-width:thin;scrollbar-color:#a4b4a1 transparent;background:#f7f8f0f5;border:1px solid #c5cdb9;border-radius:8px;box-shadow:0 2px 7px #253d2814}
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded{z-index:42}
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control{position:relative;height:auto;min-height:var(--action-bar-base-height);max-height:max(var(--action-bar-base-height),min(65vh,640px));box-shadow:0 12px 34px #20342933;background:#f8f9f2}
+div.exercise-shell.bga-layout .control-expander{position:absolute;z-index:2;right:10px;top:9px;display:flex;align-items:center;gap:4px;height:26px;padding:0 7px;border:1px solid #c4d0bd;border-radius:5px;background:#edf2e7;color:#4b6b58;font:11px/24px Arial,'Microsoft YaHei',sans-serif;cursor:pointer}
+.control-expander svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+div.exercise-shell.bga-layout .control .match-action-picker{flex:none;gap:6px;flex-wrap:nowrap}
+div.exercise-shell.bga-layout .control .match-action-picker .action-choice{height:72px;width:80px;min-width:80px;border-color:#b1c1ac;border-radius:6px;background:#eef3e7}
+div.exercise-shell.bga-layout .control .match-action-picker .action-choice .picture,div.exercise-shell.bga-layout .control .match-action-picker .action-choice .picture svg{height:33px}
+div.exercise-shell.bga-layout .control .match-action-picker .action-choice.selected{outline:none;background:#e4eee0;border-color:#527e66;box-shadow:inset 0 -3px #527e66}
+div.exercise-shell.bga-layout .control .root-action-detail{flex:1;min-width:260px;gap:6px;align-self:center}
+div.exercise-shell.bga-layout .control .root-action-detail>button{height:32px;min-height:32px;font-size:11px}
+div.exercise-shell.bga-layout .control .boost-buttons{width:100%;gap:4px;font-size:11px}
+div.exercise-shell.bga-layout .control .boost-buttons button{height:25px;width:27px;min-width:27px;border-radius:5px;font-size:11px}
+div.exercise-shell.bga-layout .control button.chosen{outline:none;border-color:#61856a;background:#e4eedd;box-shadow:inset 0 -2px #65886b}
+div.exercise-shell.bga-layout .control .hand-selection-confirm{min-height:70px;justify-content:flex-start}
+div.exercise-shell.bga-layout .table-card.actionable{border-color:#a8b49d;box-shadow:0 2px 6px #253e292b}
+div.exercise-shell.bga-layout .table-card.selected{outline:none;border-color:#387a71;box-shadow:0 0 0 2px #4d968554,0 5px 12px #254d4433}
+@media(prefers-reduced-motion:reduce){.control-expander{transition:none}}
+/* Keep normal actions on a single horizontal line; expanded choices may wrap. */
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control{flex-wrap:nowrap;align-items:safe center;align-content:center}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control>*{flex-shrink:0}
+div.exercise-shell.bga-layout .control .root-action-detail{flex-wrap:nowrap;min-width:max-content}
+div.exercise-shell.bga-layout .control .root-action-detail .boost-buttons{width:auto;flex:none;flex-wrap:nowrap;white-space:nowrap}
+div.exercise-shell.bga-layout .control .root-action-detail>button{white-space:nowrap}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :is(.building-supply,.effect-buttons,.search-choices,.card-choices,.association-choices,.association-choices .tokens,.enclosure-choices,.extra-action-buttons){width:auto;flex-wrap:nowrap;flex:none}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control>p{flex:0 0 auto;max-width:210px;font-size:11px;line-height:16px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .placement-controls{min-height:70px;margin:0;padding:3px;gap:6px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .placement-tools p{display:none}
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .root-action-detail{min-width:260px;flex-wrap:wrap}
+.live-player .live-score{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:3px 0 5px;padding:3px 7px;background:#e6ebd7;border:1px solid #c6cfb1;border-radius:4px;color:#46644b;font:11px/20px Arial,'Microsoft YaHei',sans-serif}.live-player .live-score strong{font-size:20px;line-height:24px;font-variant-numeric:tabular-nums;color:#355a48}
+.zoo-switcher{display:grid;grid-template-columns:24px minmax(0,1fr) 24px;align-items:center;width:100%;gap:2px}.zoo-switcher b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.zoo-switcher button{border:0;background:transparent;color:#36564d;font:bold 25px/26px Arial;cursor:pointer;padding:0;width:24px;height:28px}.zoo-seat-tabs{display:flex;gap:3px;justify-content:center;margin:3px 0}.zoo-seat-tabs button{width:25px;height:25px;display:grid;place-items:center;border:1px solid transparent;border-radius:4px;background:transparent;padding:0;cursor:pointer}.zoo-seat-tabs button.active{background:#e0e9cd;border-color:#788e6c}.return-own-zoo{height:25px;width:100%;border:1px solid #9dac8b;border-radius:4px;background:#eaf0de;color:#3b604a;font:10px/23px Arial,'Microsoft YaHei',sans-serif;padding:0;cursor:pointer}.other-zoo .notepad-name{background:#e4edf1}
+div.exercise-shell.bga-layout .live-zoo-notepad .notepad-name{box-sizing:border-box;height:auto;min-height:124px;flex-shrink:0;padding:5px 3px;gap:4px}div.exercise-shell.bga-layout .live-zoo-notepad .notepad-name>*{flex-shrink:0}
+/* Leave room for the horizontal scrollbar inside the fixed 100px dock. */
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control{padding-top:7px;padding-bottom:7px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :is(.action-choice,.building-choice,.card-choice){height:60px;min-height:60px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .action-choice :is(.picture,.picture svg){height:26px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .action-choice .action-art{min-height:0;height:26px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .action-choice .action-emblem svg{width:24px;height:24px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .action-choice .action-art>i{top:2px;left:2px;min-width:10px;padding:0 1px;font-size:9px;line-height:12px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .action-choice b{line-height:15px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .action-choice small{line-height:11px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .building-art{height:30px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .building-art svg{max-height:30px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .choice-art{height:44px;width:38px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .choice-name{height:48px;gap:0}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .association-choices .task-group{gap:2px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .association-choices .task-group>small{font-size:10px;line-height:13px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :is(.association-tile,.reputation-task){height:48px;min-height:48px;gap:0;padding:2px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .association-tile .tile-art{height:27px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .association-tile .tile-art svg{max-width:25px;max-height:25px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .reputation-task svg{width:22px;height:22px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .reputation-task b{font-size:15px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .enclosure-choices{margin:0}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .enclosure-option .building-choice{height:35px;min-height:35px;flex-direction:row;gap:3px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .enclosure-option .building-art{width:40px;height:25px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .enclosure-option small{height:26px;line-height:13px;margin-top:2px;font-size:10px}

@@ -1,0 +1,32 @@
+/* Local, project-authorized upstream fonts. Original notices: third-party/ender/font-notices.json. */
+@font-face {
+  font-family: 'Ark Reference Text';
+  src: url('/reference-materials/img/fonts/MyriadPro-Regular.woff') format('woff');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+0000-024F;
+}
+@font-face {
+  font-family: 'Ark Reference Text';
+  src: url('/reference-materials/img/fonts/MyriadPro-Bold.woff') format('woff');
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  unicode-range: U+0000-024F;
+}
+@font-face {
+  font-family: 'Ark Reference Numbers';
+  src: url('/reference-materials/img/fonts/Espera-Bold.woff') format('woff');
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  unicode-range: U+0030-0039;
+}
+.table-card.reference-style .coin-badge,
+.table-card.reference-style .hex-badge,
+.table-card.reference-style .table-slot,
+.table-card.reference-style .paper-bottom > div > span {
+  font-family: 'Ark Reference Numbers', 'Ark Reference Text', 'Microsoft YaHei', sans-serif;
+}
+

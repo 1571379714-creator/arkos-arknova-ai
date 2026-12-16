@@ -1,0 +1,21 @@
+<script lang="ts">
+ import TableCard from './TableCard.svelte';
+ import type {ReferenceCard} from './reference-types';
+ export let cards:ReferenceCard[]=[];
+ export let busy=false;
+ export let onconfirm:(id:string)=>void=()=>{};
+ export let oninspect:(card:ReferenceCard)=>void=()=>{};
+ let selected='';
+ $: if(!cards.some(c=>c.id===selected))selected='';
+</script>
+<div class="reveal-backdrop"></div>
+<div class="reveal-dialog" role="dialog" aria-modal="true" aria-label="食腐 · 查看并选择卡牌" tabindex="-1">
+ <header><div><h2>食腐</h2><p>查看这些牌，选择 1 张加入手牌。其余放回弃牌堆；只有你能看到这些牌。</p></div><span>{cards.length} 张候选</span></header>
+ <div class="revealed-cards">{#each cards as card (card.id)}<div class="revealed-card"><TableCard motionKey={'card:'+card.id} motionOrigin="table:discard" {card} selected={selected===card.id} actionable={!busy} actionLabel={'选择食腐卡牌 '+card.id+' '+card.name} onselect={()=>{if(!busy)selected=selected===card.id?'':card.id}}/><button class="rules" on:click={()=>oninspect(card)}>查看规则</button></div>{/each}</div>
+ <footer><span>{selected?'已选：'+cards.find(c=>c.id===selected)?.name:'请选择要保留的牌'}</span><button class="confirm" disabled={busy||!selected} on:click={()=>onconfirm(selected)}>确认保留</button></footer>
+</div>
+<style>
+ .reveal-backdrop{position:fixed;inset:0;background:#172d294d;z-index:70;backdrop-filter:blur(2px)}
+ .reveal-dialog{position:fixed;z-index:71;left:50%;top:50%;transform:translate(-50%,-50%);box-sizing:border-box;width:max-content;max-width:calc(100vw - 60px);max-height:calc(100vh - 70px);overflow:auto;border:1px solid #b8b99b;border-radius:12px;padding:22px;background:#f8f3df;box-shadow:0 16px 60px #15251d66;color:#355447;font:14px/1.5 Arial,'Microsoft YaHei',sans-serif}
+ header,footer{display:flex;align-items:center;justify-content:space-between;gap:24px}h2{margin:0;font-size:22px}p{margin:6px 0}header>span{white-space:nowrap;font-size:12px;color:#70806c}.revealed-cards{display:flex;gap:18px;padding:24px 8px 16px;overflow-x:auto}.revealed-card{flex:none;display:flex;flex-direction:column;align-items:stretch;gap:7px}.revealed-card :global(.table-card){--card-width:180px;--card-height:282px;grid-template-rows:112px 26px minmax(0,1fr) 24px}.revealed-card :global(.paper-picture){height:112px}.revealed-card :global(.paper-name){height:26px;line-height:26px}.revealed-card :global(.face-line){font-size:13px;line-height:19px}.rules{height:28px;border:0;border-radius:4px;background:#e8e9d7;color:#45634f;cursor:pointer}footer{border-top:1px solid #cbd0b9;padding-top:14px;min-height:38px}.confirm{height:36px;min-width:130px;border:1px solid #376f60;border-radius:6px;background:#487f6f;color:#fff;font:14px Arial,'Microsoft YaHei',sans-serif;cursor:pointer}.confirm:disabled{opacity:.4;cursor:default}
+</style>

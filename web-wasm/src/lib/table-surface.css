@@ -1,0 +1,89 @@
+/* Shared table geometry: public cards and zoo on the left, communal board and
+   played cards in one central column, with the player rail on the right. */
+div.arena-shell.bga-layout,div.exercise-shell.bga-layout{
+ --table-rail:clamp(180px,9.5vw,380px);--table-gap:10px;
+ background:repeating-linear-gradient(1deg,#45280c16 0 1px,transparent 1px 4px),repeating-linear-gradient(0deg,#39281842 0 2px,transparent 2px 92px),linear-gradient(90deg,#ad8056,#bc9369 43%,#a97b53);
+}
+div.arena-shell.bga-layout .arena-layout{grid-template-columns:minmax(0,1fr) var(--table-rail);gap:var(--table-gap);padding:0 7px;margin-top:8px}
+div.arena-shell.bga-layout .arena-table{grid-template-columns:minmax(0,1.22fr) minmax(0,1fr);gap:var(--table-gap)}
+div.exercise-shell.bga-layout .table-layout{grid-template-columns:minmax(0,1.22fr) minmax(0,1fr) var(--table-rail);gap:var(--table-gap);padding:7px;grid-template-areas:'controls controls rail' 'zoo middle rail'}
+div.arena-shell.bga-layout .preview-middle .board-scale-content,div.exercise-shell.bga-layout .bga-middle .board-scale-content{display:flex;flex-direction:column;gap:9px}
+div.arena-shell.bga-layout .preview-middle .board-scale-content>*{width:100%;grid-column:auto;grid-row:auto}
+div.exercise-shell.bga-layout .bga-middle .live-communal-stack,div.exercise-shell.bga-layout .bga-middle .bga-aux-panels{width:100%;display:flex;flex-direction:column;gap:9px}
+div.arena-shell.bga-layout .arena-market,div.exercise-shell.bga-layout .market{padding:25px 0 0;background:transparent}
+div.arena-shell.bga-layout .market-cards,div.exercise-shell.bga-layout .market .card-row{height:228px}
+div.arena-shell.bga-layout .zoo-tableau,div.exercise-shell.bga-layout .zoo{margin-top:0;border:1px solid #888761;box-shadow:0 2px 6px #3024144d}
+div.arena-shell.bga-layout .zoo-composite,div.exercise-shell.bga-layout .live-zoo-composite{grid-template-columns:116px minmax(0,1fr) 103px;gap:5px;min-height:580px}
+div.arena-shell.bga-layout .zoo-land>svg,div.exercise-shell.bga-layout .live-zoo-land>svg{height:566px;max-height:none}
+div.exercise-shell.bga-layout .zoo>.section-heading{display:none}
+div.exercise-shell.bga-layout .live-icon-strip,div.arena-shell.bga-layout .zoo-icon-strip{height:39px;background:#e6dfad;border-bottom:3px double #84986b}
+div.exercise-shell.bga-layout .live-icon-strip>span:last-child{display:none}
+div.exercise-shell.bga-layout .live-break{height:25px;margin:0 0 5px;font-size:10px;background:#e1d5ae}
+div.arena-shell.bga-layout .preview-played,div.exercise-shell.bga-layout .played{padding:14px 12px;background:linear-gradient(115deg,#f5efb5,#ede9b4 54%,#f7edb1);border:1px solid #9b995d;box-shadow:0 2px 5px #32210c44}
+div.arena-shell.bga-layout .preview-played{min-height:560px;grid-template-columns:1fr 1fr;gap:14px}
+div.arena-shell.bga-layout .preview-played>div,div.exercise-shell.bga-layout .played-groups>div{min-height:520px;background:#fbf7d8;border:1px solid #94966c;border-radius:7px;padding:9px}
+div.arena-shell.bga-layout .preview-played h2,div.exercise-shell.bga-layout .played-groups h2{font-size:12px;justify-content:center;margin:0 0 10px}
+div.arena-shell.bga-layout .preview-played p,div.exercise-shell.bga-layout .played-empty{font-size:11px;color:#8a8c6c;text-align:center}
+div.arena-shell.bga-layout .preview-projects,div.exercise-shell.bga-layout .base-projects{padding:0;border:0;background:transparent}
+div.arena-shell.bga-layout .preview-projects>h2,div.exercise-shell.bga-layout .base-projects>.section-heading,div.exercise-shell.bga-layout .base-projects .card-row>div>p{display:none}
+div.arena-shell.bga-layout .preview-projects .association-projects,div.exercise-shell.bga-layout .base-projects .card-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:0}
+div.exercise-shell.bga-layout .base-projects .card-row:has(>div:nth-child(4)){grid-template-columns:repeat(2,minmax(0,1fr))}
+div.arena-shell.bga-layout .arena-association,div.exercise-shell.bga-layout .live-association{padding:0;margin:0;background:transparent;border:0}
+div.arena-shell.bga-layout .association-title,div.exercise-shell.bga-layout .association-heading{display:none}
+div.exercise-shell.bga-layout .bonus-board{padding:5px 6px;background:#e8e9c0;border:2px solid #81865c;border-radius:5px}
+div.exercise-shell.bga-layout .bonus-board>.section-heading{display:none}
+div.exercise-shell.bga-layout .bonus-groups{display:flex;justify-content:center;gap:18px}
+div.exercise-shell.bga-layout .bonus-groups>div{display:flex;align-items:center;gap:5px}
+div.exercise-shell.bga-layout .bonus-groups>div>b{font-size:11px;min-width:15px;max-width:25px}
+div.exercise-shell.bga-layout .bonus-slots{gap:5px}
+div.exercise-shell.bga-layout .bonus-slots>.bonus-tile{width:80px;min-width:80px;height:58px}
+div.exercise-shell.bga-layout .map-rule-summary:empty{display:none}
+div.exercise-shell.bga-layout .map-rule-summary,div.exercise-shell.bga-layout .map-status{padding:5px 8px;font-size:11px;border-radius:3px;background:#e9e6c3}
+div.exercise-shell.bga-layout .map-rule-summary p{font-size:12px;line-height:1.6}
+div.exercise-shell.bga-layout .live-player,div.arena-shell.bga-layout .arena-player{padding:7px;border-radius:2px;border-top-width:3px}
+div.exercise-shell.bga-layout .live-player-name,div.arena-shell.bga-layout .player-name h2{font-size:13px}
+div.exercise-shell.bga-layout .live-player button.inspect-zoo{font-size:10px;margin:4px 0;padding:3px;min-height:24px}
+div.exercise-shell.bga-layout .player-numbers{margin:6px 0;gap:2px}div.exercise-shell.bga-layout .player-numbers b{font-size:16px}
+div.exercise-shell.bga-layout .live-player-icons,div.arena-shell.bga-layout .sidebar-icons{gap:5px 2px;margin-top:7px;padding-top:6px}
+div.exercise-shell.bga-layout .live-player-icons>span,div.arena-shell.bga-layout .sidebar-icons>span{flex-direction:row;gap:2px}
+div.exercise-shell.bga-layout .live-player-icons svg,div.arena-shell.bga-layout .sidebar-icons svg{width:21px;height:21px}
+div.arena-shell.bga-layout .sidebar-icons b{font-size:10px}div.arena-shell.bga-layout .player-resources{margin:7px 0}
+div.arena-shell.bga-layout .player-resources>span,div.arena-shell.bga-layout .player-resources .resource-cp,div.arena-shell.bga-layout .player-resources .resource-appeal{font-size:15px;padding:3px}
+div.arena-shell.bga-layout .mini-actions{gap:3px}div.arena-shell.bga-layout .mini-actions button{width:29px;height:30px;border-width:2px}
+div.arena-shell.bga-layout section.hand.card-tray,div.exercise-shell.bga-layout section.hand.card-tray{width:calc(100vw - 14px);max-width:none;height:270px;padding:3px 4px 0;background:#f6edcbe6;border:1px solid #807550;box-shadow:0 -2px 5px #35261844}
+div.arena-shell.bga-layout .card-tray .tray-heading,div.exercise-shell.bga-layout .card-tray .tray-heading{display:none}
+div.arena-shell.bga-layout .card-tray .card-row,div.exercise-shell.bga-layout .card-tray .card-row{box-sizing:border-box;height:264px;max-height:none;padding:22px 4px 8px;gap:6px}
+@media(min-width:800px) and (max-width:1100px){
+ div.arena-shell.bga-layout,div.exercise-shell.bga-layout{--table-rail:158px;--table-gap:6px}
+ div.arena-shell.bga-layout .arena-layout{display:grid}div.arena-shell.bga-layout .arena-sidebar{display:flex;flex-direction:column;order:0;width:auto;gap:6px}
+ div.exercise-shell.bga-layout .bga-log-rail{display:flex;grid-area:rail}div.exercise-shell.bga-layout .player-panels{display:flex;flex-direction:column;grid-area:auto}div.exercise-shell.bga-layout .journal{grid-area:auto}
+ div.exercise-shell.bga-layout .live-player-icons,div.arena-shell.bga-layout .sidebar-icons{grid-template-columns:repeat(5,minmax(0,1fr))}
+ div.exercise-shell.bga-layout .live-player-icons svg,div.arena-shell.bga-layout .sidebar-icons svg{width:17px;height:17px}
+ div.arena-shell.bga-layout .card-tray,div.exercise-shell.bga-layout .card-tray{min-width:420px}
+}
+@media(max-width:799px){
+ div.arena-shell.bga-layout .arena-layout{display:flex}div.arena-shell.bga-layout .arena-table{grid-template-columns:1fr}div.arena-shell.bga-layout .arena-sidebar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));order:-1;width:100%}
+ div.exercise-shell.bga-layout .table-layout{grid-template-columns:1fr;grid-template-areas:'players' 'controls' 'zoo' 'middle' 'logs'}
+ div.exercise-shell.bga-layout .bga-log-rail{display:contents}div.exercise-shell.bga-layout .player-panels{grid-area:players;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}div.exercise-shell.bga-layout .journal{grid-area:logs}
+ div.arena-shell.bga-layout section.hand.card-tray,div.exercise-shell.bga-layout section.hand.card-tray{width:calc(100vw - 14px);min-width:0}
+}
+
+div.arena-shell.bga-layout .association-tile.readonly,div.exercise-shell.bga-layout .association-tile.readonly,div.exercise-shell.bga-layout .bonus-tile:not(.interactive):not(.taken){opacity:1}
+
+div.exercise-shell.bga-layout .hand-selection-confirm{display:flex;align-items:center;justify-content:center;gap:15px;flex-wrap:wrap;width:100%;font-size:13px;min-height:40px}div.exercise-shell.bga-layout .hand-selection-confirm>b{font-variant-numeric:tabular-nums}div.exercise-shell.bga-layout .control:has(.hand-selection-confirm){padding:5px 10px;min-height:50px}
+
+div.arena-shell.bga-layout .association-board:not(.interactive) button:disabled,div.exercise-shell.bga-layout .association-board:not(.interactive) button:disabled{opacity:1}div.arena-shell.bga-layout .preview-projects,div.exercise-shell.bga-layout .base-projects{width:90%;align-self:center}div.arena-shell.bga-layout .preview-middle .board-scale-content>.preview-projects{width:90%;margin-inline:auto}div.exercise-shell.bga-layout .bga-aux-panels .base-projects{margin-inline:auto}div.arena-shell.bga-layout section.hand.card-tray,div.exercise-shell.bga-layout section.hand.card-tray{background:transparent;border:0;box-shadow:none}div.arena-shell.bga-layout .arena-association,div.exercise-shell.bga-layout .live-association{padding:0;border:0;background:transparent}div.exercise-shell.bga-layout .bonus-board{width:86%;align-self:center}div.exercise-shell.bga-layout .turn-bar.hand-selection{border-bottom:0;box-shadow:none}div.exercise-shell.bga-layout .bga-action-bar.hand-selection{margin-top:-7px}div.exercise-shell.bga-layout .hand-selection .control{border-top:0}div.exercise-shell.bga-layout .match-toolbar{min-height:25px;padding:3px 9px}div.exercise-shell.bga-layout .match-toolbar small{display:none}div.exercise-shell.bga-layout .match-toolbar>a{display:none}div.exercise-shell.bga-layout .practice-seats{padding:3px 9px;min-height:26px}
+
+@media(min-width:800px){div.exercise-shell.bga-layout .table-layout{grid-template-rows:min-content 1fr;align-content:start}}
+div.exercise-shell.bga-layout .bonus-groups>div>b{color:#3f593c;font-weight:bold}div.arena-shell.bga-layout .association-board .projects .task-label,div.exercise-shell.bga-layout .association-board .projects .task-label{visibility:hidden}
+
+/* Reserve space inside the horizontal scroller for the card tab, outline and lift. */
+div.exercise-shell.bga-layout .hand-card .table-card,div.exercise-shell.bga-layout .hand-card .hand-card-info{transition:transform .12s,box-shadow .12s}div.exercise-shell.bga-layout .hand-card .table-card:hover{transform:none}div.exercise-shell.bga-layout .hand-card:is(:hover,:has(.table-card.selected),:has(:focus-visible)){z-index:2}div.exercise-shell.bga-layout .hand-card:is(:hover,:has(.table-card.selected),:has(:focus-visible)) .table-card,div.exercise-shell.bga-layout .hand-card:is(:hover,:has(.table-card.selected),:has(:focus-visible)) .hand-card-info{transform:translateY(-8px)}@media(prefers-reduced-motion:reduce){div.exercise-shell.bga-layout .hand-card .table-card,div.exercise-shell.bga-layout .hand-card .hand-card-info{transition:none}}
+
+div.arena-shell.bga-layout .preview-middle .board-scale-content>.published-projects{width:90%;margin-inline:auto}div.exercise-shell.bga-layout .bga-middle .live-communal-stack>.published-projects{width:90%;align-self:center}div.exercise-shell.bga-layout .reputation-overflow .bonus-tile,div.exercise-shell.bga-layout .milestone-bonuses .bonus-tile,div.arena-shell.bga-layout .milestone-bonuses .bonus-tile{opacity:1}div.exercise-shell.bga-layout .milestone-bonuses .bonus-tile.taken{opacity:.35}
+/* Display and reputation bands share six columns and the same gap. */
+div.exercise-shell.bga-layout .market .card-fit .fit-content,div.arena-shell.bga-layout .market-cards .fit-content{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;justify-content:stretch}
+div.exercise-shell.bga-layout .market .table-card,div.arena-shell.bga-layout .market-cards .table-card{--card-width:100%;width:100%;min-width:0;max-width:none}
+div.exercise-shell.bga-layout .market .display-slot,div.arena-shell.bga-layout .market-cards .display-slot{width:100%;min-width:0}
+
+.market-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;width:100%}

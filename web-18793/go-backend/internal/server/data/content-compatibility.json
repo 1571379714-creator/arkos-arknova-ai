@@ -1,0 +1,134 @@
+[
+  {
+    "version": 24,
+    "from": "c40af1813e92dd72682d8093c0ec4e36ee0caf70488a01c1466c40a2503c40b4",
+    "to": "a07e5943810264a4b891a05158d84e6ed1d364a6cce3a6989e77267881d4b9f3",
+    "reason": "2026-10-09 Chinese terminology only; see docs/terminology-validation.json; 2026-10-09 additive Association 3 and unchanged prior paths, see docs/x-association-validation.json; additive marine actions and multiplayer profile, see docs/marine-followup-validation.json"
+  },
+  {
+    "version": 24,
+    "from": "196e80492e2d1b60371898222501b6d43b6d0610f7d0ce2918d8dbb5f9270bcb",
+    "to": "a07e5943810264a4b891a05158d84e6ed1d364a6cce3a6989e77267881d4b9f3",
+    "reason": "2026-10-09 Chinese terminology only; see docs/terminology-validation.json; 2026-10-09 additive Association 3 and unchanged prior paths, see docs/x-association-validation.json; additive marine actions and multiplayer profile, see docs/marine-followup-validation.json"
+  },
+  {
+    "version": 24,
+    "from": "0eb5a97fa93a2c7856a46ba031480082cc4afac6bb3d21a1db1f078e52675ef7",
+    "to": "a07e5943810264a4b891a05158d84e6ed1d364a6cce3a6989e77267881d4b9f3",
+    "reason": "2026-10-09 Chinese terminology only; see docs/terminology-validation.json; 2026-10-09 additive Association 3 and unchanged prior paths, see docs/x-association-validation.json; additive marine actions and multiplayer profile, see docs/marine-followup-validation.json"
+  },
+  {
+    "version": 24,
+    "from": "94768bfd4adcd9d0b01450758ec9a56d1cfa393cb60e576741c137e124fe4f33",
+    "to": "a07e5943810264a4b891a05158d84e6ed1d364a6cce3a6989e77267881d4b9f3",
+    "reason": "2026-10-09 additive Association 3; all accepted archived states and projections audited unchanged, see docs/x-association-validation.json; additive marine actions and multiplayer profile, see docs/marine-followup-validation.json"
+  },
+  {
+    "version": 24,
+    "from": "47009366a4a4271a26d6e0e9b7f49921b574d83c75b912150863d38ec51b671e",
+    "to": "a07e5943810264a4b891a05158d84e6ed1d364a6cce3a6989e77267881d4b9f3",
+    "reason": "2026-10-09 additive Association 3 verification; transitional local build has unchanged prior accepted paths; see docs/x-association-validation.json; additive marine actions and multiplayer profile, see docs/marine-followup-validation.json"
+  },
+  {
+    "version": 24,
+    "from": "6d2558ce745e7dda35aa6b6c38a1eecc2cc906a8bee6a653ba50649b0f1e8944",
+    "to": "a07e5943810264a4b891a05158d84e6ed1d364a6cce3a6989e77267881d4b9f3",
+    "reason": "Additive Sponsors3 / Association2 and 2–4 player Map0/A profile; exact historical states and private projections audited in docs/marine-followup-validation.json"
+  },
+  {
+    "version": 28,
+    "from": "beb9d4668e6e0eb1c32e87976b567accb50201617898908e2ca0aa2ca2ed2117",
+    "to": "2239a264fbd3524b534f788013c3f02dd0f0d89542a0a0b825c91625f1832137",
+    "reason": "2026-10-25 exact old source fingerprint reconstructed from existing binary; five public hunter log statements plus three unreferenced research API files only. See work/live-upgrade-20261025/verified-old-rule-sources/proof.json and rule-source-diff.patch; all existing compatible rooms must restore before switch."
+  },
+  {
+    "version": 28,
+    "from": "2239a264fbd3524b534f788013c3f02dd0f0d89542a0a0b825c91625f1832137",
+    "to": "7fd3526404200839d42a7a65d5cacae45e012842f110f022981ba324c2f63918",
+    "reason": "2026-10-25 additive paid display project support under locked Association II; no existing accepted action changed. Every historical checkpoint state for six current rooms compared against reconstructed exact 2239a264 baseline; stopped-snapshot comparison required before switch. See work/live-display-project-20261025/old-replay.json and new-replay.json."
+  },
+  {
+    "version": 28,
+    "from": "beb9d4668e6e0eb1c32e87976b567accb50201617898908e2ca0aa2ca2ed2117",
+    "to": "7fd3526404200839d42a7a65d5cacae45e012842f110f022981ba324c2f63918",
+    "reason": "2026-10-25 additive paid display project support under locked Association II; no existing accepted action changed. Every historical checkpoint state for six current rooms compared against reconstructed exact 2239a264 baseline; stopped-snapshot comparison required before switch. See work/live-display-project-20261025/old-replay.json and new-replay.json."
+  },
+  {
+    "version": 28,
+    "from": "7fd3526404200839d42a7a65d5cacae45e012842f110f022981ba324c2f63918",
+    "to": "f33d4c708418cd8f387ee9104905444341ab0a5ab934cec3f8eae7fd7c4cccc3",
+    "reason": "2026-10-25 map11 fifth upgrade: replay old accepted events with a pinned legacy four-card cap, corrected cap only after the journal boundary. All six compatible rooms compared at every checkpoint excluding only the new private replay-context flag. See work/map11-upgrade-fix-20261025; repeat on stopped snapshot before switch."
+  },
+  {
+    "version": 28,
+    "from": "2239a264fbd3524b534f788013c3f02dd0f0d89542a0a0b825c91625f1832137",
+    "to": "f33d4c708418cd8f387ee9104905444341ab0a5ab934cec3f8eae7fd7c4cccc3",
+    "reason": "2026-10-25 map11 fifth upgrade: replay old accepted events with a pinned legacy four-card cap, corrected cap only after the journal boundary. All six compatible rooms compared at every checkpoint excluding only the new private replay-context flag. See work/map11-upgrade-fix-20261025; repeat on stopped snapshot before switch."
+  },
+  {
+    "version": 28,
+    "from": "beb9d4668e6e0eb1c32e87976b567accb50201617898908e2ca0aa2ca2ed2117",
+    "to": "f33d4c708418cd8f387ee9104905444341ab0a5ab934cec3f8eae7fd7c4cccc3",
+    "reason": "2026-10-25 map11 fifth upgrade: replay old accepted events with a pinned legacy four-card cap, corrected cap only after the journal boundary. All six compatible rooms compared at every checkpoint excluding only the new private replay-context flag. See work/map11-upgrade-fix-20261025; repeat on stopped snapshot before switch."
+  },
+  {
+    "version": 28,
+    "from": "f33d4c708418cd8f387ee9104905444341ab0a5ab934cec3f8eae7fd7c4cccc3",
+    "to": "53dc13a4d549cd47aec3c6b528d2eeda57795cdc5443839fb058eaee8904ab87",
+    "reason": "2026-10-26 strategy-only legacy-full deployment: exact f33d production source fingerprint reconstructed; every non-strategy rule/data file unchanged; existing accepted save checkpoints independently compared with old source overlay. See work/deploy-legacy-full-20261026/compatibility-proof.json and replay-comparison.json. Existing rule epochs and repairs preserved."
+  },
+  {
+    "version": 28,
+    "from": "7fd3526404200839d42a7a65d5cacae45e012842f110f022981ba324c2f63918",
+    "to": "53dc13a4d549cd47aec3c6b528d2eeda57795cdc5443839fb058eaee8904ab87",
+    "reason": "2026-10-26 strategy-only legacy-full deployment: exact f33d production source fingerprint reconstructed; every non-strategy rule/data file unchanged; existing accepted save checkpoints independently compared with old source overlay. See work/deploy-legacy-full-20261026/compatibility-proof.json and replay-comparison.json. Existing rule epochs and repairs preserved."
+  },
+  {
+    "version": 28,
+    "from": "2239a264fbd3524b534f788013c3f02dd0f0d89542a0a0b825c91625f1832137",
+    "to": "53dc13a4d549cd47aec3c6b528d2eeda57795cdc5443839fb058eaee8904ab87",
+    "reason": "2026-10-26 strategy-only legacy-full deployment: exact f33d production source fingerprint reconstructed; every non-strategy rule/data file unchanged; existing accepted save checkpoints independently compared with old source overlay. See work/deploy-legacy-full-20261026/compatibility-proof.json and replay-comparison.json. Existing rule epochs and repairs preserved."
+  },
+  {
+    "version": 28,
+    "from": "beb9d4668e6e0eb1c32e87976b567accb50201617898908e2ca0aa2ca2ed2117",
+    "to": "53dc13a4d549cd47aec3c6b528d2eeda57795cdc5443839fb058eaee8904ab87",
+    "reason": "2026-10-26 strategy-only legacy-full deployment: exact f33d production source fingerprint reconstructed; every non-strategy rule/data file unchanged; existing accepted save checkpoints independently compared with old source overlay. See work/deploy-legacy-full-20261026/compatibility-proof.json and replay-comparison.json. Existing rule epochs and repairs preserved."
+  },
+  {
+    "version": 28,
+    "from": "2239a264fbd3524b534f788013c3f02dd0f0d89542a0a0b825c91625f1832137",
+    "to": "e94e55f229cbd582c78510b125cf3a3d4836ef9767f50e97363980172b039256",
+    "reason": "2026-10-28 official starting reputation1 for new games only. Exact old builds replay via pinned initialReputation0; map11 epoch preserved. Nine accepted saves/1833 historical states and all private projections independently compared; old files are not rewritten. See work/reputation-start-fix-20261027."
+  },
+  {
+    "version": 28,
+    "from": "53dc13a4d549cd47aec3c6b528d2eeda57795cdc5443839fb058eaee8904ab87",
+    "to": "e94e55f229cbd582c78510b125cf3a3d4836ef9767f50e97363980172b039256",
+    "reason": "2026-10-28 official starting reputation1 for new games only. Exact old builds replay via pinned initialReputation0; map11 epoch preserved. Nine accepted saves/1833 historical states and all private projections independently compared; old files are not rewritten. See work/reputation-start-fix-20261027."
+  },
+  {
+    "version": 28,
+    "from": "7fd3526404200839d42a7a65d5cacae45e012842f110f022981ba324c2f63918",
+    "to": "e94e55f229cbd582c78510b125cf3a3d4836ef9767f50e97363980172b039256",
+    "reason": "2026-10-28 official starting reputation1 for new games only. Exact old builds replay via pinned initialReputation0; map11 epoch preserved. Nine accepted saves/1833 historical states and all private projections independently compared; old files are not rewritten. See work/reputation-start-fix-20261027."
+  },
+  {
+    "version": 28,
+    "from": "beb9d4668e6e0eb1c32e87976b567accb50201617898908e2ca0aa2ca2ed2117",
+    "to": "e94e55f229cbd582c78510b125cf3a3d4836ef9767f50e97363980172b039256",
+    "reason": "2026-10-28 official starting reputation1 for new games only. Exact old builds replay via pinned initialReputation0; map11 epoch preserved. Nine accepted saves/1833 historical states and all private projections independently compared; old files are not rewritten. See work/reputation-start-fix-20261027."
+  },
+  {
+    "version": 28,
+    "from": "f33d4c708418cd8f387ee9104905444341ab0a5ab934cec3f8eae7fd7c4cccc3",
+    "to": "e94e55f229cbd582c78510b125cf3a3d4836ef9767f50e97363980172b039256",
+    "reason": "2026-10-28 official starting reputation1 for new games only. Exact old builds replay via pinned initialReputation0; map11 epoch preserved. Nine accepted saves/1833 historical states and all private projections independently compared; old files are not rewritten. See work/reputation-start-fix-20261027."
+  },
+  {
+    "version": 28,
+    "from": "d1387670258e7c604d047b581b58b88dd31ffb80a7670f6f08d525ce4949710c",
+    "to": "a7699f7a39158f0db8681c3733c7fddd8148e5dda4aaf2ce6075dceaf68335b7",
+    "reason": "Free university rewards include eligible animal universities. This exact promo build's live saves were replayed before deployment."
+  }
+]

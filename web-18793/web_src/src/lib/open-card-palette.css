@@ -1,0 +1,10 @@
+/* Adapted from Ender-Wiggin2019/ark-nova-cards, css/mystyles-ark.css.
+ * Copyright (c) 2019 Simeon Simeonov; contributors include Ender.
+ * BSD-3-Clause: see third-party/ark-nova-cards/LICENSE.txt.
+ * Only category gradients; no images, fonts, card text or sprite sheets. */
+:root {
+  --open-card-animals: linear-gradient(to right,#f29806, #fdbf1c,#fdbf1c,#f29806);
+  --open-card-sponsors: linear-gradient(to right,#4e84ad, #045d8f,#045d8f,#4e84ad);
+  --open-card-projects: linear-gradient(to right,#639850, #245b1f,#245b1f,#639850);
+  --open-card-endgame: linear-gradient(to right,#b87b67,#98472c,#98472c,#b87b67);
+}

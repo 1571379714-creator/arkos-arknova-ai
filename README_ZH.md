@@ -7,6 +7,9 @@
 - **大规模 `bf16` PPO 自博弈模型家族**（已完结发布的 **`Arkos 1.8`** 与 **`Arkos 1.9 Universal`**，以及在研的 `Arkos 2.0`）；
 - **严格零信息泄漏的公共信息决定化搜索器**（**`MacroSearch v4.3`** 与多人通用版 **`v4.3-MP`**）。
 
+> **在线试玩（纯静态 GitHub Pages · WASM 离线版）**：https://1571379714-creator.github.io/arkos-arknova-ai/  
+> *(基于 18793 前端去联机改造 + 纯 Go WebAssembly 全 25 图基础/海洋规则引擎与内置启发式 AI，零后端、免下载权重、点开即玩；本地满血 Arkos 1.8 / 1.9 Universal 神经网络强 AI 源码见 [web-18793/](web-18793/)。)*
+
 > **预训练模型权重（`.pt`）下载**：所有里程碑权重均托管在 [GitHub Releases](https://github.com/1571379714-creator/arkos-arknova-ai/releases)，保持 Git 仓库轻量、可快速克隆。
 
 ---

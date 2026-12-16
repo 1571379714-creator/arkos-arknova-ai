@@ -1,0 +1,75 @@
+/* Quiet surfaces; keep saturated colour on pieces, markers and active choices. */
+div.exercise-shell.bga-layout,div.arena-shell.bga-layout{
+ background:repeating-linear-gradient(1deg,#493b2b08 0 1px,transparent 1px 6px),repeating-linear-gradient(0deg,#493b2b1c 0 1px,transparent 1px 120px),linear-gradient(90deg,#af9277,#bba087 48%,#ac8e72);
+ color:#35443e;
+}
+div.exercise-shell.bga-layout .bga-action-bar .control{background:#f5f5eff5;border-color:transparent;border-radius:4px;box-shadow:0 1px 3px #352c211c}
+div.exercise-shell.bga-layout .turn-bar{background:#f8f8f3;border-bottom-color:#394d4014}
+div.exercise-shell.bga-layout .table-header{background:#f4f4ef;border-bottom-color:#394d4014}
+div.exercise-shell.bga-layout .zoo,div.arena-shell.bga-layout .zoo-tableau{background:#e7e5cb;border-color:transparent;box-shadow:0 1px 3px #30241426}
+div.exercise-shell.bga-layout .live-zoo-composite,div.arena-shell.bga-layout .zoo-composite{background:#e7e5cb}
+div.exercise-shell.bga-layout .live-icon-strip,div.arena-shell.bga-layout .icon-strip{background:#ecebd9;border-color:#8d98752b}
+div.exercise-shell.bga-layout .live-zoo-land{border-color:transparent}
+div.exercise-shell.bga-layout .live-zoo-notepad{border-color:#59645338;background:repeating-linear-gradient(#f4f4ed 0 24px,#e5e7dd 24px 25px);border-radius:3px}
+div.exercise-shell.bga-layout .live-project-cubes{border:0;padding:5px 3px}
+div.exercise-shell.bga-layout .played,div.arena-shell.bga-layout .played-panels{background:#f0edcf;border-color:transparent;box-shadow:0 1px 3px #30241420}
+div.exercise-shell.bga-layout .played-groups>div{background:#faf7e5;border-color:#737c5430;border-radius:4px}
+div.exercise-shell.bga-layout .played-empty{color:#747c68}
+div.exercise-shell.bga-layout .live-association{border:0!important;box-shadow:none}
+div.exercise-shell.bga-layout .map-rule-summary,div.exercise-shell.bga-layout .base-projects{border-color:transparent;background:#e9e9cf}
+div.exercise-shell.bga-layout .live-player,div.arena-shell.bga-layout .arena-player{background:#f0e6d6;border:0;border-top:2px solid #ad6053;box-shadow:0 1px 3px #30241424}
+div.exercise-shell.bga-layout .live-player.blue{border-top-color:#56839a}
+div.exercise-shell.bga-layout .live-player.green{border-top-color:#6e8b58}
+div.exercise-shell.bga-layout .live-player.gold{border-top-color:#b49858}
+div.exercise-shell.bga-layout .live-player .live-score{background:#e5e9dc;border:0}
+div.exercise-shell.bga-layout .live-player .inspect-zoo{background:#ffffff40;border:0;color:#49685b}
+div.exercise-shell.bga-layout .journal{background:#f5f1e7;border:0;box-shadow:0 1px 3px #30241420}
+div.exercise-shell.bga-layout .journal li{border-bottom-color:#6371581a}
+
+/* The tray can span the viewport, but its backing stops at the last card. */
+div.exercise-shell.bga-layout section.hand.card-tray,div.arena-shell.bga-layout section.hand.card-tray{height:268px;background:transparent;border:0;box-shadow:none;padding:0;pointer-events:none}
+div.exercise-shell.bga-layout .card-tray .tray-handle,div.arena-shell.bga-layout .card-tray .tray-handle{pointer-events:auto;left:0}
+div.exercise-shell.bga-layout .card-tray .tray-panel,div.arena-shell.bga-layout .card-tray .tray-panel{box-sizing:border-box;width:max-content;max-width:100%;height:100%;background:rgba(18,24,23,.67);border:0;border-radius:5px 5px 0 0;pointer-events:auto;color:#f2f3eb}
+div.exercise-shell.bga-layout .card-tray .card-row,div.arena-shell.bga-layout .card-tray .card-row{height:268px;width:max-content;max-width:100%;padding:13px 5px 2px;gap:8px;scrollbar-color:#c5cdc080 transparent}
+div.exercise-shell.bga-layout .card-tray .card-row>:not(.tray-empty),div.arena-shell.bga-layout .card-tray .card-row>:not(.tray-empty){zoom:1.1}
+div.exercise-shell.bga-layout .card-tray .tray-handle button,div.arena-shell.bga-layout .card-tray .tray-handle button{background:#303c36e6;border:0;color:#c8d0c9;box-shadow:none}
+div.exercise-shell.bga-layout .card-tray .tray-tabs button.active,div.arena-shell.bga-layout .card-tray .tray-tabs button.active{background:#18201be8;color:#f5f3e9;border:0;box-shadow:inset 0 2px #b7c9b2}
+div.exercise-shell.bga-layout .card-tray .tray-tabs b,div.arena-shell.bga-layout .card-tray .tray-tabs b{background:#ffffff18;color:#eff2e8}
+div.exercise-shell.bga-layout .card-tray .table-card,div.arena-shell.bga-layout .card-tray .table-card{border:0;outline:none;border-radius:3px;box-shadow:0 2px 4px #0003}
+div.exercise-shell.bga-layout .card-tray .table-card .paper-picture,div.arena-shell.bga-layout .card-tray .table-card .paper-picture{border:0}
+div.exercise-shell.bga-layout .card-tray .paper-tab,div.arena-shell.bga-layout .card-tray .paper-tab{display:none}
+div.exercise-shell.bga-layout .card-tray .selection-mark,div.arena-shell.bga-layout .card-tray .selection-mark{top:4px;right:4px}
+div.exercise-shell.bga-layout .card-tray .table-card.selected,div.arena-shell.bga-layout .card-tray .table-card.selected{border:0;outline:none;box-shadow:0 7px 15px #0005}
+div.exercise-shell.bga-layout .card-tray .table-card:focus-visible,div.arena-shell.bga-layout .card-tray .table-card:focus-visible{outline:2px solid #e8e5c7;outline-offset:3px}
+div.exercise-shell.bga-layout .card-tray .hand-card-info,div.arena-shell.bga-layout .card-tray .hand-card-info{border:0;background:#fff9;color:#425449;box-shadow:none}
+div.exercise-shell.bga-layout section.hand.card-tray:has(.tray-empty),div.arena-shell.bga-layout section.hand.card-tray:has(.tray-empty){height:52px}
+div.exercise-shell.bga-layout .card-tray .card-row:has(.tray-empty),div.arena-shell.bga-layout .card-tray .card-row:has(.tray-empty){height:52px;padding:2px 5px}
+
+/* Read the full player name rather than squeezing it onto one line. */
+div.exercise-shell.bga-layout .zoo-switcher{grid-template-columns:18px minmax(0,1fr) 18px;gap:2px;min-height:34px}
+div.exercise-shell.bga-layout .zoo-switcher b{min-width:0;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;word-break:normal;text-align:center;font-size:12px;line-height:17px}
+div.exercise-shell.bga-layout .zoo-switcher button{width:18px;align-self:center}
+div.exercise-shell.bga-layout .live-zoo-notepad .notepad-name{height:auto;min-height:124px;gap:4px}
+
+/* Printed zoo cards use the reference artwork's 375 × 522 proportions. */
+div.bga-layout .table-card:not(.expanded){--card-width:160px;--card-height:auto;height:auto;min-height:0;max-height:none;aspect-ratio:375 / 522}
+div.bga-layout .market .table-card:not(.expanded),div.bga-layout .market-cards .table-card:not(.expanded){--card-width:100%}
+div.bga-layout .display-slot{height:auto;aspect-ratio:375 / 522}
+div.arena-shell.bga-layout .market-cards,div.exercise-shell.bga-layout .market .card-row{height:auto;align-items:start}
+/* Two paired piles keep every card's header reachable as the zoo grows. */
+div.exercise-shell.bga-layout .played .played-stack{display:grid;grid-auto-flow:row;justify-content:center;align-items:start;gap:0 6px;overflow:visible;padding:8px 0 0;isolation:isolate}
+div.exercise-shell.bga-layout .played-stack .table-card:not(.expanded){--card-width:100%;position:relative;min-width:0;max-width:180px;margin:0;transform:none}
+div.exercise-shell.bga-layout .played-stack .table-card:is(:hover,:focus-visible){z-index:5;box-shadow:0 4px 14px #24372a55;transform:translateY(-3px)}
+
+div.exercise-shell.bga-layout .played .played-stack{grid-template-columns:repeat(2,minmax(0,180px))}
+div.bga-layout .table-card.reference-style:not(.expanded){grid-template-rows:auto 22px minmax(0,1fr) 22px}
+div.bga-layout .table-card.reference-style:not(.expanded) .paper-picture{height:auto;min-height:0}
+div.bga-layout .table-card.reference-style:not(.expanded) .paper-name{height:22px;line-height:22px}
+div.bga-layout .table-card.reference-style:not(.expanded) .paper-bottom{height:22px;box-sizing:border-box;padding-top:0}
+div.exercise-shell.bga-layout .played-stack .paper-tab{display:none}
+
+div.bga-layout .market .table-card .face-line,div.bga-layout .market-cards .table-card .face-line{height:16px;min-height:16px;font-size:11px;line-height:16px}
+div.bga-layout .market .table-card .paper-text,div.bga-layout .market-cards .table-card .paper-text{padding-top:3px;padding-bottom:0}
+
+/* Intrinsic hand-card width: wrappers must match the rendered card instead of a narrower fallback. */
+div.exercise-shell.bga-layout .card-tray .hand-card,div.arena-shell.bga-layout .card-tray .hand-card{width:max-content;min-width:0}

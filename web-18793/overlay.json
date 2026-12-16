@@ -1,0 +1,11 @@
+{
+  "Replace": {
+    "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\cmd\\arknova\\main.go": "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\work\\python-8787-copy-20261117\\overlay_src\\cmd_arknova_main.go",
+    "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\internal\\server\\server.go": "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\work\\python-8787-copy-20261117\\overlay_src\\server_server.go",
+    "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\internal\\server\\options.go": "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\work\\python-8787-copy-20261117\\overlay_src\\server_options.go",
+    "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\internal\\server\\command_preview.go": "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\work\\python-8787-copy-20261117\\overlay_src\\server_command_preview.go",
+    "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\internal\\server\\undo.go": "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\work\\python-8787-copy-20261117\\overlay_src\\server_undo.go",
+    "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\internal\\server\\training.go": "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\work\\python-8787-copy-20261117\\overlay_src\\server_training.go",
+    "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\internal\\server\\match_statistics.go": "F:\\OpenAI\\Documents\\Codex\\2026-10-07\\referenced-chatgpt-conversation-this-is-an\\outputs\\arknova-training\\work\\python-8787-copy-20261117\\overlay_src\\server_match_statistics.go"
+  }
+}

@@ -1,0 +1,3 @@
+<script lang="ts">import GameIcon from './GameIcon.svelte';</script>
+<div class="card-legend" aria-label="牌面简写图例">{#each [{icon:'play',text:'打出时'},{icon:'after_action',text:'行动结束并滑动后'},{icon:'ongoing',text:'持续效果'},{icon:'income',text:'收入'},{icon:'endgame',text:'终局'},{icon:'coral',text:'珊瑚能力'}] as item}<span><GameIcon kind={item.icon} size={18} framed={false}/>{item.text}</span>{/each}</div>
+<style>.card-legend{display:flex;flex-wrap:wrap;gap:7px 14px;padding:10px 0;border-block:1px solid #c5bd9b;margin:14px 0;color:#556753}.card-legend>span{display:flex;align-items:center;gap:4px;font:11px/18px Arial,'Microsoft YaHei',sans-serif;white-space:nowrap}</style>

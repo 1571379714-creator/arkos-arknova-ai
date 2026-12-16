@@ -4,6 +4,9 @@
 
 **Arkos** is a research and engineering project building superhuman AI agents for **Ark Nova** (Base + Marine Worlds, 2P–4P, all 25 zoo maps), powered by a bit-exact Rust game engine (`arknova-rs`, 0.0-diff parity against the Python rules oracle), large-scale bf16 PPO self-play (`Arkos 1.8` / `1.9 Universal` / `2.0`), and zero-leak public-information determinization search (`MacroSearch v4.3` / `v4.3-MP`).
 
+> **Live Playable Demo (Pure-Static GitHub Pages · Offline WASM)**: https://1571379714-creator.github.io/arkos-arknova-ai/  
+> *(Zero backend, zero weight download, remote multiplayer removed — full 25-map Base + Marine Worlds rules & built-in Go WASM heuristic AI run 100% locally in your browser. For full local Arkos 1.8 / 1.9 Universal × MacroSearch v4.3-MP neural AI UI, see [web-18793/](web-18793/).)*
+
 > **Milestone Weights (`.pt`)**: Model checkpoints are hosted cleanly via **GitHub Releases** (keeping this Git repository lightweight and fast to clone). See the Releases section below.
 
 ---

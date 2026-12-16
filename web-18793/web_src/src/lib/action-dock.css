@@ -1,0 +1,240 @@
+/* Toolbar controls use their own dimensions, independent of board/card artwork. */
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control{
+ --dock-icon:24px;gap:8px;padding:8px 96px 8px 10px;
+}
+div.exercise-shell.bga-layout .bga-action-bar .control .game-icon{max-width:28px;max-height:28px;flex-shrink:0}
+div.exercise-shell.bga-layout .bga-action-bar .control button:focus-visible{outline:2px solid #467d70;outline-offset:2px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .action-choice{
+ display:grid;grid-template-columns:32px 1fr;grid-template-rows:20px 18px;align-content:center;align-items:center;
+ width:100px;min-width:100px;height:52px;min-height:52px;padding:5px;gap:0 3px;
+ border:1px solid #aebdb044;background:#edf1e9;border-radius:5px;box-shadow:none;
+}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .action-choice .picture{
+ grid-row:1/3;width:32px;height:34px;overflow:visible;flex-direction:column;gap:0;
+}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .action-choice .picture svg{width:24px;height:24px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .action-choice .picture i{font-size:9px;line-height:10px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .action-choice b{font-size:12px;line-height:18px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .action-choice small{font-size:11px;line-height:16px;color:#64796a}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .action-choice.selected{background:#dce9dd;border-color:#739880;box-shadow:inset 0 -2px #5c846e}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .building-choice{
+ width:94px;min-width:94px;height:52px;min-height:52px;padding:3px;gap:1px;border-color:#a8ad903d;background:#eeecd9;box-shadow:none;
+}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .building-art{height:28px;width:80px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .building-art svg{height:28px;max-height:28px;max-width:64px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .building-choice b{font-size:10px;line-height:15px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .placement-controls{min-height:58px;height:58px;box-sizing:border-box;padding:2px;gap:4px;border:0;background:#e9ece0}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .placement-tools>div{gap:4px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .placement-tools button{min-width:80px;height:30px;padding:3px 6px;font-size:11px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .card-choice-wrap{width:160px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .card-choice{
+ width:160px;min-width:160px;height:56px;min-height:56px;gap:5px;padding:4px;box-shadow:none;border-color:#a8ad9050;background:#eeecde;
+}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .choice-art{width:32px;height:46px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .choice-name{height:46px;gap:0}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .choice-name b{font-size:11px;line-height:15px;height:30px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .card-choice-wrap button.inspect{width:30px;min-width:30px;height:20px;min-height:20px;max-height:20px;font-size:10px;background:#6f8578}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .association-choices{gap:10px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .association-choices .tokens{gap:4px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .association-tile{width:82px;min-width:82px;height:46px;min-height:46px;box-shadow:none;border-color:#819b8855}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .association-tile.partner{width:48px;min-width:48px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .association-tile .tile-art{height:26px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .association-tile .tile-art svg{max-width:22px;max-height:22px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .tile-name{font-size:10px;line-height:15px;height:15px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .reputation-task{height:46px;min-height:46px;width:72px;min-width:72px;box-shadow:none}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .project-buttons{display:flex;flex-wrap:nowrap;width:auto;gap:6px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .project-strip{flex:none;width:300px;height:62px!important;min-height:62px!important;max-height:62px!important;padding:5px 7px;gap:4px;border:1px solid #a4b38a80;box-shadow:none}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .project-identity{grid-template-columns:24px 1fr;grid-template-rows:24px 20px;gap:0 4px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .project-identity strong{font-size:11px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .project-tiers{gap:3px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .project-tier{width:46px;min-width:46px;height:46px;display:grid;grid-template-columns:26px 12px;grid-template-rows:18px 24px;gap:0}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .project-tier .threshold{grid-column:1/-1;width:auto;font-size:12px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .project-reward{width:24px;height:24px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .project-reward svg{width:24px;height:24px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .project-tier i{width:10px;height:10px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :is(.sponsor-coupon,.association-extra-workers,.release-animals,.association-terminal){flex:none;width:auto;flex-wrap:nowrap;align-items:center}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .release-animals:has(.card-choices .empty){display:none}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .sequential-draw{display:flex;align-items:center;width:auto;gap:10px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .sequential-draw>p{display:none}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .draw-progress strong{font-size:13px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .draw-progress small{font-size:11px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .draw-deck{min-height:48px;height:48px;padding:4px 8px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .cards-after-digging{display:flex;align-items:center;gap:8px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .cards-after-digging>button.primary{margin:0;width:auto;min-width:180px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .enclosure-choices>small:empty{display:none}
+div.exercise-shell.bga-layout .bga-action-bar .control .card-choices>.empty{display:block;box-sizing:border-box;height:auto;min-height:0;max-width:220px;padding:0;margin:0;border:0;background:none;font-size:11px;line-height:17px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .animal-modifiers{display:flex;align-items:center;gap:6px;margin:0}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .animal-modifiers>div{display:flex;align-items:center;gap:6px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .animal-modifiers small{max-width:180px;font-size:11px;line-height:16px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .animal-modifiers .requirements{flex-wrap:nowrap}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .association-extra-workers{gap:4px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .association-extra-workers>button{min-width:84px;width:84px;height:32px;font-size:11px;padding:2px 5px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .association-extra-workers>small{display:none}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control>small{width:auto;max-width:200px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .building-supply{gap:4px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .building-supply .building-choice{width:78px;min-width:78px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .building-supply .building-art{width:70px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .building-supply .building-choice b{font-size:10px;letter-spacing:-.3px}
+
+/* Association choices are a task switcher plus one choice rail, with the final
+   action outside that rail so long university/project lists cannot hide it. */
+div.exercise-shell.bga-layout .bga-action-bar .control:has(.association-dock){padding:8px 96px 8px 10px;overflow:hidden}
+div.exercise-shell.bga-layout .control .association-dock{display:flex;align-items:center;gap:10px;width:auto;min-width:0;height:76px;flex:1 1 0}
+div.exercise-shell.bga-layout .control .association-work{display:flex;align-items:center;gap:10px;flex:1 1 0;min-width:0;height:76px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;padding:3px 1px;box-sizing:border-box}
+div.exercise-shell.bga-layout .control .association-work>*{flex-shrink:0}
+div.exercise-shell.bga-layout .control .association-dock .association-choices{display:flex;align-items:center;gap:10px;width:auto;flex:none}
+div.exercise-shell.bga-layout .control .association-dock .association-task-tabs button{height:46px;min-height:46px;width:auto;min-width:80px;max-width:none;padding:4px 17px 4px 6px;margin:0;font-size:11px;line-height:16px;gap:4px;flex-wrap:nowrap}
+div.exercise-shell.bga-layout .control .association-dock .association-task-tabs button span{width:auto;font-size:11px}
+div.exercise-shell.bga-layout .control .association-dock .association-tile{width:76px;min-width:76px;height:50px;min-height:50px;max-width:none;padding:2px;gap:1px;box-shadow:none}
+div.exercise-shell.bga-layout .control .association-dock .association-tile.partner{width:48px;min-width:48px}
+div.exercise-shell.bga-layout .control .association-dock .tile-art{height:27px;flex:none}
+div.exercise-shell.bga-layout .control .association-dock .tile-art svg{width:22px;height:22px;max-width:22px;max-height:22px}
+div.exercise-shell.bga-layout .control .association-dock .tile-name{font-size:10px;line-height:15px;height:15px}
+div.exercise-shell.bga-layout .control .association-finish{display:flex;align-items:center;gap:6px;flex:none;padding-left:8px;border-left:1px solid #879b7e40;height:50px}
+div.exercise-shell.bga-layout .control .association-finish:empty{display:none}
+div.exercise-shell.bga-layout .control .association-finish button{display:flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;min-width:0;height:38px;padding:4px 9px;font-size:11px}
+div.exercise-shell.bga-layout .control .association-terminal{display:flex;gap:6px;align-items:center}
+div.exercise-shell.bga-layout .control .association-terminal>p{display:none}
+div.exercise-shell.bga-layout .control .association-project-options{display:flex;align-items:center;gap:8px}
+div.exercise-shell.bga-layout .control .association-dock .project-buttons{display:flex;flex-wrap:nowrap;gap:6px;width:auto}
+div.exercise-shell.bga-layout .control .association-dock .project-strip{width:248px;flex:none;height:62px!important;min-height:62px!important;max-height:62px!important}
+div.exercise-shell.bga-layout .control .association-dock .project-tier{min-width:38px;width:38px;padding:0}
+div.exercise-shell.bga-layout .control .association-dock .supply-explanation{display:none}
+div.exercise-shell.bga-layout .control .association-alternative{display:flex;align-items:center;gap:6px}
+div.exercise-shell.bga-layout .control .association-alternative p{display:none}
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .association-dock{height:auto;min-height:76px;align-items:flex-start}
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .association-work{height:auto;max-height:55vh;flex-wrap:wrap;overflow:auto}
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .association-dock .association-choices{flex-wrap:wrap}
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .association-dock .tokens,div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .association-dock .project-buttons{flex-wrap:wrap}
+
+/* Default alignment of the action dock. Cards and rules keep their readable internals. */
+div.exercise-shell.bga-layout .bga-action-bar .control{justify-content:safe center;align-content:safe center;align-items:safe center;text-align:center;padding-left:96px;padding-right:96px}
+div.exercise-shell.bga-layout .bga-action-bar .control>p{width:100%;text-align:center}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control>:not(.match-action-picker):not(.root-action-detail):not(.association-dock):not(.match-results):not(.sponsor-four-choice):not(.digging-choice):not(.hypnosis-choice):not(.reconstruction-choice):not(.sponsor-exchange):not(.capacity-allocation):not(.venom-repair):not(.map-bonus-choices):not(.snap-choice):not(.simultaneous-status){width:auto;flex-basis:auto;max-width:100%}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control>p{width:auto;max-width:240px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control>small{width:auto;max-width:200px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .exercise-instructions{width:auto;max-width:240px;flex:0 1 auto}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .marine-extra-build{flex:none;width:auto;display:flex;align-items:center;gap:8px;padding:4px 8px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .marine-extra-build>p,
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .marine-extra-build>small{display:none}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .extra-building-badge{height:auto;gap:6px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .extra-building-badge>span{font-size:12px;line-height:15px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .extra-building-badge>b{font-size:14px;gap:2px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .extra-building-controls{flex-wrap:nowrap;gap:5px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .extra-building-controls button{width:auto;min-width:0;height:32px;min-height:32px;padding:0 10px;font-size:11px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :is(.animal-waiver,.animal-hunter-proof,.animal-reputation-choice,.sponsor-three-choice){flex:none;flex-basis:auto;width:auto;display:flex;align-items:center;gap:8px;flex-wrap:nowrap;padding:4px 8px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :is(.animal-waiver,.animal-reputation-choice,.held-bonuses)>small{display:none}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .animal-reputation-choice>svg{float:none;margin:0;flex:none}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .animal-reputation-choice p{display:none}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .free-small-buildings{width:auto;flex-wrap:nowrap;gap:6px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .copy-abilities,
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .copy-chain-help{flex:none;width:auto;max-width:260px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .sponsor-three-choice .three-options{flex-wrap:nowrap;margin-top:0}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .sponsor-three-choice .three-options button{width:auto;min-width:0;padding:0 10px;height:34px!important}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .held-bonuses{display:flex;align-items:center;gap:6px;margin:0}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .held-bonus-tiles{flex-wrap:nowrap;gap:5px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control .held-bonus-tiles button{flex:0 0 auto;width:auto;min-width:82px;height:52px;padding:3px 6px}
+div.exercise-shell.bga-layout .bga-action-bar .control :is(.root-action-detail,.match-action-picker,.building-supply,.boost-buttons,.card-choices,.hand-selection-confirm,.animal-hunter-proof,.placement-controls,.association-dock){justify-content:center;text-align:center}
+/* Center short rows, but anchor overflowing choices at the scrollable start.
+   Plain center places the first project at a negative, unreachable offset. */
+div.exercise-shell.bga-layout .bga-action-bar .control :is(.association-work,.association-choices,.association-options){justify-content:safe center}
+div.exercise-shell.bga-layout .bga-action-bar .control :is(.take-x-action,.confirm-turn){margin-left:0;margin-right:0}
+@media(max-width:740px){div.exercise-shell.bga-layout .bga-action-bar .control{padding:36px 8px 10px}}
+
+/* The five action cards form a centered row; a growing details flex item must not push them left. */
+div.exercise-shell.bga-layout .bga-action-bar .control:has(.match-action-picker){flex-wrap:wrap;justify-content:safe center;align-content:center;padding-left:96px;padding-right:96px}
+div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker{flex:0 0 100%;width:100%;justify-content:safe center;margin-inline:auto}
+div.exercise-shell.bga-layout .bga-action-bar .control .root-action-detail{flex:0 1 100%;width:100%;min-width:0;justify-content:safe center;flex-wrap:wrap}
+div.exercise-shell.bga-layout .bga-action-bar .control:has(.association-dock){padding-left:96px;padding-right:96px}
+@media(max-width:740px){div.exercise-shell.bga-layout .bga-action-bar .control:has(.match-action-picker),div.exercise-shell.bga-layout .bga-action-bar .control:has(.association-dock){padding:36px 8px 10px}div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker{flex-wrap:wrap}}
+
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control,div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control{padding-inline:96px}
+@media(max-width:740px){div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control,div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control{padding:36px 8px 10px}}
+div.exercise-shell.bga-layout .bga-action-bar .control:has(.match-results),
+div.exercise-shell.bga-layout .bga-action-bar .control.ended-dock{align-content:flex-start;align-items:flex-start;text-align:left}
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control:has(.match-results),
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control.ended-dock{max-height:none;overflow:visible}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control:has(.simultaneous-status,.sponsor-four-choice,.digging-choice,.hypnosis-choice,.reconstruction-choice,.sponsor-exchange,.capacity-allocation,.venom-repair,.map-bonus-choices,.snap-choice),
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control:has(.simultaneous-status,.sponsor-four-choice,.digging-choice,.hypnosis-choice,.reconstruction-choice,.sponsor-exchange,.capacity-allocation,.venom-repair,.map-bonus-choices,.snap-choice){flex-wrap:wrap;row-gap:6px;column-gap:12px;padding-inline:96px}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control:has(.simultaneous-status) .hand-selection-confirm,
+div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control:has(.simultaneous-status) .hand-selection-confirm{width:auto;min-height:40px;flex:0 1 auto}
+div.exercise-shell.bga-layout .bga-action-bar .control .simultaneous-status{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;width:auto;max-width:100%;flex:0 1 auto}
+div.exercise-shell.bga-layout .bga-action-bar .control .simultaneous-status>span{padding:3px 9px;border-radius:4px;font-size:12px;background:#e9e4cd;color:#4a4326;white-space:nowrap}
+div.exercise-shell.bga-layout .bga-action-bar .control .simultaneous-status>span.ready{background:#c7debc;color:#27472a;font-weight:700}
+@media(max-width:740px){div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control:has(.simultaneous-status),div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control:has(.simultaneous-status){padding:36px 8px 10px}}
+
+/* Allow dense desktop build/card/enclosure docks to wrap within the 96px side-safe band instead of clipping under the expander. */
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control:has(.building-supply,.card-choices,.enclosure-choices,.effect-buttons){
+ flex-wrap:wrap;justify-content:flex-start;overflow-x:hidden;
+}
+div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :is(.building-supply,.card-choices,.enclosure-choices,.effect-buttons){
+ width:auto;max-width:100%;flex:0 1 auto;flex-wrap:wrap;
+}
+
+/* Responsive action dock across tablets, short laptops, and narrow/landscape mobile screens. */
+@media(max-width:1080px){
+ div.exercise-shell.bga-layout .bga-action-bar .control-expander{top:6px;right:8px;height:24px;line-height:22px;padding:0 7px}
+ div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control,
+ div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control,
+ div.exercise-shell.bga-layout .bga-action-bar .control:has(.match-action-picker),
+ div.exercise-shell.bga-layout .bga-action-bar .control:has(.association-dock),
+ div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control:has(.simultaneous-status,.sponsor-four-choice,.digging-choice,.hypnosis-choice,.reconstruction-choice,.sponsor-exchange,.capacity-allocation,.venom-repair,.map-bonus-choices,.snap-choice),
+ div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control:has(.simultaneous-status,.sponsor-four-choice,.digging-choice,.hypnosis-choice,.reconstruction-choice,.sponsor-exchange,.capacity-allocation,.venom-repair,.map-bonus-choices,.snap-choice){
+  padding:34px 10px 10px!important;flex-wrap:wrap!important;align-items:center;align-content:flex-start;justify-content:center;overflow-x:hidden;overflow-y:auto;
+ }
+ div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control>*,
+ div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control>*{flex-shrink:1;max-width:100%;min-width:0}
+ div.exercise-shell.bga-layout .bga-action-bar .control .root-action-detail,
+ div.exercise-shell.bga-layout .bga-action-bar .control .root-action-detail .boost-buttons{flex-wrap:wrap!important;min-width:0!important;width:100%!important;max-width:100%!important;white-space:normal!important;justify-content:center}
+ div.exercise-shell.bga-layout .bga-action-bar .control .root-action-detail>button{white-space:normal!important;height:auto!important;min-height:34px;line-height:1.3;padding:5px 10px;max-width:100%}
+ div.exercise-shell.bga-layout .bga-action-bar .control :is(.building-supply,.effect-buttons,.search-choices,.card-choices,.association-choices,.association-choices .tokens,.enclosure-choices,.extra-action-buttons,.held-bonus-tiles,.free-small-buildings,.three-options,.sponsor-four-confirm,.extra-building-controls,.association-task-tabs,.association-task-options,.association-terminal){
+  width:100%!important;max-width:100%!important;min-width:0!important;flex:1 1 100%!important;flex-wrap:wrap!important;justify-content:center!important;
+ }
+ div.exercise-shell.bga-layout .bga-action-bar .control .association-dock{
+  height:auto!important;min-height:0!important;max-height:none!important;flex:1 1 100%!important;flex-direction:column;align-items:stretch;width:100%!important;gap:8px;
+ }
+ div.exercise-shell.bga-layout .bga-action-bar .control .association-work{
+  height:auto!important;max-height:none!important;overflow:visible!important;flex:1 1 auto!important;flex-wrap:wrap!important;justify-content:center!important;gap:8px;width:100%;
+ }
+ div.exercise-shell.bga-layout .bga-action-bar .control .association-work>*{flex-shrink:1;max-width:100%}
+ div.exercise-shell.bga-layout .bga-action-bar .control .association-project-options{flex-wrap:wrap;width:100%;justify-content:center}
+ div.exercise-shell.bga-layout .bga-action-bar .control .association-dock .project-buttons,
+ div.exercise-shell.bga-layout .bga-action-bar .control .project-buttons{flex-wrap:wrap!important;width:100%!important;justify-content:center}
+ div.exercise-shell.bga-layout .bga-action-bar .control .association-finish{height:auto!important;width:100%;flex-wrap:wrap;justify-content:center;border-left:0;border-top:1px solid #879b7e40;padding:8px 0 0}
+ /* Override compact runtime styles (#ark-staging-compact-style) that enforce nowrap on small screens */
+ div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :is(.marine-extra-build,.association-alternative,.hire-worker-choice,.association-terminal,.association-extra-workers,.sponsor-coupon,.sponsor-bonus-status,.animal-source-readout,.animal-waiver,.animal-hunter-proof,.animal-reputation-choice,.sponsor-four-choice,.sponsor-four-confirm,.copy-abilities,.cards-after-digging,.held-bonuses){
+  flex:1 1 auto!important;flex-wrap:wrap!important;white-space:normal!important;width:auto!important;max-width:100%!important;min-width:0!important;height:auto!important;min-height:36px!important;justify-content:center;
+ }
+ div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :is(.cards-after-digging>button.primary,.confirm-turn,.normal-build,.extra-building-controls button,.association-alternative button,.association-terminal button,.association-extra-workers>button,.sponsor-coupon>button,.animal-hunter-proof button,.animal-reputation-choice button,.sponsor-four-confirm button,.hand-selection-confirm button){
+  width:auto!important;min-width:0!important;max-width:100%!important;white-space:normal!important;height:auto!important;min-height:34px!important;line-height:1.3;padding:6px 12px!important;
+ }
+}
+@media(max-width:640px){
+ div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker{display:grid!important;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;width:100%!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker .action-choice{
+  width:100%!important;min-width:0!important;height:66px!important;min-height:66px!important;padding:4px 2px!important;display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+ }
+ div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker .action-choice .picture{height:24px!important;width:100%!important;flex-direction:row!important;justify-content:center;gap:2px}
+ div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker .action-choice .picture svg{width:20px!important;height:20px!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker .action-choice b{font-size:11px!important;line-height:14px!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker .action-choice small{font-size:10px!important;line-height:12px!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .building-supply .building-choice{width:auto!important;min-width:70px!important;flex:1 1 74px;max-width:106px;height:auto!important;min-height:54px!important;padding:4px 3px!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .building-supply .building-art{width:100%!important;max-width:64px}
+ div.exercise-shell.bga-layout .bga-action-bar .control .card-choice-wrap{width:calc(50% - 4px)!important;min-width:136px!important;max-width:100%;flex:1 1 140px!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .card-choice{width:100%!important;min-width:0!important;height:auto!important;min-height:54px!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .project-strip,
+ div.exercise-shell.bga-layout .bga-action-bar .control .association-dock .project-strip{width:100%!important;min-width:0!important;height:auto!important;min-height:58px!important;max-height:none!important;flex-wrap:wrap}
+ div.exercise-shell.bga-layout .bga-action-bar .control .project-tier,
+ div.exercise-shell.bga-layout .bga-action-bar .control .association-dock .project-tier{width:40px!important;min-width:36px!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .hand-selection-confirm{gap:6px 10px;text-align:center;min-height:0!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .sequential-draw{flex-direction:column!important;align-items:stretch!important;width:100%!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .association-dock .association-task-tabs button{min-width:0!important;flex:1 1 calc(50% - 4px);height:40px!important;min-height:40px!important;padding:4px 16px 4px 6px!important}
+}
+@media(max-width:400px){
+ div.exercise-shell.bga-layout .bga-action-bar .control .card-choice-wrap{width:100%!important}
+}
+@media(max-height:520px){
+ div.exercise-shell.bga-layout .bga-action-bar{--action-bar-base-height:80px}
+ div.exercise-shell.bga-layout .bga-action-bar .control,
+ div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control{max-height:min(60dvh,420px)}
+}

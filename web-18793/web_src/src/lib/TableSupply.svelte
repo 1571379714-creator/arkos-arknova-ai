@@ -1,0 +1,13 @@
+<script lang="ts">
+ import GameIcon from './GameIcon.svelte';
+ export let progress=0;export let limit=9;export let deck=0;export let discard=0;
+ $: remaining=Math.max(0,limit-progress);
+</script>
+<section class="table-supply" class:break-imminent={limit>0&&remaining<=2} class:break-next={limit>0&&remaining<=1} aria-label="休息与牌库">
+ <div class="break-counter" data-motion-key="table:break" data-motion-value={`${progress}/${limit}`} title={`休息进度 ${progress} / ${limit}${remaining<=2?` · 距休息仅剩 ${remaining} 格`:''}`}>{#if limit>0&&remaining<=2}<span class="break-alert">{remaining===0?'即将休息':`差${remaining}格休息`}</span>{/if}<b>{progress} / {limit}</b><GameIcon kind="break" size={36} framed={false}/></div>
+ <div class="break-progress" role="progressbar" aria-label="休息进度" aria-valuemin={0} aria-valuemax={limit} aria-valuenow={progress}>{#each Array(limit) as _,i}<i data-motion-key={`table:break-step:${i}`} data-motion-value={i<progress} class:filled={i<progress}></i>{/each}</div>
+ <div class="deck-counters"><span data-motion-key="table:deck" data-motion-value={deck} title="牌库剩余卡牌"><GameIcon kind="cards" size={26}/><b>{deck}</b></span><span data-motion-key="table:discard" data-motion-value={discard} title="弃牌堆卡牌"><span class="discard-pile" aria-hidden="true"><i></i><i></i></span><b>{discard}</b></span></div>
+</section>
+<style>
+ .table-supply{box-sizing:border-box;padding:7px 9px;background:#e4cdb3;border:1px solid #a28c71;border-radius:4px;color:#302e28;transition:border-color .2s,background-color .2s}.table-supply.break-imminent{background:#f1d3ae;border-color:#c6762c;box-shadow:0 0 0 2px #c6762c33}.table-supply.break-next{background:#f3c4b3;border-color:#b83f2d;box-shadow:0 0 0 2px #b83f2d44}.break-counter{display:flex;align-items:center;justify-content:flex-end;gap:8px;height:40px;font:bold 20px Arial}.break-alert{margin-right:auto;padding:2px 6px;border-radius:4px;background:#a85519;color:#fff7e6;font-size:11px;font-weight:700;line-height:16px}.break-next .break-alert{background:#a52922}.break-progress{display:flex;gap:3px;height:6px;margin:4px 0 8px}.break-progress i{flex:1;background:#b89c7c;border-radius:1px}.break-progress i.filled{background:#495b4d}.break-imminent .break-progress i.filled{background:#a8491e}.deck-counters{display:flex;justify-content:space-around;border-top:1px solid #b5a084;padding-top:6px}.deck-counters>span{display:flex;align-items:center;gap:8px;font:700 14px Arial}.discard-pile{position:relative;width:24px;height:26px}.discard-pile i{position:absolute;width:16px;height:21px;border:2px solid #4a574b;border-radius:2px;background:#b5aa90;top:2px;left:2px;transform:rotate(-9deg)}.discard-pile i+ i{left:6px;top:1px;transform:rotate(6deg);background:#dbcfb4}
+</style>
