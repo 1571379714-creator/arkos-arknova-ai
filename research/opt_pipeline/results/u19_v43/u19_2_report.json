@@ -1,0 +1,78 @@
+{
+  "status": "PASS",
+  "arknova_rs_file": "/root/arknova-rs-u19-v43/pylibs/arknova_rs/__init__.py",
+  "single_searcher": [
+    {
+      "n_players": 2,
+      "batches": 17,
+      "forced_overflows": 1,
+      "max_diff": 0.0
+    },
+    {
+      "n_players": 3,
+      "batches": 23,
+      "forced_overflows": 1,
+      "max_diff": 0.0
+    },
+    {
+      "n_players": 4,
+      "batches": 25,
+      "forced_overflows": 1,
+      "max_diff": 0.0
+    }
+  ],
+  "h2h_runner": [
+    {
+      "n_players": 2,
+      "batches": 5517,
+      "forced_overflows": 1,
+      "max_diff": 0.0,
+      "scores": [
+        -7,
+        16
+      ],
+      "outcomes": [
+        -1.0,
+        1.0
+      ],
+      "searches_a": 328
+    },
+    {
+      "n_players": 3,
+      "batches": 5304,
+      "forced_overflows": 1,
+      "max_diff": 0.0,
+      "scores": [
+        17,
+        -45,
+        -5
+      ],
+      "outcomes": [
+        1.0,
+        -0.699999988079071,
+        -0.30000001192092896
+      ],
+      "searches_a": 242
+    },
+    {
+      "n_players": 4,
+      "batches": 5828,
+      "forced_overflows": 1,
+      "max_diff": 0.0,
+      "scores": [
+        10,
+        14,
+        -12,
+        17
+      ],
+      "outcomes": [
+        -0.3333333432674408,
+        -0.06666667014360428,
+        -0.6000000238418579,
+        1.0
+      ],
+      "searches_a": 292
+    }
+  ],
+  "elapsed_s": 7.97
+}

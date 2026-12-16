@@ -1,0 +1,10 @@
+[PRECOMPUTE] shards=2 total_pairs=33891 (train=26930, unseen_deal_val=6961) in 3.9s
+[BASE M4 3B] root_acc=0.6231 (t8=0.5688, leaf=0.6676) regret=0.08135 sat08=0.2838 ece=0.0209
+[ARM A0_variant_S      ] root_acc=0.6264 (+0.0033) [t8=0.5794, leaf=0.6648] regret_red=+0.5% dSat08=+0.0094 ece=0.0169 r2_inc=0.6573
+[ARM A1_M_no_aux       ] root_acc=0.6311 (+0.0080) [t8=0.5899, leaf=0.6648] regret_red=+1.5% dSat08=+0.0031 ece=0.0223 r2_inc=-2.8779
+[ARM A2a_M_diff_huber  ] root_acc=0.6310 (+0.0079) [t8=0.5794, leaf=0.6733] regret_red=+2.4% dSat08=-0.0010 ece=0.0242 r2_inc=0.6952
+[ARM A2a_M_diff_mse    ] root_acc=0.6298 (+0.0067) [t8=0.5767, leaf=0.6733] regret_red=+0.2% dSat08=+0.0195 ece=0.0151 r2_inc=0.6299
+[ARM A2b_M_bce_t025    ] root_acc=0.6252 (+0.0021) [t8=0.5873, leaf=0.6562] regret_red=-0.0% dSat08=+0.0242 ece=0.0180 r2_inc=0.5797
+[ARM A3_nosat_sanity   ] root_acc=0.6186 (-0.0045) [t8=0.5794, leaf=0.6506] regret_red=+1.5% dSat08=-0.1491 ece=0.0438 r2_inc=-2.7501
+[VRANK_OBS (A1_M_no_aux)] root_acc=0.6074 (-0.0012) dSat08=-0.0207 ece=0.0249
+[TRAIN VRANK DONE] winner=A1_M_no_aux dRootAcc=+0.0080 regret_red=+1.5% T3-0=FAIL T3-1=FAIL v2_sidecar=YES -> /content/opt_pipeline_runs/track3_vrank/c1_pilot_train/ema_3000M_vrank.pt

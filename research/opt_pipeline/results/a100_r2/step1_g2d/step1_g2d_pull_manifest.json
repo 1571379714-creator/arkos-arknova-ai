@@ -1,0 +1,46 @@
+{
+  "artifacts": [
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/backup_manifest.json",
+      "local_rel": "backup_manifest.json",
+      "size_bytes": 1472,
+      "sha256": "112407996d6813388cd2b9aa98139390f159bd322bd36c5307ab92402889c2fb"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/g2d_summary.json",
+      "local_rel": "g2d_summary.json",
+      "size_bytes": 20113,
+      "sha256": "ae1361b8fbfc21b4d57f1bc5532a96c8a48933d5f724cb190bca1a0a67942bb0"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/pipeline_state.json",
+      "local_rel": "pipeline_state.json",
+      "size_bytes": 778,
+      "sha256": "50e7ec5d8c434873fe99755bab36dd9d1e2d217f9cf49b86c9cfca00b302d7ae"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/run_g2d_orchestrator.log",
+      "local_rel": "run_g2d_orchestrator.log",
+      "size_bytes": 777,
+      "sha256": "2ebcb60fae21607566985eae90277eaf3dc3e4204dfb05cc99f4824c7029d23e"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/run_g2d_status.json",
+      "local_rel": "run_g2d_status.json",
+      "size_bytes": 527,
+      "sha256": "d9ae1c13e7910776d5f456685ccb250fc32ffaa9f2f35c230d9aab5c3794f343"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/run_g2d_wrapper.py",
+      "local_rel": "run_g2d_wrapper.py",
+      "size_bytes": 1791,
+      "sha256": "f550877513ad69c6a6290ecf8983dbe1c79d098979a8f4653676b14df3cad674"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/step0_g2d.log",
+      "local_rel": "step0_g2d.log",
+      "size_bytes": 1051,
+      "sha256": "6dd07e440f6e47a7095a66658da7eb1d68db636b1999a2dad19dc067214216f9"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+[G2d_M4_3B_10map_v42_m0_pubv2_packed_vs_v41] 51W-48L-1T (fail=0, trunc=0) WR=51.5% (95% CI [42.2%, 60.8%], p=0.7527) | VP=+0.57+/-1.48 (t=+0.39, p=0.6997) | 4621.9s [G2d_M4_3B_10map_v42_m0_pubv2_packed_vs_v41]
+    Audit: VP=17.0 Turns=31.1 Enc1..5=[1.78, 3.71, 1.05, 0.77, 0.0] Pav=7.04(34%) Kiosk=4.36 Spec=2.18 Upg=[1.0, 1.0, 1.0, 1.0, 0.0] SponII=0.0% GreedyCards=n/a Anim=8.98 Spon=5.18 Proj=2.88
+    Rhythm: T10(Ap=8.3,Co=0.3) Bk2(T=12.8,Ap=12.8,Co=0.6) 1stProj=T16.8 1stUpg=T6.2
+    ByMap: map0:40%(-0.6) plan1a:40%(-0.8) plan2a:60%(+2.8) plan3a:70%(+6.4) plan4a:40%(-3.4) plan5a:40%(-6.1) plan6a:20%(-8.4) plan7a:70%(+9.0) plan8a:80%(+6.7) plana:55%(+0.1)
+    Perf: 4621.9s (46.219s/g) | packed=True | cg=True | A=131.61ms/dec | A_NN/dec=9305.4 (pol=162,115,880 val=2,952,091 bs=1323.1) | GPU_A=1157.3s Rust=2340.0s
+    Search: searched=7535/17739 (42.5%) | overrides=2117 (28.1%) | term_leaves=35.6% | avg_roll_steps=80.5
+[STEP 0 G2d DONE] WR=51.50% [42.2%, 60.8%] | paired_VP=+0.57 ± 1.48 (t=+0.39, p=0.6997) | LOCKED terminal_anchor_mode=1

@@ -1,0 +1,12 @@
+[WRAPPER] started_utc8=2026-12-14T17:25:42.568961+08:00 pid=234273
+[WRAPPER] cmd=/usr/bin/python3 /content/opt_l4_v43_runs/staging/bench_t34/verify_tier1_plugins.py --ckpt /ema_3000M.pt --gates t1b2 --arms t12,t13,t14 --b2-deals 50 --dev-seed 20261300 --locked-mode 1 --g2d-ref-se 1.48 --cuda-graph-policy --threads 10 --out-dir /content/opt_l4_v43_runs/t1b2_v43
+
+================ GATE T1-B2: MACROSEARCH v4.3 DEV 20261300 A/B ================
+
+[TIER1 CMD] Gate T1-B2 (v4.3 arms=t12,t13,t14, 50 deals Dev 20261300):
+  /usr/bin/python3 /content/opt_l4_v43_runs/staging/bench_t34/verify_tier1_plugins.py --_internal-t1b2 --ckpt /ema_3000M.pt --arms t12,t13,t14 --b2-deals 50 --dev-seed 20261300 --locked-mode 1 --g2d-ref-se 1.48 --threads 10 --cuda-graph-policy --_internal-out /content/opt_l4_v43_runs/t1b2_v43/gate_t1b2.json
+[TIER1 OK] Gate T1-B2 (v4.3 arms=t12,t13,t14, 50 deals Dev 20261300) (14286.9s)
+
+[VERIFY TIER-1 PLUGINS DONE] saved /content/opt_l4_v43_runs/t1b2_v43/verify_tier1_plugins_summary.json (14286.9s)
+
+[WRAPPER] finished_utc8=2026-12-14T21:23:49.570819+08:00 rc=0 elapsed_s=14287.0

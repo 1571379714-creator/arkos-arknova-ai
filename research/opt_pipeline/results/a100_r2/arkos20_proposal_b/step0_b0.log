@@ -1,0 +1,11 @@
+[W3 COLLECT] Collecting ~358,000 decs/teacher across ['plan5a'] (T_B=unmasked, T_S=native forbid=['build'])...
+[W3 COLLECT DONE] {'n_shards': 8, 'decs_b': 358017, 'decs_s': 358080, 'total_decs': 716097, 'elapsed_s': 106.59, 'dec_per_s': 6718.1}
+[W3 INIT] Copied 12 warmed aux_inc_* tensors from T_S into student.
+[W3 EP 1/4] kl=0.2412 vw=0.0187 ovw=0.0248 | val_kl_B=0.0462 val_kl_S=0.3442 act_build=93.18% (26.5s)
+[W3 EP 2/4] kl=0.1712 vw=0.0079 ovw=0.0118 | val_kl_B=0.0529 val_kl_S=0.2864 act_build=93.26% (26.1s)
+[W3 EP 3/4] kl=0.1527 vw=0.0058 ovw=0.0093 | val_kl_B=0.0553 val_kl_S=0.2625 act_build=93.62% (25.8s)
+[W3 EP 4/4] kl=0.1440 vw=0.0050 ovw=0.0080 | val_kl_B=0.0562 val_kl_S=0.2506 act_build=93.52% (25.8s)
+[W3 SAVED] /content/opt_pipeline_runs/arkos20_proposal_b/step0_b0_warmstart/arkos20_style_init.pt
+[G-W3 DEV GATE] Evaluating 25 deals (50g) vs T_B & T_S...
+[G-W3 VERDICT=PASS] vs_B=56.0% (-0.12 VP) | vs_S=52.0% (+2.44 VP) | SponII=50.0% | act_build=93.52%
+[W3 SUMMARY SAVED] /content/opt_pipeline_runs/arkos20_proposal_b/step0_b0_warmstart/b0_summary.json

@@ -1,0 +1,3 @@
+Processing ./target/wheels/arknova_rs-0.1.0-cp312-cp312-manylinux_2_34_x86_64.whl
+Installing collected packages: arknova-rs
+Successfully installed arknova-rs-0.1.0

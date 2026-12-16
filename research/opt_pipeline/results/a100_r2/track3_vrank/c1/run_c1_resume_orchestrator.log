@@ -1,0 +1,8 @@
+[TRACK3 RESUME] Loaded /content/opt_pipeline_runs/track3_vrank/pipeline_state.json (elapsed=3.83h)
+
+[TRACK3 CMD] Step 1b: C1 Pilot Offline Gate (train_vrank.py):
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/track3_vrank/train_vrank.py --base-ckpt /content/opt_pipeline_runs/ckpts/ema_3000M_vobs_dev.pt --data-dir /content/opt_pipeline_runs/track3_vrank/shards --out-dir /content/opt_pipeline_runs/track3_vrank/c1_pilot_train --run-ablations
+[TRACK3 OK] Step 1b: C1 Pilot Offline Gate (train_vrank.py) (203.4s)
+[STEP 1 C1 PILOT GATE] FAIL | delta_root_acc=+0.80% (need >=+1.50%) | delta_sat_p08=+0.31% (need <=+3.00%) | aux_next_break_inc_me_R2=-2.8779 (v2_trigger=True)
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track3_vrank/backup_manifest.json | artifacts=15 | total=87.91 MB | elapsed=3.88h
+[TRACK3 EARLY STOP] C1 Pilot failed threshold; halting cleanly before C2 Full.

@@ -1,0 +1,175 @@
+{
+  "ckpt": "/ema_3000M.pt",
+  "threads": 6,
+  "pre_plan6a": "206863 bash /content/arknova_work/r6_m4_spec_plan6a/run_plan6a.sh | 206865 python3 -u python/ppo/train_ppo.py --run-dir /content/arknova_work/r6_m4_spec_plan6a --init-from /ema_3000M.pt --map-pool plan6a --fixed-opp-ckpts /ema_3000M.pt --pool-fraction 0.50 --opp-map-pool map0,plan1a,plan2a,plan3a,plan4a,plan5a,plan7a,plan8a --opp-map-weights 0.05,0.0965,0.145,0.1584,0.1463,0.1198,0.1744,0.1096 --seed 20270006 --device cuda --fused-adam --compile-set-blocks --compile-hex-gnn --compile-trunks --compile-opp --num-pools 2 --envs-per-pool 1344 --horizon 32 --threads 10 --max-decisions 2500 --encoder-version 18 --card-dim 128 --option-dim 160 --pol-hidden 224 --trunk-hidden 640 --trunk-blocks 3 --set-encoder set_film --set-attention 1 --set-queries 12 --attention-heads 4 --map-cell-dim 48 --hex-gnn-layers 2 --hex-use-3hop --no-map-layer-scale --use-aux-heads --value-head mse --vp-skip-init 0.0 --val-enc-grad-scale 1.0 --total-decisions 1000000000 --schedule-decisions 1000000000 --epochs 1 --value-epochs 0 --val-lr-mult 1.0 --kl-check-every 8 --minibatch-size 2048 --surrogate ppo --clip-eps 0.2 --dual-clip 3.0 --target-kl 0.03 --lr 7.5e-5 --lr-min 2.0e-5 --lr-warmup-updates 128 --lr-decay-start 0.65 --weight-decay 1e-4 --max-grad-norm 1.0 --gamma 0.999 --lam 0.97 --margin-reward-coef 0.0 --win-speed-coef 0.0 --ent-start 0.0060 --ent-end 0.0045 --build-ent-scale 0.15 --bcat-rkl-coef 0.0 --logit-z-coef 0.0015 --upgrade-ent-mult 1.0 --val-coef 0.5 --mgn-coef 0.25 --obs-val-coef 0.25 --aux-coef 0.15 --aux-boot-weight 0.25 --aux-boot-warmup-m 0.0 --ema-decay 0.994 --save-every-m 0 --save-milestones-m 50,100,200,300,400,500,600,700,800,900,1000 --eval-every-m 0 --dev-seed-base 20261300 --log-every 80",
+  "pre_nvidia_smi": "54 %, 3407 MiB, 40960 MiB, 110.08 W",
+  "gate_t2_1_unit": {
+    "forward_value_obs_only_guard": "PASS (ValueError: forward_value(obs_only=True) requested on FastArkNovaPPONet without obs_value_trunk (refusing silent fallback to privileged V_world!))",
+    "eval_ladder_obs_only_guard": "PASS (ValueError)",
+    "cuda_native_embed_guard": "PASS (fwd_diff=0.0, pad0_grad=0.0, bwd_parity=True, hip_guard=True)",
+    "eval_ladder_10map_zero_nan": "PASS (10-map by_map+audit 20g 12.89s + a_sims=4 4g 35.62s, fail=0, trunc=0, zero NaN)",
+    "init_from_use_obs_value": {
+      "status": "PASS",
+      "update": 2,
+      "ema_updates": 1002,
+      "v_obs_priv_leak": 0.0,
+      "v_world_sens": 1.3105
+    },
+    "obs_val_coef_zero_guard": {
+      "without_use_obs_flag": {
+        "status": "PASS",
+        "max_obs_drift": 0.0,
+        "non_obs_max_delta": 0.01852
+      },
+      "explicit_obs_coef_0": {
+        "status": "PASS",
+        "max_obs_drift": 0.0,
+        "non_obs_max_delta": 0.019186
+      },
+      "train_cli_opt_flags_detected": [
+        "--compile-score-opts",
+        "--ema-init-updates",
+        "--obs-distill-weight",
+        "--pack-len-align"
+      ]
+    }
+  },
+  "gate_t2_2_speed": {
+    "detected_compile_flags": [
+      "--fused-adam",
+      "--compile-set-blocks",
+      "--compile-hex-gnn",
+      "--compile-trunks",
+      "--compile-score-opts",
+      "--compile-opp"
+    ],
+    "baseline_ref_dec_s": 24747.3,
+    "t2_2x1024x32_ep1": {
+      "n_steady_updates": 4,
+      "steady_dec_s_mean": 30019.2,
+      "steady_dec_s_median": 30450.8,
+      "steady_dec_s_max": 30678.0,
+      "roll_ms_mean": 1022.1,
+      "gae_ms_mean": 31.1,
+      "trn_ms_mean": 1129.4,
+      "avg_opts_mean": 12.11,
+      "kl_mean": 0.00012,
+      "kl_stopped_cnt": 0,
+      "speedup_vs_baseline_x": 1.213,
+      "post_nvidia_smi": "48 %, 4058 MiB, 40960 MiB, 111.17 W"
+    },
+    "t2_2x2048x32_ep1": {
+      "n_steady_updates": 4,
+      "steady_dec_s_mean": 36273.5,
+      "steady_dec_s_median": 36364.4,
+      "steady_dec_s_max": 37839.8,
+      "roll_ms_mean": 1311.5,
+      "gae_ms_mean": 41.4,
+      "trn_ms_mean": 2262.2,
+      "avg_opts_mean": 12.09,
+      "kl_mean": 0.00016,
+      "kl_stopped_cnt": 0,
+      "speedup_vs_baseline_x": 1.466,
+      "post_nvidia_smi": "58 %, 4058 MiB, 40960 MiB, 151.06 W"
+    },
+    "t2_2x2048x32_ep2_vep1": {
+      "n_steady_updates": 3,
+      "steady_dec_s_mean": 24246.9,
+      "steady_dec_s_median": 24567.6,
+      "steady_dec_s_max": 24673.9,
+      "roll_ms_mean": 1343.6,
+      "gae_ms_mean": 45.5,
+      "trn_ms_mean": 4016.0,
+      "avg_opts_mean": 12.82,
+      "kl_mean": 0.00026,
+      "kl_stopped_cnt": 0,
+      "speedup_vs_baseline_x": 0.98,
+      "post_nvidia_smi": "51 %, 4058 MiB, 40960 MiB, 108.22 W"
+    },
+    "target_30k_pass": true,
+    "best_ep1_dec_s": 36273.5
+  },
+  "gate_t2_3_fit_vobs": {
+    "status": "PASS",
+    "out_ckpt": "/content/research_opt_runs/track2_vobs_dev/ema_3000M_vobs_dev.pt",
+    "frozen_drift": 0.0,
+    "v_obs_priv_leak": 0.0,
+    "v_world_sens": 1.1367,
+    "bucket_n": {
+      "T<=12": 14739,
+      "13-24": 21735,
+      ">=25": 126465
+    },
+    "cal_obs": {
+      "T<=12": {
+        "n": 14739,
+        "brier": 0.2294,
+        "ece": 0.0174,
+        "ev_win": 0.0766,
+        "ev_mgn": 0.1334,
+        "vp_mae": 15.77
+      },
+      "13-24": {
+        "n": 21735,
+        "brier": 0.2058,
+        "ece": 0.036,
+        "ev_win": 0.1731,
+        "ev_mgn": 0.2549,
+        "vp_mae": 15.29
+      },
+      ">=25": {
+        "n": 126465,
+        "brier": 0.1627,
+        "ece": 0.0198,
+        "ev_win": 0.3461,
+        "ev_mgn": 0.5327,
+        "vp_mae": 12.13
+      },
+      "ALL": {
+        "n": 162939,
+        "brier": 0.1744,
+        "ece": 0.0173,
+        "ev_win": 0.2986,
+        "ev_mgn": 0.4624,
+        "vp_mae": 12.88
+      }
+    },
+    "cal_world": {
+      "T<=12": {
+        "n": 14739,
+        "brier": 0.2145,
+        "ece": 0.0275,
+        "ev_win": 0.136,
+        "ev_mgn": 0.2159,
+        "vp_mae": 15.1
+      },
+      "13-24": {
+        "n": 21735,
+        "brier": 0.1923,
+        "ece": 0.0351,
+        "ev_win": 0.2268,
+        "ev_mgn": 0.337,
+        "vp_mae": 14.56
+      },
+      ">=25": {
+        "n": 126465,
+        "brier": 0.1366,
+        "ece": 0.0264,
+        "ev_win": 0.4508,
+        "ev_mgn": 0.6282,
+        "vp_mae": 10.63
+      },
+      "ALL": {
+        "n": 162939,
+        "brier": 0.1511,
+        "ece": 0.026,
+        "ev_win": 0.3925,
+        "ev_mgn": 0.5551,
+        "vp_mae": 11.56
+      }
+    }
+  },
+  "post_plan6a": "206863 bash /content/arknova_work/r6_m4_spec_plan6a/run_plan6a.sh | 206865 python3 -u python/ppo/train_ppo.py --run-dir /content/arknova_work/r6_m4_spec_plan6a --init-from /ema_3000M.pt --map-pool plan6a --fixed-opp-ckpts /ema_3000M.pt --pool-fraction 0.50 --opp-map-pool map0,plan1a,plan2a,plan3a,plan4a,plan5a,plan7a,plan8a --opp-map-weights 0.05,0.0965,0.145,0.1584,0.1463,0.1198,0.1744,0.1096 --seed 20270006 --device cuda --fused-adam --compile-set-blocks --compile-hex-gnn --compile-trunks --compile-opp --num-pools 2 --envs-per-pool 1344 --horizon 32 --threads 10 --max-decisions 2500 --encoder-version 18 --card-dim 128 --option-dim 160 --pol-hidden 224 --trunk-hidden 640 --trunk-blocks 3 --set-encoder set_film --set-attention 1 --set-queries 12 --attention-heads 4 --map-cell-dim 48 --hex-gnn-layers 2 --hex-use-3hop --no-map-layer-scale --use-aux-heads --value-head mse --vp-skip-init 0.0 --val-enc-grad-scale 1.0 --total-decisions 1000000000 --schedule-decisions 1000000000 --epochs 1 --value-epochs 0 --val-lr-mult 1.0 --kl-check-every 8 --minibatch-size 2048 --surrogate ppo --clip-eps 0.2 --dual-clip 3.0 --target-kl 0.03 --lr 7.5e-5 --lr-min 2.0e-5 --lr-warmup-updates 128 --lr-decay-start 0.65 --weight-decay 1e-4 --max-grad-norm 1.0 --gamma 0.999 --lam 0.97 --margin-reward-coef 0.0 --win-speed-coef 0.0 --ent-start 0.0060 --ent-end 0.0045 --build-ent-scale 0.15 --bcat-rkl-coef 0.0 --logit-z-coef 0.0015 --upgrade-ent-mult 1.0 --val-coef 0.5 --mgn-coef 0.25 --obs-val-coef 0.25 --aux-coef 0.15 --aux-boot-weight 0.25 --aux-boot-warmup-m 0.0 --ema-decay 0.994 --save-every-m 0 --save-milestones-m 50,100,200,300,400,500,600,700,800,900,1000 --eval-every-m 0 --dev-seed-base 20261300 --log-every 80",
+  "post_nvidia_smi": "60 %, 4058 MiB, 40960 MiB, 108.82 W",
+  "elapsed_s": 323.8
+}

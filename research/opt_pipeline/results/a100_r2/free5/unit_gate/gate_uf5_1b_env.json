@@ -1,0 +1,33 @@
+{
+  "status": "PASS",
+  "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+  "default_off_zero_keys": true,
+  "vs_opp_opp_strict_zero": true,
+  "empirical_draws": 5120,
+  "empirical_free_rate": 0.2971,
+  "empirical_w2_1w_rate": 0.05,
+  "empirical_drop1_rates": [
+    0.1064,
+    0.0941,
+    0.1,
+    0.0992,
+    0.101
+  ],
+  "empirical_first_upg_rates": [
+    0.0348,
+    0.0322,
+    0.0275,
+    0.0297,
+    0.0279
+  ],
+  "bootstrap_meta_checks": 3,
+  "ppo_audit_games_checked": 25,
+  "first_upg_seats_verified": 50,
+  "h2h_audit_free5_keys": [
+    "sub_drop_rates",
+    "first_upg_rates",
+    "bu_sp_rate",
+    "upg_le3_rate"
+  ],
+  "elapsed_s": 15.2
+}

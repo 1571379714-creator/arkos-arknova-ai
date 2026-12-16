@@ -1,0 +1,41 @@
+{
+  "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+  "device": "cuda",
+  "u2a_break_income": {
+    "status": "PASS",
+    "breaks_seen": 365,
+    "dones_seen": 0,
+    "final_appeal_checked": 0,
+    "max_abs_break_inc": 46.0,
+    "elapsed_s": 0.51
+  },
+  "u2b_vrank_parity_and_isolation": {
+    "status": "PASS",
+    "base_vobs_value_error_guard": true,
+    "max_policy_weight_diff": 0.0,
+    "max_policy_logit_diff": 0.0,
+    "zero_init_val_diff": 0.0,
+    "vrank_active_delta_max": 0.02242,
+    "parity_act_vs_val_world": 0.0,
+    "parity_act_vs_val_obs": 0.0,
+    "parity_packed_pv_vs_vo_world": 0.0,
+    "parity_packed_pv_vs_vo_obs": 0.0,
+    "v_obs_priv_leak": 0.0,
+    "v_world_sens": 0.95582,
+    "elapsed_s": 1.27
+  },
+  "u2c_post_leaf_smoke": {
+    "pyo3_classes_present": true,
+    "status": "PASS",
+    "shards": 1,
+    "n_pairs": 116,
+    "horizons_seen": [
+      8,
+      14,
+      16
+    ],
+    "zero_break_rows_verified": 33,
+    "elapsed_s": 224.6
+  },
+  "status": "PASS"
+}

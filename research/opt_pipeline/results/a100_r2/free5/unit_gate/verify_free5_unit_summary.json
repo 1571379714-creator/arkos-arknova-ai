@@ -1,0 +1,156 @@
+{
+  "overall_status": "PASS",
+  "verify_script_sha16": "0164ed6625f1558f",
+  "wheel_name": "arknova_rs-0.1.0-cp313-cp313-manylinux_2_34_x86_64.whl",
+  "wheel_sha16": "0f30b33e9c14895f",
+  "note_uf5_2b_determinism": "Verified 0.0 pol_curr_leak under torch.use_deterministic_algorithms(True, warn_only=True) + CUBLAS_WORKSPACE_CONFIG=:4096:8 (eliminates CUDA index_add_ 1-ULP 9.5e-7 atomic reduction jitter across identical calls).",
+  "gate_uf5_1": {
+    "build_and_rust_tests": {
+      "cargo_test": "PASS (18.7s)",
+      "cargo_clippy": "PASS (0 warnings, 2.5s)",
+      "maturin_build_release": "PASS (37.4s)",
+      "isolated_pylibs_install": "PASS (0.6s)"
+    },
+    "oracle_parity": {
+      "status": "PASS",
+      "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+      "pairs_verified": 100,
+      "total_steps": 62490,
+      "total_obs_checks": 6797,
+      "max_obs_diff": 0.0,
+      "elapsed_s": 28.88
+    },
+    "env_curriculum_audit": {
+      "status": "PASS",
+      "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+      "default_off_zero_keys": true,
+      "vs_opp_opp_strict_zero": true,
+      "empirical_draws": 5120,
+      "empirical_free_rate": 0.2971,
+      "empirical_w2_1w_rate": 0.05,
+      "empirical_drop1_rates": [
+        0.1064,
+        0.0941,
+        0.1,
+        0.0992,
+        0.101
+      ],
+      "empirical_first_upg_rates": [
+        0.0348,
+        0.0322,
+        0.0275,
+        0.0297,
+        0.0279
+      ],
+      "bootstrap_meta_checks": 3,
+      "ppo_audit_games_checked": 25,
+      "first_upg_seats_verified": 50,
+      "h2h_audit_free5_keys": [
+        "sub_drop_rates",
+        "first_upg_rates",
+        "bu_sp_rate",
+        "upg_le3_rate"
+      ],
+      "elapsed_s": 15.2
+    }
+  },
+  "gate_uf5_2": {
+    "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+    "device": "cuda",
+    "u_f5_2a_dual_row_masks": {
+      "status": "PASS",
+      "bijection_rows_verified": 2573,
+      "drop1_rows_by_action": [
+        235,
+        248,
+        243,
+        234,
+        227
+      ],
+      "first_upg_rows_by_action": [
+        55,
+        58,
+        60,
+        56,
+        68
+      ],
+      "first_upg_pure_1opt_rows": 292,
+      "first_upg_extra_rows": 5,
+      "first_uow_rows_checked": 4,
+      "drop1_uow_worker_unmasked_rows": 287,
+      "forbidden_picks": 0,
+      "worker_evasion_picks": 0,
+      "max_prob_sum_err": 2.980232238769531e-07,
+      "max_ratio_err_fp32": 0.0,
+      "max_forced_1opt_grad": 0.0,
+      "w2_1w_at_2w_diff": 0.0,
+      "w2_1w_pure_upg_diff": 0.0,
+      "w2_1w_extra_row_checked": true,
+      "w2_1w_ratio_err_fp32": 0.0,
+      "w2_1w_forced_grad": 0.0,
+      "grad_checked": {
+        "fp32": true,
+        "bf16": true
+      },
+      "elapsed_s": 49.49
+    },
+    "u_f5_2b_curr_film_val_obs": {
+      "status": "PASS",
+      "curr_cond_dim": 22,
+      "zero_curr_film_pol": true,
+      "pol_curr_leak": 0.0,
+      "active_vw_delta": 0.04993,
+      "active_vo_delta": 0.0066,
+      "free_vs_none_diff": 0.0,
+      "strip_to_vanilla_ulp_diff": 0.0,
+      "v_obs_priv_leak": 0.0,
+      "phase2_freeze_adamw_drift": 0.0,
+      "elapsed_s": 0.73
+    },
+    "u_f5_2c_w3_masked_safe_kl": {
+      "status": "PASS",
+      "teacher_zero_prob_options": 381,
+      "kl_by_mode": {
+        "fp32": 0.076006,
+        "bf16": 0.075683
+      },
+      "elapsed_s": 0.13
+    },
+    "status": "PASS"
+  },
+  "gate_uf5_3": {
+    "status": "PASS",
+    "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+    "default_off_bit_exact_fp32": true,
+    "force_expand_upg_searched": 16,
+    "frame_scope4_upg_searched": 16,
+    "frame_scope4_non_upg_searched": 0,
+    "upgrade_switch_counts": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "first_upg_counts_a": {
+      "animals": 1,
+      "build": 2,
+      "cards": 1,
+      "association": 0,
+      "sponsors": 0,
+      "none": 0
+    },
+    "macro_audit_free5_keys": [
+      "sub_drop_rates",
+      "first_upg_rates",
+      "bu_sp_rate",
+      "upg_le3_rate"
+    ],
+    "pass_elapsed_s": {
+      "p12_default_off_fp32": 110.76,
+      "p3_force_expand": 203.36,
+      "p4_frame_scope4_k32": 12.71
+    },
+    "elapsed_s": 327.73
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "pipeline": "track3_day1_vrank_m4",
+  "updated_at_utc": "2026-12-14T00:10:55Z",
+  "runtime_elapsed_h": 1.285,
+  "status": "COMPLETE",
+  "artifact_count": 5,
+  "total_mb": 0.02,
+  "artifacts": [
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/g2d_summary.json",
+      "local_rel": "track3_day1/g2d_summary.json",
+      "size_bytes": 20113,
+      "sha256": "ae1361b8fbfc21b4d57f1bc5532a96c8a48933d5f724cb190bca1a0a67942bb0"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/pipeline_state.json",
+      "local_rel": "track3_day1/pipeline_state.json",
+      "size_bytes": 778,
+      "sha256": "50e7ec5d8c434873fe99755bab36dd9d1e2d217f9cf49b86c9cfca00b302d7ae"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/run_g2d_orchestrator.log",
+      "local_rel": "track3_day1/run_g2d_orchestrator.log",
+      "size_bytes": 556,
+      "sha256": "ea21e6c92066aa8f01b6c7f7ba4b9d1acce57bacf00f3a579d0bf98af22de59b"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/run_g2d_status.json",
+      "local_rel": "track3_day1/run_g2d_status.json",
+      "size_bytes": 487,
+      "sha256": "605279f50d635cb4988e274da7e0497aa0b80c1f2ae9e9cd20153a1445220c89"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/step1_g2d/step0_g2d.log",
+      "local_rel": "track3_day1/step0_g2d.log",
+      "size_bytes": 1051,
+      "sha256": "6dd07e440f6e47a7095a66658da7eb1d68db636b1999a2dad19dc067214216f9"
+    }
+  ]
+}

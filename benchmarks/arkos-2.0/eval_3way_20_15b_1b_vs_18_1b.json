@@ -1,0 +1,1541 @@
+{
+  "20_15B_vs_20_10B_10maps": {
+    "a": "2.0-1.5B",
+    "b": "2.0-1.0B",
+    "n_games": 100,
+    "trunc": 0,
+    "wr": 0.7,
+    "w": 70,
+    "d": 0,
+    "l": 30,
+    "dvp": 10.69,
+    "se": 2.52,
+    "p": 2e-05,
+    "side_a": {
+      "n": 100,
+      "vp": 13.31,
+      "turns": 36.69,
+      "ef": 3.4699,
+      "appeal": 70.0,
+      "cp": 22.3,
+      "rep": 14.6,
+      "workers": 3.18,
+      "upg_cnt": 3.81,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 0.01,
+        "cards": 1.0,
+        "association": 0.96,
+        "sponsors": 0.84
+      },
+      "upg_order": [
+        {
+          "animals": 93,
+          "cards": 7
+        },
+        {
+          "cards": 93,
+          "animals": 7
+        },
+        {
+          "association": 96,
+          "sponsors": 1
+        },
+        {
+          "sponsors": 83,
+          "build": 1
+        }
+      ],
+      "cp2_worker_rate": 0.061,
+      "cp2_upgrade_rate": 0.939,
+      "cp2_turn": 14.9,
+      "t10": {
+        "ap": 8.6,
+        "cp": 0.58,
+        "w": 1.21,
+        "u": 1.74
+      },
+      "t20": {
+        "ap": 40.1,
+        "cp": 6.28,
+        "w": 2.35,
+        "u": 3.57
+      },
+      "first_upg_t": 5.8,
+      "first_proj_t": 20.0,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.86,
+      "donations": 3.7,
+      "pz": 2.81,
+      "uni": 2.69,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 10.64,
+        "sponsors": 8.32,
+        "association": 7.91,
+        "cards": 7.57,
+        "animals": 7.16
+      }
+    },
+    "side_b": {
+      "n": 100,
+      "vp": 2.62,
+      "turns": 36.89,
+      "ef": 3.1613,
+      "appeal": 66.7,
+      "cp": 19.9,
+      "rep": 14.4,
+      "workers": 3.72,
+      "upg_cnt": 2.91,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 0.0,
+        "cards": 1.0,
+        "association": 0.91,
+        "sponsors": 0.0
+      },
+      "upg_order": [
+        {
+          "animals": 82,
+          "cards": 18
+        },
+        {
+          "cards": 82,
+          "animals": 18
+        },
+        {
+          "association": 91
+        },
+        {}
+      ],
+      "cp2_worker_rate": 1.0,
+      "cp2_upgrade_rate": 0.0,
+      "cp2_turn": 15.2,
+      "t10": {
+        "ap": 8.9,
+        "cp": 0.37,
+        "w": 1.24,
+        "u": 1.61
+      },
+      "t20": {
+        "ap": 36.3,
+        "cp": 5.67,
+        "w": 3.05,
+        "u": 2.62
+      },
+      "first_upg_t": 5.8,
+      "first_proj_t": 19.3,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.71,
+      "donations": 2.23,
+      "pz": 2.98,
+      "uni": 2.83,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 11.64,
+        "association": 8.53,
+        "sponsors": 8.03,
+        "cards": 7.3,
+        "animals": 7.01
+      }
+    },
+    "per_map": {
+      "map0": {
+        "wr": 0.6,
+        "dvp": 6.4,
+        "ef_a": 3.349,
+        "ef_b": 3.15
+      },
+      "plan1a": {
+        "wr": 0.8,
+        "dvp": 8.0,
+        "ef_a": 3.41,
+        "ef_b": 3.174
+      },
+      "plan2a": {
+        "wr": 0.8,
+        "dvp": 24.8,
+        "ef_a": 3.627,
+        "ef_b": 2.924
+      },
+      "plan3a": {
+        "wr": 0.9,
+        "dvp": 25.9,
+        "ef_a": 3.492,
+        "ef_b": 2.738
+      },
+      "plan4a": {
+        "wr": 0.7,
+        "dvp": 4.1,
+        "ef_a": 3.38,
+        "ef_b": 3.252
+      },
+      "plan5a": {
+        "wr": 0.5,
+        "dvp": 9.9,
+        "ef_a": 3.441,
+        "ef_b": 3.176
+      },
+      "plan6a": {
+        "wr": 0.7,
+        "dvp": 6.7,
+        "ef_a": 3.166,
+        "ef_b": 2.99
+      },
+      "plan7a": {
+        "wr": 0.6,
+        "dvp": 7.1,
+        "ef_a": 3.537,
+        "ef_b": 3.322
+      },
+      "plan8a": {
+        "wr": 0.7,
+        "dvp": 10.0,
+        "ef_a": 3.61,
+        "ef_b": 3.331
+      },
+      "plana": {
+        "wr": 0.7,
+        "dvp": 4.0,
+        "ef_a": 3.751,
+        "ef_b": 3.617
+      }
+    }
+  },
+  "20_15B_vs_20_10B_exp7": {
+    "a": "2.0-1.5B",
+    "b": "2.0-1.0B",
+    "n_games": 70,
+    "trunc": 0,
+    "wr": 0.6143,
+    "w": 43,
+    "d": 0,
+    "l": 27,
+    "dvp": 8.01,
+    "se": 2.64,
+    "p": 0.00241,
+    "side_a": {
+      "n": 70,
+      "vp": 12.83,
+      "turns": 36.97,
+      "ef": 3.4304,
+      "appeal": 72.3,
+      "cp": 21.5,
+      "rep": 14.6,
+      "workers": 3.37,
+      "upg_cnt": 3.83,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 0.086,
+        "cards": 1.0,
+        "association": 0.957,
+        "sponsors": 0.786
+      },
+      "upg_order": [
+        {
+          "animals": 64,
+          "cards": 6
+        },
+        {
+          "cards": 64,
+          "animals": 6
+        },
+        {
+          "association": 67
+        },
+        {
+          "sponsors": 55
+        }
+      ],
+      "cp2_worker_rate": 0.229,
+      "cp2_upgrade_rate": 0.771,
+      "cp2_turn": 16.2,
+      "t10": {
+        "ap": 8.8,
+        "cp": 0.43,
+        "w": 1.11,
+        "u": 1.47
+      },
+      "t20": {
+        "ap": 42.1,
+        "cp": 5.5,
+        "w": 2.47,
+        "u": 3.44
+      },
+      "first_upg_t": 6.4,
+      "first_proj_t": 20.0,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.74,
+      "donations": 3.51,
+      "pz": 3.27,
+      "uni": 2.71,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 10.29,
+        "association": 8.5,
+        "sponsors": 8.46,
+        "cards": 7.36,
+        "animals": 7.21
+      }
+    },
+    "side_b": {
+      "n": 70,
+      "vp": 4.81,
+      "turns": 37.11,
+      "ef": 3.2013,
+      "appeal": 68.2,
+      "cp": 20.2,
+      "rep": 14.4,
+      "workers": 3.76,
+      "upg_cnt": 3.0,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 0.029,
+        "cards": 1.0,
+        "association": 0.957,
+        "sponsors": 0.014
+      },
+      "upg_order": [
+        {
+          "animals": 60,
+          "cards": 10
+        },
+        {
+          "cards": 60,
+          "animals": 10
+        },
+        {
+          "association": 67
+        },
+        {
+          "build": 2,
+          "sponsors": 1
+        }
+      ],
+      "cp2_worker_rate": 1.0,
+      "cp2_upgrade_rate": 0.0,
+      "cp2_turn": 16.1,
+      "t10": {
+        "ap": 9.5,
+        "cp": 0.44,
+        "w": 1.1,
+        "u": 1.26
+      },
+      "t20": {
+        "ap": 39.3,
+        "cp": 4.84,
+        "w": 3.0,
+        "u": 2.72
+      },
+      "first_upg_t": 7.0,
+      "first_proj_t": 20.3,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.8,
+      "donations": 2.54,
+      "pz": 3.19,
+      "uni": 2.7,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 10.94,
+        "association": 8.67,
+        "sponsors": 8.17,
+        "cards": 7.49,
+        "animals": 6.9
+      }
+    },
+    "per_map": {
+      "plan10": {
+        "wr": 0.5,
+        "dvp": 4.3,
+        "ef_a": 3.661,
+        "ef_b": 3.54
+      },
+      "plan11": {
+        "wr": 0.7,
+        "dvp": 12.9,
+        "ef_a": 3.287,
+        "ef_b": 2.922
+      },
+      "plan12": {
+        "wr": 0.9,
+        "dvp": 19.4,
+        "ef_a": 3.559,
+        "ef_b": 3.003
+      },
+      "plan13": {
+        "wr": 0.7,
+        "dvp": 5.9,
+        "ef_a": 3.208,
+        "ef_b": 3.041
+      },
+      "plan14": {
+        "wr": 0.3,
+        "dvp": -1.5,
+        "ef_a": 3.464,
+        "ef_b": 3.515
+      },
+      "plan9": {
+        "wr": 0.7,
+        "dvp": 9.9,
+        "ef_a": 3.374,
+        "ef_b": 3.099
+      },
+      "plant1": {
+        "wr": 0.5,
+        "dvp": 5.2,
+        "ef_a": 3.483,
+        "ef_b": 3.33
+      }
+    }
+  },
+  "20_15B_vs_20_10B_orig8": {
+    "a": "2.0-1.5B",
+    "b": "2.0-1.0B",
+    "n_games": 80,
+    "trunc": 0,
+    "wr": 0.65,
+    "w": 52,
+    "d": 0,
+    "l": 28,
+    "dvp": 9.43,
+    "se": 2.86,
+    "p": 0.001,
+    "side_a": {
+      "n": 80,
+      "vp": 14.31,
+      "turns": 37.12,
+      "ef": 3.4562,
+      "appeal": 70.3,
+      "cp": 22.6,
+      "rep": 14.8,
+      "workers": 2.99,
+      "upg_cnt": 3.88,
+      "upg_rates": {
+        "animals": 0.988,
+        "build": 0.013,
+        "cards": 1.0,
+        "association": 0.975,
+        "sponsors": 0.9
+      },
+      "upg_order": [
+        {
+          "animals": 63,
+          "cards": 17
+        },
+        {
+          "cards": 63,
+          "animals": 16,
+          "build": 1
+        },
+        {
+          "association": 78,
+          "sponsors": 1
+        },
+        {
+          "sponsors": 71
+        }
+      ],
+      "cp2_worker_rate": 0.076,
+      "cp2_upgrade_rate": 0.924,
+      "cp2_turn": 15.6,
+      "t10": {
+        "ap": 8.2,
+        "cp": 0.35,
+        "w": 1.16,
+        "u": 1.69
+      },
+      "t20": {
+        "ap": 44.4,
+        "cp": 7.08,
+        "w": 2.46,
+        "u": 3.59
+      },
+      "first_upg_t": 6.0,
+      "first_proj_t": 22.1,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.99,
+      "donations": 3.91,
+      "pz": 3.04,
+      "uni": 2.76,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 10.19,
+        "sponsors": 8.9,
+        "association": 8.16,
+        "cards": 7.49,
+        "animals": 7.41
+      }
+    },
+    "side_b": {
+      "n": 80,
+      "vp": 4.89,
+      "turns": 37.25,
+      "ef": 3.1916,
+      "appeal": 69.4,
+      "cp": 19.8,
+      "rep": 14.4,
+      "workers": 3.71,
+      "upg_cnt": 2.9,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 0.0,
+        "cards": 1.0,
+        "association": 0.9,
+        "sponsors": 0.0
+      },
+      "upg_order": [
+        {
+          "animals": 61,
+          "cards": 19
+        },
+        {
+          "cards": 61,
+          "animals": 19
+        },
+        {
+          "association": 72
+        },
+        {}
+      ],
+      "cp2_worker_rate": 1.0,
+      "cp2_upgrade_rate": 0.0,
+      "cp2_turn": 15.8,
+      "t10": {
+        "ap": 9.3,
+        "cp": 0.39,
+        "w": 1.2,
+        "u": 1.59
+      },
+      "t20": {
+        "ap": 43.8,
+        "cp": 5.97,
+        "w": 3.06,
+        "u": 2.78
+      },
+      "first_upg_t": 6.2,
+      "first_proj_t": 18.8,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.83,
+      "donations": 2.56,
+      "pz": 3.02,
+      "uni": 2.76,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 10.4,
+        "association": 8.61,
+        "sponsors": 8.16,
+        "cards": 7.59,
+        "animals": 7.24
+      }
+    },
+    "per_map": {
+      "plan1": {
+        "wr": 1.0,
+        "dvp": 15.7,
+        "ef_a": 3.631,
+        "ef_b": 3.182
+      },
+      "plan2": {
+        "wr": 0.7,
+        "dvp": 21.7,
+        "ef_a": 3.188,
+        "ef_b": 2.623
+      },
+      "plan3": {
+        "wr": 0.7,
+        "dvp": 11.3,
+        "ef_a": 3.598,
+        "ef_b": 3.267
+      },
+      "plan4": {
+        "wr": 0.7,
+        "dvp": 13.4,
+        "ef_a": 3.472,
+        "ef_b": 3.106
+      },
+      "plan5": {
+        "wr": 0.5,
+        "dvp": 4.5,
+        "ef_a": 3.525,
+        "ef_b": 3.39
+      },
+      "plan6": {
+        "wr": 0.3,
+        "dvp": -14.3,
+        "ef_a": 3.167,
+        "ef_b": 3.549
+      },
+      "plan7": {
+        "wr": 0.5,
+        "dvp": 6.0,
+        "ef_a": 3.583,
+        "ef_b": 3.426
+      },
+      "plan8": {
+        "wr": 0.8,
+        "dvp": 17.1,
+        "ef_a": 3.501,
+        "ef_b": 3.048
+      }
+    }
+  },
+  "20_15B_vs_18_10m1B_10maps": {
+    "a": "2.0-1.5B",
+    "b": "1.8-10m-1B",
+    "n_games": 100,
+    "trunc": 0,
+    "wr": 0.315,
+    "w": 31,
+    "d": 1,
+    "l": 68,
+    "dvp": -15.68,
+    "se": 2.57,
+    "p": 0.0,
+    "side_a": {
+      "n": 100,
+      "vp": 3.5,
+      "turns": 34.79,
+      "ef": 3.3774,
+      "appeal": 64.9,
+      "cp": 20.8,
+      "rep": 14.6,
+      "workers": 3.17,
+      "upg_cnt": 3.87,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 0.0,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.87
+      },
+      "upg_order": [
+        {
+          "animals": 88,
+          "cards": 12
+        },
+        {
+          "cards": 88,
+          "animals": 12
+        },
+        {
+          "association": 100
+        },
+        {
+          "sponsors": 87
+        }
+      ],
+      "cp2_worker_rate": 0.06,
+      "cp2_upgrade_rate": 0.94,
+      "cp2_turn": 14.5,
+      "t10": {
+        "ap": 8.1,
+        "cp": 0.59,
+        "w": 1.18,
+        "u": 1.74
+      },
+      "t20": {
+        "ap": 38.5,
+        "cp": 5.89,
+        "w": 2.39,
+        "u": 3.61
+      },
+      "first_upg_t": 6.0,
+      "first_proj_t": 18.8,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.52,
+      "donations": 3.72,
+      "pz": 3.05,
+      "uni": 2.65,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 9.54,
+        "sponsors": 8.05,
+        "association": 7.71,
+        "cards": 7.27,
+        "animals": 6.65
+      }
+    },
+    "side_b": {
+      "n": 100,
+      "vp": 19.18,
+      "turns": 34.58,
+      "ef": 3.8514,
+      "appeal": 82.4,
+      "cp": 20.3,
+      "rep": 14.5,
+      "workers": 3.43,
+      "upg_cnt": 3.95,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 0.95,
+        "sponsors": 0.0
+      },
+      "upg_order": [
+        {
+          "build": 88,
+          "animals": 12
+        },
+        {
+          "animals": 64,
+          "cards": 24,
+          "build": 12
+        },
+        {
+          "cards": 76,
+          "animals": 20,
+          "association": 4
+        },
+        {
+          "association": 91,
+          "animals": 4
+        }
+      ],
+      "cp2_worker_rate": 0.0,
+      "cp2_upgrade_rate": 1.0,
+      "cp2_turn": 16.1,
+      "t10": {
+        "ap": 8.5,
+        "cp": 0.31,
+        "w": 1.24,
+        "u": 1.83
+      },
+      "t20": {
+        "ap": 50.7,
+        "cp": 6.14,
+        "w": 2.55,
+        "u": 3.76
+      },
+      "first_upg_t": 5.6,
+      "first_proj_t": 21.1,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.72,
+      "donations": 2.23,
+      "pz": 2.91,
+      "uni": 2.69,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 21.18,
+        "association": 8.06,
+        "sponsors": 7.42,
+        "animals": 6.53,
+        "cards": 6.31
+      }
+    },
+    "per_map": {
+      "map0": {
+        "wr": 0.4,
+        "dvp": -19.0,
+        "ef_a": 3.363,
+        "ef_b": 3.96
+      },
+      "plan1a": {
+        "wr": 0.6,
+        "dvp": -1.7,
+        "ef_a": 3.559,
+        "ef_b": 3.607
+      },
+      "plan2a": {
+        "wr": 0.15,
+        "dvp": -20.8,
+        "ef_a": 3.365,
+        "ef_b": 4.009
+      },
+      "plan3a": {
+        "wr": 0.7,
+        "dvp": -0.1,
+        "ef_a": 3.711,
+        "ef_b": 3.703
+      },
+      "plan4a": {
+        "wr": 0.2,
+        "dvp": -21.8,
+        "ef_a": 3.216,
+        "ef_b": 3.881
+      },
+      "plan5a": {
+        "wr": 0.2,
+        "dvp": -20.4,
+        "ef_a": 3.205,
+        "ef_b": 3.791
+      },
+      "plan6a": {
+        "wr": 0.2,
+        "dvp": -12.6,
+        "ef_a": 3.29,
+        "ef_b": 3.664
+      },
+      "plan7a": {
+        "wr": 0.3,
+        "dvp": -14.5,
+        "ef_a": 3.486,
+        "ef_b": 3.927
+      },
+      "plan8a": {
+        "wr": 0.3,
+        "dvp": -7.7,
+        "ef_a": 3.405,
+        "ef_b": 3.624
+      },
+      "plana": {
+        "wr": 0.1,
+        "dvp": -38.2,
+        "ef_a": 3.169,
+        "ef_b": 4.457
+      }
+    }
+  },
+  "20_15B_vs_18_10m1B_exp7": {
+    "a": "2.0-1.5B",
+    "b": "1.8-10m-1B",
+    "n_games": 70,
+    "trunc": 0,
+    "wr": 0.5286,
+    "w": 37,
+    "d": 0,
+    "l": 33,
+    "dvp": 2.11,
+    "se": 2.69,
+    "p": 0.43104,
+    "side_a": {
+      "n": 70,
+      "vp": 13.87,
+      "turns": 36.34,
+      "ef": 3.5185,
+      "appeal": 73.0,
+      "cp": 21.6,
+      "rep": 14.8,
+      "workers": 3.3,
+      "upg_cnt": 3.87,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 0.057,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.814
+      },
+      "upg_order": [
+        {
+          "animals": 65,
+          "cards": 5
+        },
+        {
+          "cards": 65,
+          "animals": 5
+        },
+        {
+          "association": 70
+        },
+        {
+          "sponsors": 57
+        }
+      ],
+      "cp2_worker_rate": 0.2,
+      "cp2_upgrade_rate": 0.8,
+      "cp2_turn": 15.2,
+      "t10": {
+        "ap": 8.2,
+        "cp": 0.5,
+        "w": 1.1,
+        "u": 1.53
+      },
+      "t20": {
+        "ap": 40.7,
+        "cp": 5.92,
+        "w": 2.5,
+        "u": 3.46
+      },
+      "first_upg_t": 6.1,
+      "first_proj_t": 17.4,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.71,
+      "donations": 3.57,
+      "pz": 3.29,
+      "uni": 2.66,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 9.49,
+        "association": 8.5,
+        "sponsors": 8.27,
+        "cards": 7.47,
+        "animals": 7.14
+      }
+    },
+    "side_b": {
+      "n": 70,
+      "vp": 11.76,
+      "turns": 36.47,
+      "ef": 3.4481,
+      "appeal": 80.9,
+      "cp": 18.2,
+      "rep": 14.2,
+      "workers": 3.37,
+      "upg_cnt": 4.1,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.1
+      },
+      "upg_order": [
+        {
+          "build": 53,
+          "animals": 17
+        },
+        {
+          "animals": 49,
+          "build": 17,
+          "cards": 4
+        },
+        {
+          "cards": 66,
+          "animals": 3,
+          "association": 1
+        },
+        {
+          "association": 69,
+          "animals": 1
+        }
+      ],
+      "cp2_worker_rate": 0.0,
+      "cp2_upgrade_rate": 1.0,
+      "cp2_turn": 18.8,
+      "t10": {
+        "ap": 9.2,
+        "cp": 0.23,
+        "w": 1.04,
+        "u": 1.29
+      },
+      "t20": {
+        "ap": 44.6,
+        "cp": 3.38,
+        "w": 2.08,
+        "u": 3.41
+      },
+      "first_upg_t": 7.2,
+      "first_proj_t": 22.1,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.39,
+      "donations": 1.76,
+      "pz": 2.93,
+      "uni": 2.63,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 22.03,
+        "sponsors": 8.16,
+        "association": 7.97,
+        "cards": 6.84,
+        "animals": 6.56
+      }
+    },
+    "per_map": {
+      "plan10": {
+        "wr": 0.5,
+        "dvp": 1.3,
+        "ef_a": 3.548,
+        "ef_b": 3.511
+      },
+      "plan11": {
+        "wr": 0.6,
+        "dvp": 7.4,
+        "ef_a": 3.622,
+        "ef_b": 3.408
+      },
+      "plan12": {
+        "wr": 0.6,
+        "dvp": 2.3,
+        "ef_a": 3.427,
+        "ef_b": 3.344
+      },
+      "plan13": {
+        "wr": 0.3,
+        "dvp": 1.2,
+        "ef_a": 3.491,
+        "ef_b": 3.449
+      },
+      "plan14": {
+        "wr": 0.5,
+        "dvp": 4.6,
+        "ef_a": 3.682,
+        "ef_b": 3.538
+      },
+      "plan9": {
+        "wr": 0.6,
+        "dvp": -6.1,
+        "ef_a": 3.342,
+        "ef_b": 3.5
+      },
+      "plant1": {
+        "wr": 0.6,
+        "dvp": 4.1,
+        "ef_a": 3.518,
+        "ef_b": 3.385
+      }
+    }
+  },
+  "20_10B_vs_18_10m1B_10maps": {
+    "a": "2.0-1.0B",
+    "b": "1.8-10m-1B",
+    "n_games": 100,
+    "trunc": 0,
+    "wr": 0.22,
+    "w": 22,
+    "d": 0,
+    "l": 78,
+    "dvp": -21.23,
+    "se": 2.55,
+    "p": 0.0,
+    "side_a": {
+      "n": 100,
+      "vp": -1.91,
+      "turns": 34.82,
+      "ef": 3.2191,
+      "appeal": 62.4,
+      "cp": 19.8,
+      "rep": 14.3,
+      "workers": 3.85,
+      "upg_cnt": 2.98,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 0.01,
+        "cards": 1.0,
+        "association": 0.97,
+        "sponsors": 0.0
+      },
+      "upg_order": [
+        {
+          "animals": 78,
+          "cards": 22
+        },
+        {
+          "cards": 78,
+          "animals": 22
+        },
+        {
+          "association": 97
+        },
+        {
+          "build": 1
+        }
+      ],
+      "cp2_worker_rate": 1.0,
+      "cp2_upgrade_rate": 0.0,
+      "cp2_turn": 15.1,
+      "t10": {
+        "ap": 8.8,
+        "cp": 0.6,
+        "w": 1.33,
+        "u": 1.63
+      },
+      "t20": {
+        "ap": 38.8,
+        "cp": 5.69,
+        "w": 3.33,
+        "u": 2.74
+      },
+      "first_upg_t": 6.2,
+      "first_proj_t": 19.1,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.5,
+      "donations": 2.49,
+      "pz": 3.19,
+      "uni": 2.87,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 10.37,
+        "association": 8.24,
+        "sponsors": 7.59,
+        "cards": 6.82,
+        "animals": 6.67
+      }
+    },
+    "side_b": {
+      "n": 100,
+      "vp": 19.32,
+      "turns": 34.54,
+      "ef": 3.8599,
+      "appeal": 81.5,
+      "cp": 20.6,
+      "rep": 14.6,
+      "workers": 3.51,
+      "upg_cnt": 4.0,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.0
+      },
+      "upg_order": [
+        {
+          "build": 88,
+          "animals": 12
+        },
+        {
+          "animals": 68,
+          "cards": 20,
+          "build": 12
+        },
+        {
+          "cards": 80,
+          "animals": 13,
+          "association": 7
+        },
+        {
+          "association": 93,
+          "animals": 7
+        }
+      ],
+      "cp2_worker_rate": 0.0,
+      "cp2_upgrade_rate": 1.0,
+      "cp2_turn": 16.4,
+      "t10": {
+        "ap": 8.8,
+        "cp": 0.28,
+        "w": 1.24,
+        "u": 1.77
+      },
+      "t20": {
+        "ap": 46.8,
+        "cp": 5.52,
+        "w": 2.41,
+        "u": 3.7
+      },
+      "first_upg_t": 5.9,
+      "first_proj_t": 21.3,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.86,
+      "donations": 2.54,
+      "pz": 2.97,
+      "uni": 2.65,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 20.89,
+        "association": 8.09,
+        "sponsors": 7.48,
+        "cards": 6.5,
+        "animals": 6.44
+      }
+    },
+    "per_map": {
+      "map0": {
+        "wr": 0.2,
+        "dvp": -22.2,
+        "ef_a": 3.349,
+        "ef_b": 4.09
+      },
+      "plan1a": {
+        "wr": 0.1,
+        "dvp": -20.7,
+        "ef_a": 3.074,
+        "ef_b": 3.669
+      },
+      "plan2a": {
+        "wr": 0.0,
+        "dvp": -35.2,
+        "ef_a": 2.898,
+        "ef_b": 3.956
+      },
+      "plan3a": {
+        "wr": 0.5,
+        "dvp": -9.3,
+        "ef_a": 3.497,
+        "ef_b": 3.78
+      },
+      "plan4a": {
+        "wr": 0.2,
+        "dvp": -25.6,
+        "ef_a": 3.218,
+        "ef_b": 3.997
+      },
+      "plan5a": {
+        "wr": 0.2,
+        "dvp": -15.3,
+        "ef_a": 3.335,
+        "ef_b": 3.802
+      },
+      "plan6a": {
+        "wr": 0.3,
+        "dvp": -23.3,
+        "ef_a": 3.011,
+        "ef_b": 3.679
+      },
+      "plan7a": {
+        "wr": 0.3,
+        "dvp": -26.9,
+        "ef_a": 3.12,
+        "ef_b": 3.904
+      },
+      "plan8a": {
+        "wr": 0.2,
+        "dvp": -15.7,
+        "ef_a": 3.153,
+        "ef_b": 3.595
+      },
+      "plana": {
+        "wr": 0.2,
+        "dvp": -18.1,
+        "ef_a": 3.599,
+        "ef_b": 4.21
+      }
+    }
+  },
+  "20_10B_vs_18_10m1B_exp7": {
+    "a": "2.0-1.0B",
+    "b": "1.8-10m-1B",
+    "n_games": 70,
+    "trunc": 0,
+    "wr": 0.3786,
+    "w": 26,
+    "d": 1,
+    "l": 43,
+    "dvp": -9.16,
+    "se": 3.22,
+    "p": 0.00447,
+    "side_a": {
+      "n": 70,
+      "vp": 6.36,
+      "turns": 36.6,
+      "ef": 3.2884,
+      "appeal": 71.1,
+      "cp": 19.7,
+      "rep": 14.3,
+      "workers": 3.77,
+      "upg_cnt": 2.99,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 0.014,
+        "cards": 1.0,
+        "association": 0.957,
+        "sponsors": 0.014
+      },
+      "upg_order": [
+        {
+          "animals": 53,
+          "cards": 17
+        },
+        {
+          "cards": 53,
+          "animals": 17
+        },
+        {
+          "association": 67
+        },
+        {
+          "sponsors": 1,
+          "build": 1
+        }
+      ],
+      "cp2_worker_rate": 1.0,
+      "cp2_upgrade_rate": 0.0,
+      "cp2_turn": 16.3,
+      "t10": {
+        "ap": 9.4,
+        "cp": 0.51,
+        "w": 1.14,
+        "u": 1.46
+      },
+      "t20": {
+        "ap": 39.6,
+        "cp": 4.14,
+        "w": 2.66,
+        "u": 2.59
+      },
+      "first_upg_t": 6.4,
+      "first_proj_t": 18.0,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.79,
+      "donations": 3.04,
+      "pz": 3.16,
+      "uni": 2.76,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 10.44,
+        "association": 8.81,
+        "sponsors": 7.81,
+        "animals": 7.43,
+        "cards": 7.27
+      }
+    },
+    "side_b": {
+      "n": 70,
+      "vp": 15.51,
+      "turns": 36.5,
+      "ef": 3.5483,
+      "appeal": 82.4,
+      "cp": 19.0,
+      "rep": 14.3,
+      "workers": 3.49,
+      "upg_cnt": 4.07,
+      "upg_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 0.986,
+        "sponsors": 0.086
+      },
+      "upg_order": [
+        {
+          "build": 52,
+          "animals": 18
+        },
+        {
+          "animals": 50,
+          "build": 18,
+          "cards": 2
+        },
+        {
+          "cards": 68,
+          "animals": 2
+        },
+        {
+          "association": 69
+        }
+      ],
+      "cp2_worker_rate": 0.0,
+      "cp2_upgrade_rate": 1.0,
+      "cp2_turn": 19.0,
+      "t10": {
+        "ap": 8.1,
+        "cp": 0.19,
+        "w": 1.04,
+        "u": 1.23
+      },
+      "t20": {
+        "ap": 50.4,
+        "cp": 4.03,
+        "w": 2.23,
+        "u": 3.38
+      },
+      "first_upg_t": 7.4,
+      "first_proj_t": 23.9,
+      "animals": 0.0,
+      "sponsors": 0.0,
+      "projects": 2.67,
+      "donations": 1.91,
+      "pz": 2.97,
+      "uni": 2.63,
+      "pav": 0.0,
+      "pav_share": 0.0,
+      "kiosk": 0.0,
+      "enc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "special_enc": 0.0,
+      "occ_hex": 0.0,
+      "acts": {
+        "build": 21.54,
+        "association": 8.24,
+        "sponsors": 7.96,
+        "cards": 7.0,
+        "animals": 6.7
+      }
+    },
+    "per_map": {
+      "plan10": {
+        "wr": 0.5,
+        "dvp": 2.3,
+        "ef_a": 3.603,
+        "ef_b": 3.528
+      },
+      "plan11": {
+        "wr": 0.5,
+        "dvp": 2.2,
+        "ef_a": 3.339,
+        "ef_b": 3.263
+      },
+      "plan12": {
+        "wr": 0.3,
+        "dvp": -8.9,
+        "ef_a": 3.226,
+        "ef_b": 3.496
+      },
+      "plan13": {
+        "wr": 0.35,
+        "dvp": -21.8,
+        "ef_a": 2.971,
+        "ef_b": 3.586
+      },
+      "plan14": {
+        "wr": 0.5,
+        "dvp": -3.7,
+        "ef_a": 3.586,
+        "ef_b": 3.68
+      },
+      "plan9": {
+        "wr": 0.2,
+        "dvp": -22.5,
+        "ef_a": 3.016,
+        "ef_b": 3.652
+      },
+      "plant1": {
+        "wr": 0.3,
+        "dvp": -11.7,
+        "ef_a": 3.311,
+        "ef_b": 3.649
+      }
+    }
+  }
+}

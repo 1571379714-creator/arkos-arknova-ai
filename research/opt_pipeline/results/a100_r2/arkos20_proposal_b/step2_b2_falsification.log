@@ -1,0 +1,4 @@
+[GATE B-1=PASS] z=1 vs Map5A-Pro: WR=47.5% VP=-1.48 dEF=-0.0478 BuII=99.0% Pav=6.57
+[GATE B-2=FAIL] z=2(forbid=build) vs Omni3B: WR=45.0% VP=-2.25 Pav=3.47(25.7%) Kiosk=2.05 | vs E_S_A2: WR=51.5% VP=-1.76 | vs Map5A-Pro: WR=42.0% VP=-5.94
+[GATE B-3=FAIL] pre-upg act_build (n=512): top1_disagree=4.69% cat_disagree=3.91% v_obs_leak=0.0
+[STAGE B2 COMPLETE] verdict=FAIL_NO_SUFFICIENT_SEPARATION_NEEDS_DEEPER_ARCH | B1=True B2=False B3=False

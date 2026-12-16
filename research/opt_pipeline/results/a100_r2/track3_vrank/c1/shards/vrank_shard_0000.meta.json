@@ -1,0 +1,106 @@
+{
+  "shard_idx": 0,
+  "game_range": [
+    0,
+    250
+  ],
+  "seed_range": [
+    20310000,
+    20310250
+  ],
+  "terminal_anchor_mode": 1,
+  "k_pair": 4,
+  "elapsed_s": 1104.72,
+  "worlds_spawned": 11092,
+  "truncated_worlds": 0,
+  "trunc_world_rate": 0.0,
+  "sub_opt_mismatch": 0,
+  "sub_batches": [
+    {
+      "n_games": 140,
+      "search_s": 257.34,
+      "cont_s": 29.39,
+      "search_avg_bs": 865.9,
+      "cont_avg_bs": 1547.3,
+      "cont_stats": {
+        "decisions_input": 1364,
+        "worlds_spawned": 5456,
+        "sub_opt_mismatch": 0,
+        "truncated_worlds": 0,
+        "dropped_both_terminal": 2539,
+        "kept_pairs": 8373,
+        "kept_pairs_mid": 4638,
+        "kept_pairs_leaf": 3735,
+        "total_policy_steps": 2028492
+      },
+      "mode": "vs_greedy"
+    },
+    {
+      "n_games": 35,
+      "search_s": 178.13,
+      "cont_s": 8.0,
+      "search_avg_bs": 169.9,
+      "cont_avg_bs": 1094.8,
+      "cont_stats": {
+        "decisions_input": 335,
+        "worlds_spawned": 1340,
+        "sub_opt_mismatch": 0,
+        "truncated_worlds": 0,
+        "dropped_both_terminal": 671,
+        "kept_pairs": 2009,
+        "kept_pairs_mid": 1089,
+        "kept_pairs_leaf": 920,
+        "total_policy_steps": 500315
+      },
+      "mode": "vs_greedy"
+    },
+    {
+      "n_games": 60,
+      "search_s": 374.14,
+      "cont_s": 19.2,
+      "search_avg_bs": 331.3,
+      "cont_avg_bs": 1410.1,
+      "cont_stats": {
+        "decisions_input": 866,
+        "worlds_spawned": 3464,
+        "sub_opt_mismatch": 0,
+        "truncated_worlds": 0,
+        "dropped_both_terminal": 1596,
+        "kept_pairs": 5332,
+        "kept_pairs_mid": 2909,
+        "kept_pairs_leaf": 2423,
+        "total_policy_steps": 1336752
+      },
+      "mode": "mirror"
+    },
+    {
+      "n_games": 15,
+      "search_s": 232.5,
+      "cont_s": 5.84,
+      "search_avg_bs": 99.6,
+      "cont_avg_bs": 738.5,
+      "cont_stats": {
+        "decisions_input": 208,
+        "worlds_spawned": 832,
+        "sub_opt_mismatch": 0,
+        "truncated_worlds": 0,
+        "dropped_both_terminal": 336,
+        "kept_pairs": 1328,
+        "kept_pairs_mid": 743,
+        "kept_pairs_leaf": 585,
+        "total_policy_steps": 323472
+      },
+      "mode": "mirror"
+    }
+  ],
+  "npz_file": "vrank_shard_0000.npz",
+  "npz_bytes": 9116905,
+  "num_pairs": 17042,
+  "pack_len": 59,
+  "n_pairs_t8": 9379,
+  "n_pairs_leaf": 7663,
+  "decisive_pair_frac": 0.1869,
+  "mean_abs_delta_z": 0.3517,
+  "post_final_break_leaves": 5884,
+  "post_final_break_zero_verified": true
+}

@@ -1,0 +1,49 @@
+{
+  "n_samples": 211,
+  "peak_total_gpu_mib": 9561.0,
+  "peak_total_gpu_gib": 9.337,
+  "peak_opt_only_mib": 6898.0,
+  "peak_opt_only_gib": 6.736,
+  "phase_peaks": {
+    "init": {
+      "peak_tot_mib": 3407.0,
+      "peak_opt_mib": 760.0
+    },
+    "GATE T2-1: P0 SAFETY & UNIT CHECKS": {
+      "peak_tot_mib": 4062.0,
+      "peak_opt_mib": 1408.0
+    },
+    "T2-1A: --init-from M4 3B --use-obs-value smoke": {
+      "peak_tot_mib": 6171.0,
+      "peak_opt_mib": 3510.0
+    },
+    "T2-1B (without_use_obs_flag): obs_* zero weight-decay/update guard": {
+      "peak_tot_mib": 6373.0,
+      "peak_opt_mib": 3712.0
+    },
+    "T2-1B (explicit_obs_coef_0): obs_* zero weight-decay/update guard": {
+      "peak_tot_mib": 6255.0,
+      "peak_opt_mib": 3594.0
+    },
+    "GATE T2-2: GPU THROUGHPUT BENCHMARK": {
+      "peak_tot_mib": 4058.0,
+      "peak_opt_mib": 1404.0
+    },
+    "T2-2 speed t2_2x1024x32_ep1 (T=6, 7 upds)": {
+      "peak_tot_mib": 6301.0,
+      "peak_opt_mib": 3640.0
+    },
+    "T2-2 speed t2_2x2048x32_ep1 (T=6, 7 upds)": {
+      "peak_tot_mib": 6905.0,
+      "peak_opt_mib": 4242.0
+    },
+    "T2-2 speed t2_2x2048x32_ep2_vep1 (T=6, 6 upds)": {
+      "peak_tot_mib": 6839.0,
+      "peak_opt_mib": 4176.0
+    },
+    "T2-3 fit_vobs Dev gate (20 rollouts, 10maps, T=6)": {
+      "peak_tot_mib": 9561.0,
+      "peak_opt_mib": 6898.0
+    }
+  }
+}

@@ -1,0 +1,427 @@
+{
+  "gate": "track4_split_det_oracle",
+  "ckpt_b": "/ema_3000M.pt",
+  "ckpt_s": "/content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt",
+  "maps": [
+    "plan3a",
+    "plan5a",
+    "plan6a",
+    "plan8a"
+  ],
+  "n_deals": 100,
+  "seed_base": 20261300,
+  "k_sel": 8,
+  "k_eval": 8,
+  "cuda_graph_policy": true,
+  "terminal_anchor_mode": 1,
+  "verdict": "HARD_STOP",
+  "delta_vp_port": 0.1019,
+  "p_value": 0.837889,
+  "true_deal_delta_vp": 3.01,
+  "spon_win_frac": 0.465,
+  "spon_selected_frac": 0.495,
+  "standalone_es_wr": 0.5575,
+  "step0_es_vp": 1.575,
+  "unmasked_up_sponsors": 0.0,
+  "oracle_gate": {
+    "n_opening_seats": 200,
+    "select_thresh_vp": 1.0,
+    "strong_win_thresh_vp": 2.5,
+    "spon_selected_frac": 0.495,
+    "spon_win_frac": 0.465,
+    "k_eval": {
+      "n_deals": 100,
+      "n_eval_games": 1600,
+      "delta_vp_port": 0.1019,
+      "se_vp_port": 0.4979,
+      "t_stat": 0.205,
+      "p_value": 0.837889,
+      "port_wr_vs_eb": 0.5497,
+      "port_wr_ci95": [
+        0.5252,
+        0.5739
+      ],
+      "eb_mirror_wr_sanity": 0.55,
+      "always_es_delta_vp": -0.165,
+      "always_es_se": 0.8123,
+      "always_es_wr_vs_eb": 0.5397,
+      "always_es_wr_ci95": [
+        0.5152,
+        0.564
+      ],
+      "by_map": {
+        "plan3a": {
+          "n_deals": 25,
+          "spon_selected_frac": 0.48,
+          "delta_vp_port": -1.23,
+          "se_port": 0.8501,
+          "p_port": 0.147945,
+          "always_es_delta_vp": -4.1425
+        },
+        "plan5a": {
+          "n_deals": 25,
+          "spon_selected_frac": 0.48,
+          "delta_vp_port": 1.4025,
+          "se_port": 1.249,
+          "p_port": 0.261473,
+          "always_es_delta_vp": 0.2125
+        },
+        "plan6a": {
+          "n_deals": 25,
+          "spon_selected_frac": 0.52,
+          "delta_vp_port": -0.1025,
+          "se_port": 0.8561,
+          "p_port": 0.904699,
+          "always_es_delta_vp": 1.2675
+        },
+        "plan8a": {
+          "n_deals": 25,
+          "spon_selected_frac": 0.5,
+          "delta_vp_port": 0.3375,
+          "se_port": 0.9628,
+          "p_port": 0.725931,
+          "always_es_delta_vp": 2.0025
+        }
+      }
+    },
+    "true_deal": {
+      "n_deals": 100,
+      "n_eval_games": 200,
+      "delta_vp_port": 3.01,
+      "se_vp_port": 1.2912,
+      "t_stat": 2.331,
+      "p_value": 0.019746,
+      "port_wr_vs_eb": 0.55,
+      "port_wr_ci95": [
+        0.4808,
+        0.6174
+      ],
+      "eb_mirror_wr_sanity": 0.5,
+      "always_es_delta_vp": 1.555,
+      "always_es_se": 1.5186,
+      "always_es_wr_vs_eb": 0.5325,
+      "always_es_wr_ci95": [
+        0.4634,
+        0.6004
+      ],
+      "by_map": {
+        "plan3a": {
+          "n_deals": 25,
+          "spon_selected_frac": 0.48,
+          "delta_vp_port": -2.0,
+          "se_port": 1.8881,
+          "p_port": 0.289484,
+          "always_es_delta_vp": -3.4
+        },
+        "plan5a": {
+          "n_deals": 25,
+          "spon_selected_frac": 0.48,
+          "delta_vp_port": 5.8,
+          "se_port": 2.5718,
+          "p_port": 0.024119,
+          "always_es_delta_vp": 7.36
+        },
+        "plan6a": {
+          "n_deals": 25,
+          "spon_selected_frac": 0.52,
+          "delta_vp_port": 4.16,
+          "se_port": 3.3399,
+          "p_port": 0.212928,
+          "always_es_delta_vp": -1.16
+        },
+        "plan8a": {
+          "n_deals": 25,
+          "spon_selected_frac": 0.5,
+          "delta_vp_port": 4.08,
+          "se_port": 2.1685,
+          "p_port": 0.059902,
+          "always_es_delta_vp": 3.42
+        }
+      }
+    }
+  },
+  "companion_step0_h2h": {
+    "n_games": 200,
+    "finished": 200,
+    "truncated": 0,
+    "win_rate": 0.5575,
+    "wr_ci95": [
+      0.4882,
+      0.6246
+    ],
+    "paired_vp": 1.575,
+    "se_vp": 1.5683,
+    "t_stat": 1.004,
+    "p_value": 0.315242,
+    "up_sponsors": 0.935,
+    "up_build": 0.0,
+    "by_map": {
+      "plan3a": {
+        "games": 50,
+        "wr": 0.54,
+        "vp_margin": -1.12,
+        "up_sponsors": 0.88,
+        "up_build": 0.0
+      },
+      "plan5a": {
+        "games": 50,
+        "wr": 0.64,
+        "vp_margin": 4.82,
+        "up_sponsors": 0.96,
+        "up_build": 0.0
+      },
+      "plan6a": {
+        "games": 50,
+        "wr": 0.48,
+        "vp_margin": -1.36,
+        "up_sponsors": 0.94,
+        "up_build": 0.0
+      },
+      "plan8a": {
+        "games": 50,
+        "wr": 0.57,
+        "vp_margin": 3.96,
+        "up_sponsors": 0.96,
+        "up_build": 0.0
+      }
+    }
+  },
+  "unmasked_es_retention": {
+    "n_games": 100,
+    "finished": 100,
+    "truncated": 0,
+    "win_rate": 0.28,
+    "wr_ci95": [
+      0.2014,
+      0.3749
+    ],
+    "paired_vp": -14.22,
+    "se_vp": 2.1378,
+    "t_stat": -6.652,
+    "p_value": 0.0,
+    "up_sponsors": 0.0,
+    "up_build": 1.0,
+    "by_map": {
+      "plan3a": {
+        "games": 26,
+        "wr": 0.3462,
+        "vp_margin": -8.69,
+        "up_sponsors": 0.0,
+        "up_build": 1.0
+      },
+      "plan5a": {
+        "games": 26,
+        "wr": 0.1923,
+        "vp_margin": -15.5,
+        "up_sponsors": 0.0,
+        "up_build": 1.0
+      },
+      "plan6a": {
+        "games": 24,
+        "wr": 0.25,
+        "vp_margin": -18.04,
+        "up_sponsors": 0.0,
+        "up_build": 1.0
+      },
+      "plan8a": {
+        "games": 24,
+        "wr": 0.3333,
+        "vp_margin": -15.0,
+        "up_sponsors": 0.0,
+        "up_build": 1.0
+      }
+    }
+  },
+  "search_survival_crosscheck": {
+    "top_es_deals": {
+      "n_deals": 20,
+      "n_games": 40,
+      "truncated": 0,
+      "es_vs_eb_wr": 0.525,
+      "es_vs_eb_paired_vp": 1.725,
+      "se_vp": 2.8285,
+      "p_value": 0.541957
+    },
+    "top_eb_deals": {
+      "n_deals": 20,
+      "n_games": 40,
+      "truncated": 0,
+      "es_vs_eb_wr": 0.425,
+      "es_vs_eb_paired_vp": -1.05,
+      "se_vp": 3.8713,
+      "p_value": 0.786215
+    }
+  },
+  "perf_split_det": {
+    "n_games": 6800,
+    "total_decisions": 2497989,
+    "total_batches": 1903,
+    "avg_batch_size": 1312.7,
+    "elapsed_s": 30.74,
+    "gpu_s": 18.98,
+    "dec_per_s": 81257.8,
+    "truncated": 0,
+    "cuda_graph_stats": {
+      "0": {
+        "backend": "cuda_graph",
+        "graph_hits": 1336,
+        "eager_fallbacks": 0,
+        "compiled_buckets": [
+          [
+            128,
+            64,
+            null
+          ],
+          [
+            256,
+            32,
+            null
+          ],
+          [
+            256,
+            64,
+            null
+          ],
+          [
+            512,
+            64,
+            null
+          ],
+          [
+            1024,
+            64,
+            null
+          ],
+          [
+            2048,
+            32,
+            null
+          ],
+          [
+            2048,
+            64,
+            null
+          ]
+        ],
+        "fallback_reasons": {}
+      },
+      "1": {
+        "backend": "cuda_graph",
+        "graph_hits": 567,
+        "eager_fallbacks": 0,
+        "compiled_buckets": [
+          [
+            128,
+            64,
+            null
+          ],
+          [
+            256,
+            64,
+            null
+          ],
+          [
+            512,
+            64,
+            null
+          ],
+          [
+            1024,
+            64,
+            null
+          ],
+          [
+            1024,
+            96,
+            null
+          ],
+          [
+            2048,
+            32,
+            null
+          ],
+          [
+            2048,
+            64,
+            null
+          ]
+        ],
+        "fallback_reasons": {}
+      }
+    }
+  },
+  "perf_step0": {
+    "n_games": 400,
+    "total_decisions": 149176,
+    "total_batches": 1131,
+    "avg_batch_size": 131.9,
+    "elapsed_s": 8.69,
+    "gpu_s": 7.76,
+    "dec_per_s": 17168.0,
+    "truncated": 0,
+    "cuda_graph_stats": {
+      "0": {
+        "backend": "cuda_graph",
+        "graph_hits": 743,
+        "eager_fallbacks": 0,
+        "compiled_buckets": [
+          [
+            128,
+            64,
+            null
+          ],
+          [
+            256,
+            32,
+            null
+          ],
+          [
+            256,
+            64,
+            null
+          ],
+          [
+            512,
+            32,
+            null
+          ],
+          [
+            512,
+            64,
+            null
+          ]
+        ],
+        "fallback_reasons": {}
+      },
+      "1": {
+        "backend": "cuda_graph",
+        "graph_hits": 388,
+        "eager_fallbacks": 0,
+        "compiled_buckets": [
+          [
+            128,
+            32,
+            null
+          ],
+          [
+            128,
+            64,
+            null
+          ],
+          [
+            256,
+            32,
+            null
+          ],
+          [
+            256,
+            64,
+            null
+          ]
+        ],
+        "fallback_reasons": {}
+      }
+    }
+  },
+  "elapsed_s": 3511.72
+}

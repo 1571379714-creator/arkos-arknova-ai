@@ -1,0 +1,207 @@
+{
+  "pipeline": "arkos20_proposal_b_style_film",
+  "map": "plan5a",
+  "style_cond_dim": 64,
+  "runtime_start_epoch": 1797275788.445951,
+  "status": "DONE_FAIL_NO_SUFFICIENT_SEPARATION_NEEDS_DEEPER_ARCH",
+  "steps": {
+    "ub0": {
+      "status": "PASS",
+      "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+      "style_cond_dim": 64,
+      "zero_init_diff": 0.0,
+      "z0_identity_diff": 0.0,
+      "pol_sep_z1_z2": 15.129254,
+      "vw_sep_z1_z2": 0.370481,
+      "vo_sep_z1_z2": 0.10347,
+      "mixed_style_parity_diff": 0.0,
+      "v_obs_priv_leak": 0.0,
+      "style_lrs_in_opt": [
+        0.00012
+      ],
+      "ext_opp_forbids": [
+        [],
+        [
+          "build"
+        ]
+      ],
+      "grad_norms": {
+        "fp32": {
+          "style_emb.weight": 0.317521,
+          "style_film_pol.weight": 0.308444,
+          "style_film_pol.bias": 0.25971,
+          "style_film_val.weight": 0.084345,
+          "style_film_val.bias": 0.072507,
+          "style_film_obs.weight": 0.011712,
+          "style_film_obs.bias": 0.01216
+        },
+        "bf16": {
+          "style_emb.weight": 0.317485,
+          "style_film_pol.weight": 0.304688,
+          "style_film_pol.bias": 0.255859,
+          "style_film_val.weight": 0.083984,
+          "style_film_val.bias": 0.072266,
+          "style_film_obs.weight": 0.011841,
+          "style_film_obs.bias": 0.012329
+        }
+      },
+      "elapsed_s": 3.62
+    },
+    "b0": {
+      "status": "PASS",
+      "ckpt_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step0_b0_warmstart/arkos20_style_init.pt",
+      "summary_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step0_b0_warmstart/b0_summary.json",
+      "dev_gate": {
+        "g_w3_pass": true,
+        "wr_vs_b": 0.56,
+        "vp_vs_b": -0.12,
+        "wr_vs_s": 0.52,
+        "vp_vs_s": 2.44,
+        "up_sponsors_mean": 0.5,
+        "audit_vs_b": {
+          "avg_vp": 12.46,
+          "avg_turns": 33.26,
+          "enc_sizes_avg": [
+            1.72,
+            4.0,
+            0.6,
+            1.24,
+            0.02
+          ],
+          "pavilion_avg": 7.76,
+          "pavilion_share": 0.361,
+          "kiosk_avg": 3.98,
+          "special_avg": 2.18,
+          "upgrade_rates": [
+            1.0,
+            1.0,
+            1.0,
+            0.98,
+            0.0
+          ],
+          "up_sponsors": 0.0,
+          "sub_drop_rates": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.98
+          ],
+          "first_upg_rates": [
+            0.36,
+            0.64,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "bu_sp_rate": 0.0,
+          "upg_le3_rate": 0.02,
+          "upg_le3_avg_turns": 33.0,
+          "upg_le3_avg_vp": 22.0,
+          "animals_avg": 9.62,
+          "sponsors_avg": 5.58,
+          "projects_avg": 2.76,
+          "greedy_share_cards": 0.1873,
+          "rhythm": {
+            "t10_appeal": 8.3,
+            "t10_cons": 0.32,
+            "bk2_turn": 12.66,
+            "bk2_appeal": 11.62,
+            "bk2_cons": 0.48,
+            "first_proj_turn": 17.14,
+            "first_upg_turn": 7.0
+          }
+        },
+        "audit_vs_s": {
+          "avg_vp": 11.78,
+          "avg_turns": 34.18,
+          "enc_sizes_avg": [
+            0.38,
+            4.28,
+            0.82,
+            0.78,
+            0.02
+          ],
+          "pavilion_avg": 3.02,
+          "pavilion_share": 0.232,
+          "kiosk_avg": 1.5,
+          "special_avg": 2.2,
+          "upgrade_rates": [
+            1.0,
+            0.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "up_sponsors": 1.0,
+          "sub_drop_rates": [
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_upg_rates": [
+            0.86,
+            0.0,
+            0.14,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "bu_sp_rate": 0.0,
+          "upg_le3_rate": 0.0,
+          "upg_le3_avg_turns": null,
+          "upg_le3_avg_vp": null,
+          "animals_avg": 9.84,
+          "sponsors_avg": 6.4,
+          "projects_avg": 3.04,
+          "greedy_share_cards": 0.1934,
+          "rhythm": {
+            "t10_appeal": 8.36,
+            "t10_cons": 0.26,
+            "bk2_turn": 12.58,
+            "bk2_appeal": 11.62,
+            "bk2_cons": 0.48,
+            "first_proj_turn": 16.96,
+            "first_upg_turn": 7.16
+          }
+        },
+        "val_diag": {
+          "epoch": 4,
+          "steps": 1232,
+          "train_kl": 0.14404,
+          "train_vw_mse": 0.00504,
+          "train_ovw_mse": 0.00801,
+          "val_kl_b": 0.05619,
+          "val_kl_s": 0.25059,
+          "act_build_agree": 0.9352,
+          "act_build_rows": 3827,
+          "elapsed_s": 25.81
+        }
+      },
+      "elapsed_s": 231.12
+    },
+    "b1": {
+      "status": "PASS",
+      "elapsed_s": 3080.1,
+      "last_update": 810,
+      "last_decisions": 79719134,
+      "last_wr": 0.46740331491712706,
+      "ckpt_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step1_b1_ppo/final.pt"
+    },
+    "b2": {
+      "status": "PASS",
+      "verdict": "FAIL_NO_SUFFICIENT_SEPARATION_NEEDS_DEEPER_ARCH",
+      "gates": {
+        "gate_b1_pass": true,
+        "gate_b2_pass": false,
+        "gate_b3_pass": false
+      },
+      "summary_path": "/content/opt_pipeline_runs/arkos20_proposal_b/b2_falsification_summary.json"
+    }
+  },
+  "updated_at_utc": "2026-12-14T20:12:47Z",
+  "runtime_elapsed_h": 0.939
+}

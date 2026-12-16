@@ -1,0 +1,40 @@
+{
+  "pipeline": "track4_day2_m4_spon2",
+  "updated_at_utc": "2026-12-14T01:26:35Z",
+  "runtime_elapsed_h": 4.226,
+  "status": "RUNNING",
+  "artifact_count": 5,
+  "total_mb": 0.1,
+  "artifacts": [
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/pipeline_state.json",
+      "local_rel": "track4_day2/pipeline_state.json",
+      "size_bytes": 53955,
+      "sha256": "8cfc943c7e1b4aa117f01f314d6cf1ef6a27a5ff70c15ac85cf39ad77d4014b5"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/run_track4_orchestrator.log",
+      "local_rel": "track4_day2/run_track4_orchestrator.log",
+      "size_bytes": 506,
+      "sha256": "a3cc6b61bef8f68786618e17ed2870db3abb2b6bafc193b6d1241628b4ceb163"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/run_track4_status.json",
+      "local_rel": "track4_day2/run_track4_status.json",
+      "size_bytes": 1018,
+      "sha256": "950a2038825bb10f3e190831013293416962d40038d7a8c5ce45a78c92ebdcfa"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step0_w2_probe/w2_probe_summary.json",
+      "local_rel": "track4_day2/step0_w2_probe/w2_probe_summary.json",
+      "size_bytes": 44186,
+      "sha256": "61730a97654398c8d21d97e54d0c25ad52526a0f8c6106bc752480d9fb291db1"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step0_w2_probe.log",
+      "local_rel": "track4_day2/step0_w2_probe.log",
+      "size_bytes": 2708,
+      "sha256": "bcff7020b28940e9b7b2bfde3f18d1e6ad1ce1f0d11faf4db2e289c1f96d07d8"
+    }
+  ]
+}

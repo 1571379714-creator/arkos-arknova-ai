@@ -1,0 +1,27 @@
+[LOADED] arkos_1.8_map5a_pro_1b.pt fixed_board_id=None forbid=()
+[LOADED] arkos_1.8_omni_3b.pt fixed_board_id=None forbid=()
+[A2_1_plan5a_pro1b_vs_omni3b_v43] 25W-34L-1T (fail=0, trunc=0) WR=42.5% (95% CI [31.7%, 53.3%], p=0.1737) | VP=-1.13+/-2.27 (t=-0.50, p=0.6180) | 1590.7s [A2_1_plan5a_pro1b_vs_omni3b_v43]
+    Audit: VP=16.2 Turns=31.9 Enc1..5=[1.75, 3.85, 0.93, 1.15, 0.03] Pav=7.55(35%) Kiosk=4.37 Spec=2.05 Upg=[1.0, 1.0, 1.0, 1.0, 0.0] SponII=0.0% GreedyCards=n/a Anim=9.3 Spon=5.15 Proj=2.72
+    Rhythm: T10(Ap=9.3,Co=0.3) Bk2(T=12.2,Ap=12.3,Co=0.4) 1stProj=T16.7 1stUpg=T6.6
+    Perf: 1590.7s (26.512s/g) | packed=True | cg=True | A=72.65ms/dec | A_NN/dec=8114.8 (pol=83,381,055 val=1,564,821 bs=1234.4) | GPU_A=450.3s Rust=660.1s
+    Search: searched=4189/10468 (40.0%) | overrides=1172 (28.0%) | term_leaves=35.6% | avg_roll_steps=78.0
+
+[ARM DONE A2_1_plan5a_pro1b_vs_omni3b_v43] 25W-34L-1T WR=42.5% (p=0.1737) | VP=-1.13+/-2.27 (p=0.6180) | EF_g=4.1049 vs 4.1487 (dEF=-0.0438+/-0.0837, p=0.6005) | EF_r=4.0825 vs 4.1245 | A_SponII=0.0% B_SponII=0.0% B_BldII=100.0% | elapsed=1590.7s sha256=fe72072403810a90e250a478e7209f5fe5c50224bb91356fe0a2c05f2c77b3a8
+[LOADED] arkos_1.8_map6a_pro_1b.pt fixed_board_id=None forbid=()
+[A2_2_plan6a_pro1b_vs_omni3b_v43] 40W-20L-0T (fail=0, trunc=0) WR=66.7% (95% CI [55.8%, 77.5%], p=0.0026) | VP=+9.47+/-2.54 (t=+3.72, p=0.0002) | 1649.0s [A2_2_plan6a_pro1b_vs_omni3b_v43]
+    Audit: VP=17.3 Turns=32.0 Enc1..5=[1.93, 4.3, 1.43, 0.28, 0.0] Pav=8.17(36%) Kiosk=4.47 Spec=2.0 Upg=[1.0, 1.0, 1.0, 1.0, 0.0] SponII=0.0% GreedyCards=n/a Anim=9.27 Spon=4.8 Proj=3.03
+    Rhythm: T10(Ap=8.9,Co=0.4) Bk2(T=12.7,Ap=12.7,Co=0.8) 1stProj=T14.7 1stUpg=T6.2
+    Perf: 1649.0s (27.483s/g) | packed=True | cg=True | A=72.67ms/dec | A_NN/dec=7878.4 (pol=83,808,611 val=1,553,852 bs=1205.0) | GPU_A=463.4s Rust=688.1s
+    Search: searched=4350/10835 (40.1%) | overrides=1150 (26.4%) | term_leaves=38.6% | avg_roll_steps=76.0
+
+[ARM DONE A2_2_plan6a_pro1b_vs_omni3b_v43] 40W-20L-0T WR=66.7% (p=0.0026) | VP=+9.47+/-2.54 (p=0.0002) | EF_g=4.1189 vs 3.7992 (dEF=+0.3197+/-0.0862, p=0.0002) | EF_r=4.1036 vs 3.7940 | A_SponII=0.0% B_SponII=0.0% B_BldII=100.0% | elapsed=1649.0s sha256=f31dde80124475e4ec472a1f940ab5219417aca184b7bc7fe78c1814cb3c40de
+[LOADED] ema_350M.pt fixed_board_id=None forbid=('build',)
+[A2_3_plan5a_pro1b_vs_es_a2_v43] 38W-22L-0T (fail=0, trunc=0) WR=63.3% (95% CI [54.0%, 72.7%], p=0.0050) | VP=+7.17+/-1.94 (t=+3.70, p=0.0002) | 1112.4s [A2_3_plan5a_pro1b_vs_es_a2_v43]
+    Audit: VP=19.7 Turns=31.8 Enc1..5=[1.68, 3.77, 1.03, 1.3, 0.02] Pav=7.98(36%) Kiosk=4.73 Spec=2.0 Upg=[1.0, 1.0, 1.0, 1.0, 0.0] SponII=0.0% GreedyCards=n/a Anim=9.35 Spon=4.88 Proj=2.9
+    Rhythm: T10(Ap=9.2,Co=0.3) Bk2(T=12.1,Ap=11.7,Co=0.4) 1stProj=T17.2 1stUpg=T6.6
+    Perf: 1112.4s (18.540s/g) | packed=True | cg=True | A=73.76ms/dec | A_NN/dec=8438.1 (pol=86,934,415 val=1,589,501 bs=1289.7) | GPU_A=456.7s Rust=442.5s
+    Search: searched=4207/10491 (40.1%) | overrides=1155 (27.5%) | term_leaves=36.2% | avg_roll_steps=79.8
+
+[ARM DONE A2_3_plan5a_pro1b_vs_es_a2_v43] 38W-22L-0T WR=63.3% (p=0.0050) | VP=+7.17+/-1.94 (p=0.0002) | EF_g=4.2201 vs 3.9852 (dEF=+0.2349+/-0.0691, p=0.0007) | EF_r=4.2044 vs 3.9686 | A_SponII=0.0% B_SponII=83.3% B_BldII=0.0% | elapsed=1112.4s sha256=1dd3f4e753d1be4409f90320eae681a25a1a153a63d54e019ba06bdc1c27b39b
+
+[ALL A2 ARMS DONE] total_s=4353.6s

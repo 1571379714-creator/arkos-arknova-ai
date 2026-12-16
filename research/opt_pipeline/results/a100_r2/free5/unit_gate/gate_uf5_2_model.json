@@ -1,0 +1,64 @@
+{
+  "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+  "device": "cuda",
+  "u_f5_2a_dual_row_masks": {
+    "status": "PASS",
+    "bijection_rows_verified": 2573,
+    "drop1_rows_by_action": [
+      235,
+      248,
+      243,
+      234,
+      227
+    ],
+    "first_upg_rows_by_action": [
+      55,
+      58,
+      60,
+      56,
+      68
+    ],
+    "first_upg_pure_1opt_rows": 292,
+    "first_upg_extra_rows": 5,
+    "first_uow_rows_checked": 4,
+    "drop1_uow_worker_unmasked_rows": 287,
+    "forbidden_picks": 0,
+    "worker_evasion_picks": 0,
+    "max_prob_sum_err": 2.980232238769531e-07,
+    "max_ratio_err_fp32": 0.0,
+    "max_forced_1opt_grad": 0.0,
+    "w2_1w_at_2w_diff": 0.0,
+    "w2_1w_pure_upg_diff": 0.0,
+    "w2_1w_extra_row_checked": true,
+    "w2_1w_ratio_err_fp32": 0.0,
+    "w2_1w_forced_grad": 0.0,
+    "grad_checked": {
+      "fp32": true,
+      "bf16": true
+    },
+    "elapsed_s": 49.49
+  },
+  "u_f5_2b_curr_film_val_obs": {
+    "status": "PASS",
+    "curr_cond_dim": 22,
+    "zero_curr_film_pol": true,
+    "pol_curr_leak": 0.0,
+    "active_vw_delta": 0.04993,
+    "active_vo_delta": 0.0066,
+    "free_vs_none_diff": 0.0,
+    "strip_to_vanilla_ulp_diff": 0.0,
+    "v_obs_priv_leak": 0.0,
+    "phase2_freeze_adamw_drift": 0.0,
+    "elapsed_s": 0.73
+  },
+  "u_f5_2c_w3_masked_safe_kl": {
+    "status": "PASS",
+    "teacher_zero_prob_options": 381,
+    "kl_by_mode": {
+      "fp32": 0.076006,
+      "bf16": 0.075683
+    },
+    "elapsed_s": 0.13
+  },
+  "status": "PASS"
+}

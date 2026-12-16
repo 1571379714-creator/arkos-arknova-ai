@@ -1,0 +1,62 @@
+
+================ GATE U1: RUST TESTS, CLIPPY, ISOLATED WHEEL & 90/90 PARITY ================
+
+[CMD] U1a cargo test --workspace:
+  cargo test --workspace -- --nocapture
+[OK] U1a cargo test --workspace (14.0s)
+
+[CMD] U1b cargo clippy --workspace --all-targets -- -D warnings:
+  cargo clippy --workspace --all-targets -- -D warnings
+[OK] U1b cargo clippy --workspace --all-targets -- -D warnings (0.8s)
+
+[CMD] U1c maturin build --release:
+  maturin build --release --manifest-path /content/opt_pipeline/crates/arknova-py/Cargo.toml --out /content/opt_pipeline_runs/step0/unit_gate_t34/wheels
+[OK] U1c maturin build --release (35.8s)
+
+[CMD] U1c isolated pip install --no-deps --target /content/opt_pipeline/pylibs:
+  /usr/bin/python3 -m pip install --no-deps --target /content/opt_pipeline/pylibs /content/opt_pipeline_runs/step0/unit_gate_t34/wheels/arknova_rs-0.1.0-cp313-cp313-manylinux_2_34_x86_64.whl
+[OK] U1c isolated pip install --no-deps --target /content/opt_pipeline/pylibs (0.5s)
+
+[CMD] U1d 90/90 asymmetric + 10/10 mirror Frozen Oracle parity:
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py --_internal-parity --threads 6 --_internal-out /content/opt_pipeline_runs/step0/unit_gate_t34/u1d_parity_90x10.json
+[OK] U1d 90/90 asymmetric + 10/10 mirror Frozen Oracle parity (28.0s)
+
+================ GATE U2: TRACK #3 (Vrank-M4) PARITY, ZERO-LEAK & COLLECTOR SMOKE ================
+
+[CMD] Gate U2 (Track #3 Vrank-M4 unit suite):
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py --_internal-u2 --ckpt /ema_3000M.pt --threads 6 --_internal-out /content/opt_pipeline_runs/step0/unit_gate_t34/gate_u2.json
+[OK] Gate U2 (Track #3 Vrank-M4 unit suite) (229.0s)
+
+================ GATE U3: TRACK #4 (M4-SponII & ORACLE GATE) UNIT SUITE ================
+
+[CMD] Gate U3 (Track #4 M4-SponII & Oracle Gate unit suite):
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py --_internal-u3 --ckpt /ema_3000M.pt --threads 6 --u3-upg-rows 2000 --_internal-out /content/opt_pipeline_runs/step0/unit_gate_t34/gate_u3.json
+[FAIL] Gate U3 (Track #4 M4-SponII & Oracle Gate unit suite) (rc=1, 4.1s)
+--- OUTPUT TAIL ---
+Traceback (most recent call last):
+  File "/content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py", line 1323, in <module>
+    main()
+    ~~~~^^
+  File "/content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py", line 1252, in main
+    _run_u3_child(args.ckpt, args.threads, args.u3_upg_rows, Path(args._internal_out))
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py", line 862, in _run_u3_child
+    new_lp = out_tr["logp"].index_select(0, picked_stoch)
+RuntimeError: Inference tensors cannot be saved for backward. Please do not use Tensors created in inference mode in computation tracked by autograd. To work around this, you can make a clone to get a normal tensor and use it in autograd, or use `torch.no_grad()` instead of `torch.inference_mode()`.
+Traceback (most recent call last):
+  File "/content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py", line 1323, in <module>
+    main()
+    ~~~~^^
+  File "/content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py", line 1300, in main
+    _run_cmd(
+    ~~~~~~~~^
+        [
+        ^
+    ...<8 lines>...
+        env=env,
+        ^^^^^^^^
+    )
+    ^
+  File "/content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py", line 162, in _run_cmd
+    raise RuntimeError(f"Command failed ({desc}, rc={proc.returncode})")
+RuntimeError: Command failed (Gate U3 (Track #4 M4-SponII & Oracle Gate unit suite), rc=1)

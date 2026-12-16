@@ -1,0 +1,77 @@
+{
+  "out_ckpt": "/root/arknova-rs-u19/runs/arkos19_universal_600m/ema_600M_vobs.pt",
+  "value_head": "mse",
+  "obs_val_dropout": 0.1,
+  "frozen_drift": 0.0,
+  "v_obs_priv_leak": 0.0,
+  "v_world_sens": 1.6640625,
+  "cal_obs": {
+    "T<=12": {
+      "n": 13852,
+      "brier": 0.2823,
+      "ece": 0.33,
+      "ev_win": 0.1102,
+      "ev_mgn": 0.1825,
+      "vp_mae": 29.62
+    },
+    "13-24": {
+      "n": 16175,
+      "brier": 0.2559,
+      "ece": 0.3063,
+      "ev_win": 0.1489,
+      "ev_mgn": 0.2598,
+      "vp_mae": 27.4
+    },
+    ">=25": {
+      "n": 126479,
+      "brier": 0.1478,
+      "ece": 0.1775,
+      "ev_win": 0.3323,
+      "ev_mgn": 0.4565,
+      "vp_mae": 16.76
+    },
+    "ALL": {
+      "n": 156506,
+      "brier": 0.1709,
+      "ece": 0.2043,
+      "ev_win": 0.2732,
+      "ev_mgn": 0.3596,
+      "vp_mae": 18.99
+    }
+  },
+  "cal_world": {
+    "T<=12": {
+      "n": 13852,
+      "brier": 0.2731,
+      "ece": 0.3232,
+      "ev_win": 0.1347,
+      "ev_mgn": 0.2172,
+      "vp_mae": 28.91
+    },
+    "13-24": {
+      "n": 16175,
+      "brier": 0.2485,
+      "ece": 0.3001,
+      "ev_win": 0.1683,
+      "ev_mgn": 0.2977,
+      "vp_mae": 26.58
+    },
+    ">=25": {
+      "n": 126479,
+      "brier": 0.132,
+      "ece": 0.1649,
+      "ev_win": 0.3987,
+      "ev_mgn": 0.5406,
+      "vp_mae": 15.18
+    },
+    "ALL": {
+      "n": 156506,
+      "brier": 0.1565,
+      "ece": 0.1929,
+      "ev_win": 0.3289,
+      "ev_mgn": 0.4326,
+      "vp_mae": 17.57
+    }
+  },
+  "elapsed_s": 93.85
+}

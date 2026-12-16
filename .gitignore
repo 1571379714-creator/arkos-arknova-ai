@@ -1,0 +1,49 @@
+# Build artifacts & compiled libraries
+target/
+**/target/
+*.so
+*.dylib
+*.dll
+*.pyd
+*.whl
+*.o
+*.a
+*.rlib
+
+# Model weights & large binary data (hosted via GitHub Releases)
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+*.bin
+*.npy
+*.npz
+*.tar.gz
+*.zip
+
+# Training outputs & temporary logs
+runs/
+**/runs/
+experiments/
+**/experiments/
+py_pkg/
+pylibs/
+.backups/
+.track*_backup/
+.arkos19*_backup/
+.coop_locks/
+
+# Python / OS / IDE
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+node_modules/
+.DS_Store
+Thumbs.db
+*.swp
+.env
+.env.*

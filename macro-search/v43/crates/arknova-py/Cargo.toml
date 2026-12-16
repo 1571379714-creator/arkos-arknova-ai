@@ -1,0 +1,17 @@
+[package]
+name = "arknova-py"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "arknova_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+arknova-core = { path = "../arknova-core" }
+arknova-encode = { path = "../arknova-encode" }
+arknova-search = { path = "../arknova-search" }
+pyo3.workspace = true
+numpy.workspace = true
+serde_json.workspace = true
+rayon.workspace = true

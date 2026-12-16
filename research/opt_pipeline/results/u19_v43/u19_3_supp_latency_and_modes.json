@@ -1,0 +1,158 @@
+{
+  "status": "PASS",
+  "device": "cuda",
+  "arknova_rs_file": "/root/arknova-rs-u19-v43/pylibs/arknova_rs/__init__.py",
+  "warm_searched_latency_18793": {
+    "2P": {
+      "medium": {
+        "n_searched_probes": 3,
+        "median_wall_ms": 612.8,
+        "mean_wall_ms": 581.3,
+        "max_wall_ms": 736.3,
+        "mean_gpu_ms": 544.2,
+        "mean_rust_ms": 36.4,
+        "mean_pol_states": 1066.3,
+        "mean_val_states": 59.3
+      },
+      "high": {
+        "n_searched_probes": 3,
+        "median_wall_ms": 1139.5,
+        "mean_wall_ms": 979.7,
+        "max_wall_ms": 1295.8,
+        "mean_gpu_ms": 870.8,
+        "mean_rust_ms": 108.0,
+        "mean_pol_states": 3008.0,
+        "mean_val_states": 116.0
+      },
+      "ultra": {
+        "n_searched_probes": 3,
+        "median_wall_ms": 1465.1,
+        "mean_wall_ms": 1204.6,
+        "max_wall_ms": 1488.7,
+        "mean_gpu_ms": 1044.5,
+        "mean_rust_ms": 159.0,
+        "mean_pol_states": 4988.3,
+        "mean_val_states": 168.7
+      }
+    },
+    "3P": {
+      "medium": {
+        "n_searched_probes": 3,
+        "median_wall_ms": 173.5,
+        "mean_wall_ms": 290.2,
+        "max_wall_ms": 525.7,
+        "mean_gpu_ms": 266.0,
+        "mean_rust_ms": 23.6,
+        "mean_pol_states": 646.3,
+        "mean_val_states": 40.0
+      },
+      "high": {
+        "n_searched_probes": 3,
+        "median_wall_ms": 373.1,
+        "mean_wall_ms": 711.0,
+        "max_wall_ms": 1470.5,
+        "mean_gpu_ms": 635.5,
+        "mean_rust_ms": 74.7,
+        "mean_pol_states": 2080.0,
+        "mean_val_states": 73.3
+      },
+      "ultra": {
+        "n_searched_probes": 3,
+        "median_wall_ms": 348.9,
+        "mean_wall_ms": 678.1,
+        "max_wall_ms": 1364.1,
+        "mean_gpu_ms": 590.1,
+        "mean_rust_ms": 87.2,
+        "mean_pol_states": 2999.0,
+        "mean_val_states": 105.3
+      }
+    },
+    "4P": {
+      "medium": {
+        "n_searched_probes": 3,
+        "median_wall_ms": 356.6,
+        "mean_wall_ms": 385.6,
+        "max_wall_ms": 571.9,
+        "mean_gpu_ms": 353.9,
+        "mean_rust_ms": 31.1,
+        "mean_pol_states": 944.0,
+        "mean_val_states": 56.0
+      },
+      "high": {
+        "n_searched_probes": 3,
+        "median_wall_ms": 831.4,
+        "mean_wall_ms": 690.5,
+        "max_wall_ms": 958.4,
+        "mean_gpu_ms": 603.7,
+        "mean_rust_ms": 86.0,
+        "mean_pol_states": 2382.3,
+        "mean_val_states": 106.7
+      },
+      "ultra": {
+        "n_searched_probes": 3,
+        "median_wall_ms": 991.6,
+        "mean_wall_ms": 908.0,
+        "max_wall_ms": 1348.2,
+        "mean_gpu_ms": 792.5,
+        "mean_rust_ms": 114.6,
+        "mean_pol_states": 4535.7,
+        "mean_val_states": 157.3
+      }
+    }
+  },
+  "e2e_mode_sanity": {
+    "2P_marine_draft_exp7_plan11": {
+      "n_games": 4,
+      "wins": 4,
+      "losses": 0,
+      "ties": 0,
+      "failed": 0,
+      "truncated": 0,
+      "win_rate": 1.0,
+      "hybrid_outcome": 1.0,
+      "paired_vp": 23.25,
+      "se_vp": 2.25,
+      "ef": {
+        "ef_game_a": 4.1696,
+        "ef_game_opp": 3.4566,
+        "paired_delta_ef": 0.713,
+        "se_delta_ef": 0.0297,
+        "t_delta_ef": 24.041,
+        "p_delta_ef": 0.0,
+        "ef_ratio_a": 4.1407,
+        "ef_ratio_opp": 3.4519,
+        "delta_ef_ratio": 0.6889
+      },
+      "searches_a": 403,
+      "s_per_game": 62.01,
+      "option_resizes": 0
+    },
+    "2P_base_nodraft_peaceful": {
+      "n_games": 4,
+      "wins": 4,
+      "losses": 0,
+      "ties": 0,
+      "failed": 0,
+      "truncated": 0,
+      "win_rate": 1.0,
+      "hybrid_outcome": 1.0,
+      "paired_vp": 12.0,
+      "se_vp": 3.5,
+      "ef": {
+        "ef_game_a": 4.1924,
+        "ef_game_opp": 3.8157,
+        "paired_delta_ef": 0.3767,
+        "se_delta_ef": 0.0944,
+        "t_delta_ef": 3.989,
+        "p_delta_ef": 6.6e-05,
+        "ef_ratio_a": 4.1905,
+        "ef_ratio_opp": 3.8095,
+        "delta_ef_ratio": 0.381
+      },
+      "searches_a": 278,
+      "s_per_game": 29.58,
+      "option_resizes": 0
+    }
+  },
+  "elapsed_s": 388.34
+}

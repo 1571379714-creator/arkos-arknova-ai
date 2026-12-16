@@ -1,0 +1,1226 @@
+"""Zero-Copy Pinned Staging Buffers, GPU-Resident Compact Rollout Buffer & Stratified PFSP EMA League.
+
+Key engineering guarantees (#11, #12, #15):
+  - 1D contiguous prefix pinned buffers (`[:n * pack_len].view(n, pack_len)`) for true async PCIe DMA.
+  - GPU-resident compact rollout buffer (~480-550 MB VRAM for 65,536 steps, ~0 MB WSL2 CPU RAM) ->
+    ZERO H2D transfer during PPO update epochs!
+  - CPU NumPy `np.repeat` ragged option minibatch gather (`~0.04 ms/mb`, ZERO GPU `torch.repeat_interleave`,
+    eliminating ROCm HIP length-mismatch bug #11 §3.2!).
+  - Stratified PFSP EMA league (stores bf16 EMA snapshots in CPU RAM ~12 MB each; `K=1` active GPU
+    opponent rotated every `rotate_every` rollouts; never raw weights, never stale-anchor dominated!).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import torch
+
+from python.ppo.model_ppo import FastArkNovaPPONet, INC_AUX_DIM, _FRESH_HEAD_EMA_PREFIXES, align_pack_len
+from arknova.rl import encode
+
+
+class PinnedStagingBuffer:
+    """Caller-owned pre-allocated pinned CPU staging tensors written in-place by Rust `PpoVecEnv`.
+
+    Uses 1D contiguous prefix arrays for `packed_*` (`capacity = B_cap * L_max`) so slicing
+    `[:n * pack_len].view(n, pack_len)` is ALWAYS 100% contiguous with zero hidden CPU copy!
+    """
+
+    def __init__(
+        self,
+        batch_cap: int,
+        *,
+        encoder_version: int = 18,
+        max_seats: int = 2,
+        privileged: bool = True,
+        option_cap: int | None = None,
+        pin_memory: bool = True,
+    ):
+        self.batch_cap = int(batch_cap)
+        self.encoder_version = int(encoder_version)
+        self.max_seats = int(max_seats)
+        self.privileged = bool(privileged)
+        self.pin_memory = bool(pin_memory and torch.cuda.is_available())
+
+        size = encode.sizes(max_seats=self.max_seats)
+        self.n_scalars = int(size["scalars"])
+        self.n_set_slots = int(size["sets"])  # 170 in 2p
+        self.se_dim = int(size["set_extra"]) + (5 if self.encoder_version >= 18 else 0)
+        self.cell_dim = int(encode.CELL_FEATURES) + (2 if self.encoder_version >= 18 else 0)
+        self.priv_slots = int(sum(sl.stop - sl.start for sl in encode.PRIV_SLICES.values()))  # 38
+        self.priv_scalars_dim = int(size["priv_scalars"])  # 21
+        self.opt_num_dim = int(size["option_numbers"])  # 15
+
+        self.option_cap = int(option_cap if option_cap is not None else max(4096, self.batch_cap * 80))
+
+        def _alloc(shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+            return torch.empty(shape, dtype=dtype, pin_memory=self.pin_memory)
+
+        # Fixed-stride per-decision staging tensors
+        self.scalars = _alloc((self.batch_cap, self.n_scalars), torch.float32)
+        self.context = _alloc((self.batch_cap, 2), torch.int16)
+        self.maps_dyn = _alloc((self.batch_cap, self.max_seats, encode.N_CELLS, self.cell_dim), torch.uint8)
+        self.maps_bid = _alloc((self.batch_cap, self.max_seats), torch.int16)
+        self.counts = _alloc((self.batch_cap,), torch.int32)
+
+        # 1D contiguous prefix packed-card staging tensors (Rust writes stride `pack_len` into [0..n*pack_len])
+        self.packed_card_ids = _alloc((self.batch_cap * self.n_set_slots,), torch.int16)
+        self.packed_set_extras = _alloc((self.batch_cap * self.n_set_slots * self.se_dim,), torch.float32)
+        self.packed_slot_kind = _alloc((self.batch_cap * self.n_set_slots,), torch.uint8)
+
+        # Privileged tensors (allocated when privileged=True; skipped completely for opponent policy!)
+        if self.privileged:
+            self.priv_sets = _alloc((self.batch_cap, self.priv_slots), torch.int16)
+            self.priv_positions = _alloc((self.batch_cap, self.priv_slots, 1), torch.float32)
+            self.priv_scalars = _alloc((self.batch_cap, self.priv_scalars_dim), torch.float32)
+        else:
+            self.priv_sets = None
+            self.priv_positions = None
+            self.priv_scalars = None
+
+        self._alloc_options(self.option_cap)
+        self._rebuild_numpy_views()
+
+    def _alloc_options(self, cap: int) -> None:
+        self.option_cap = int(cap)
+
+        def _alloc(shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+            return torch.empty(shape, dtype=dtype, pin_memory=self.pin_memory)
+
+        self.option_words = _alloc((self.option_cap, 3), torch.int16)
+        self.option_cards = _alloc((self.option_cap, 5), torch.int16)
+        self.option_numbers = _alloc((self.option_cap, self.opt_num_dim), torch.float32)
+        self.option_cell_ids = _alloc((self.option_cap, 5), torch.uint8)
+        self.option_packed_slots = _alloc((self.option_cap, 5), torch.int16)
+        self.option_build_cat = _alloc((self.option_cap,), torch.uint8)
+        self.owner = _alloc((self.option_cap,), torch.int32)
+
+    def _rebuild_numpy_views(self) -> None:
+        """Cached 1D/flat NumPy views passed to PyO3 `PyReadwriteArray` with zero per-step dict allocation."""
+        d: dict[str, np.ndarray] = {
+            "scalars": self.scalars.numpy().reshape(-1),
+            "context": self.context.numpy().reshape(-1),
+            "packed_card_ids": self.packed_card_ids.numpy(),
+            "packed_set_extras": self.packed_set_extras.numpy(),
+            "packed_slot_kind": self.packed_slot_kind.numpy(),
+            "maps_dyn": self.maps_dyn.numpy().reshape(-1),
+            "maps_bid": self.maps_bid.numpy().reshape(-1),
+            "counts": self.counts.numpy(),
+            "option_words": self.option_words.numpy().reshape(-1),
+            "option_cards": self.option_cards.numpy().reshape(-1),
+            "option_numbers": self.option_numbers.numpy().reshape(-1),
+            "option_cell_ids": self.option_cell_ids.numpy().reshape(-1),
+            "option_packed_slots": self.option_packed_slots.numpy().reshape(-1),
+            "option_build_cat": self.option_build_cat.numpy(),
+            "owner": self.owner.numpy(),
+        }
+        if self.privileged and self.priv_sets is not None:
+            assert self.priv_positions is not None and self.priv_scalars is not None
+            d["priv_sets"] = self.priv_sets.numpy().reshape(-1)
+            d["priv_positions"] = self.priv_positions.numpy().reshape(-1)
+            d["priv_scalars"] = self.priv_scalars.numpy().reshape(-1)
+        self.rust_dict = d
+
+    def ensure_option_cap(self, needed: int) -> None:
+        if needed <= self.option_cap:
+            return
+        new_cap = max(needed, int(self.option_cap * 1.35))
+        new_cap = ((new_cap + 4095) // 4096) * 4096
+        self._alloc_options(new_cap)
+        self._rebuild_numpy_views()
+
+    def to_gpu(
+        self,
+        device: torch.device,
+        *,
+        n: int,
+        m: int,
+        pack_len: int,
+        include_priv: bool = True,
+        include_options: bool = True,
+    ) -> dict[str, torch.Tensor]:
+        """Async non-blocking H2D of contiguous prefix views (ZERO CPU copy, ZERO CPU cast!)."""
+        nb = device.type == "cuda"
+        pk = max(1, int(pack_len))
+        out: dict[str, torch.Tensor] = {
+            "scalars": self.scalars[:n].to(device, non_blocking=nb),
+            "context": self.context[:n].to(device, non_blocking=nb),
+            "packed_card_ids": self.packed_card_ids[: n * pk].view(n, pk).to(device, non_blocking=nb),
+            "packed_set_extras": self.packed_set_extras[: n * pk * self.se_dim]
+            .view(n, pk, self.se_dim)
+            .to(device, non_blocking=nb),
+            "packed_slot_kind": self.packed_slot_kind[: n * pk].view(n, pk).to(device, non_blocking=nb),
+            "maps_dyn": self.maps_dyn[:n].to(device, non_blocking=nb),
+            "maps_bid": self.maps_bid[:n].to(device, non_blocking=nb),
+        }
+        if include_priv and self.privileged and self.priv_sets is not None:
+            assert self.priv_positions is not None and self.priv_scalars is not None
+            out["priv_sets"] = self.priv_sets[:n].to(device, non_blocking=nb)
+            out["priv_positions"] = self.priv_positions[:n].to(device, non_blocking=nb)
+            out["priv_scalars"] = self.priv_scalars[:n].to(device, non_blocking=nb)
+        if include_options:
+            out["counts"] = self.counts[:n].to(device, non_blocking=nb)
+            out["option_words"] = self.option_words[:m].to(device, non_blocking=nb)
+            out["option_cards"] = self.option_cards[:m].to(device, non_blocking=nb)
+            out["option_numbers"] = self.option_numbers[:m].to(device, non_blocking=nb)
+            out["option_cell_ids"] = self.option_cell_ids[:m].to(device, non_blocking=nb)
+            out["option_packed_slots"] = self.option_packed_slots[:m].to(device, non_blocking=nb)
+            out["option_build_cat"] = self.option_build_cat[:m].to(device, non_blocking=nb)
+            out["owner"] = self.owner[:m].to(device, non_blocking=nb)
+        return out
+
+
+class GpuStagingBuffer:
+    """Reusable pre-allocated GPU staging buffer for zero-alloc opponent & bootstrap inference.
+
+    Eliminates 16 per-tick GPU allocations in `PinnedStagingBuffer.to_gpu()` and aligns
+    `pack_len` to multiples of `pack_len_align` (16/32) with exact zero padding!
+    """
+
+    def __init__(
+        self,
+        batch_cap: int,
+        device: torch.device,
+        *,
+        encoder_version: int = 18,
+        max_seats: int = 2,
+        privileged: bool = False,
+        include_options: bool = True,
+        l_store: int = 96,
+        opt_cap: int | None = None,
+        pack_len_align: int = 16,
+        extras_dtype: torch.dtype | None = None,
+    ):
+        self.batch_cap = int(batch_cap)
+        self.device = device
+        self.encoder_version = int(encoder_version)
+        self.max_seats = int(max_seats)
+        self.privileged = bool(privileged)
+        self.include_options = bool(include_options)
+        self.pack_len_align = max(1, int(pack_len_align))
+        self.extras_dtype = (
+            extras_dtype
+            if extras_dtype is not None
+            else (torch.bfloat16 if device.type == "cuda" else torch.float32)
+        )
+
+        size = encode.sizes(max_seats=self.max_seats)
+        self.n_scalars = int(size["scalars"])
+        self.n_set_slices = len(encode.set_slices(self.max_seats))
+        self.n_set_slots = int(size["sets"])
+        self.se_dim = int(size["set_extra"]) + (5 if self.encoder_version >= 18 else 0)
+        self.cell_dim = int(encode.CELL_FEATURES) + (2 if self.encoder_version >= 18 else 0)
+        self.priv_slots = int(sum(sl.stop - sl.start for sl in encode.PRIV_SLICES.values()))
+        self.priv_scalars_dim = int(size["priv_scalars"])
+        self.opt_num_dim = int(size["option_numbers"])
+        self.l_store = min(self.n_set_slots, max(16, align_pack_len(int(l_store), self.pack_len_align, self.n_set_slots)))
+
+        d = self.device
+        self.scalars = torch.empty((self.batch_cap, self.n_scalars), dtype=torch.float32, device=d)
+        self.context = torch.empty((self.batch_cap, 2), dtype=torch.int16, device=d)
+        self.packed_card_ids = torch.zeros((self.batch_cap, self.l_store), dtype=torch.int16, device=d)
+        self.packed_set_extras = torch.zeros((self.batch_cap, self.l_store, self.se_dim), dtype=self.extras_dtype, device=d)
+        self.packed_slot_kind = torch.full((self.batch_cap, self.l_store), self.n_set_slices, dtype=torch.uint8, device=d)
+        self.maps_dyn = torch.empty((self.batch_cap, self.max_seats, encode.N_CELLS, self.cell_dim), dtype=torch.uint8, device=d)
+        self.maps_bid = torch.empty((self.batch_cap, self.max_seats), dtype=torch.int16, device=d)
+        self._se_f32_tmp = torch.empty((0,), dtype=torch.float32, device=d)
+
+        if self.privileged:
+            self.priv_sets = torch.empty((self.batch_cap, self.priv_slots), dtype=torch.int16, device=d)
+            self.priv_positions = torch.empty((self.batch_cap, self.priv_slots, 1), dtype=torch.float32, device=d)
+            self.priv_scalars = torch.empty((self.batch_cap, self.priv_scalars_dim), dtype=torch.float32, device=d)
+        else:
+            self.priv_sets = None
+            self.priv_positions = None
+            self.priv_scalars = None
+
+        self.counts = torch.empty((self.batch_cap,), dtype=torch.int32, device=d)
+        self.opt_cap = 0
+        if self.include_options:
+            cap = int(opt_cap if opt_cap is not None else max(4096, self.batch_cap * 28))
+            self._alloc_options(cap)
+        else:
+            self.option_words = None
+            self.option_cards = None
+            self.option_numbers = None
+            self.option_cell_ids = None
+            self.option_packed_slots = None
+            self.option_build_cat = None
+            self._owner_i32 = None
+            self._owner_i64 = None
+
+    def _alloc_options(self, cap: int) -> None:
+        self.opt_cap = int(cap)
+        d = self.device
+        self.option_words = torch.empty((self.opt_cap, 3), dtype=torch.int16, device=d)
+        self.option_cards = torch.empty((self.opt_cap, 5), dtype=torch.int16, device=d)
+        self.option_numbers = torch.empty((self.opt_cap, self.opt_num_dim), dtype=torch.float32, device=d)
+        self.option_cell_ids = torch.empty((self.opt_cap, 5), dtype=torch.uint8, device=d)
+        self.option_packed_slots = torch.empty((self.opt_cap, 5), dtype=torch.int16, device=d)
+        self.option_build_cat = torch.empty((self.opt_cap,), dtype=torch.uint8, device=d)
+        self._owner_i32 = torch.empty((self.opt_cap,), dtype=torch.int32, device=d)
+        self._owner_i64 = torch.empty((self.opt_cap,), dtype=torch.int64, device=d)
+
+    def _grow_l_store(self, needed_l: int) -> None:
+        new_l = min(self.n_set_slots, max(needed_l, self.l_store + 32))
+        d = self.device
+        self.packed_card_ids = torch.zeros((self.batch_cap, new_l), dtype=torch.int16, device=d)
+        self.packed_set_extras = torch.zeros((self.batch_cap, new_l, self.se_dim), dtype=self.extras_dtype, device=d)
+        self.packed_slot_kind = torch.full((self.batch_cap, new_l), self.n_set_slices, dtype=torch.uint8, device=d)
+        self.l_store = new_l
+
+    @torch.no_grad()
+    def stage_from_pinned(
+        self,
+        p_buf: PinnedStagingBuffer,
+        *,
+        n: int,
+        m: int,
+        pack_len: int,
+        include_priv: bool = True,
+        include_options: bool = True,
+    ) -> tuple[dict[str, torch.Tensor], int]:
+        if n > self.batch_cap:
+            raise RuntimeError(f"GpuStagingBuffer batch overflow: n={n} > batch_cap={self.batch_cap}")
+        pk_raw = max(1, int(pack_len))
+        pk = align_pack_len(pk_raw, self.pack_len_align, self.n_set_slots)
+        if pk > self.l_store:
+            self._grow_l_store(pk)
+
+        nb = self.device.type == "cuda"
+        self.scalars[:n].copy_(p_buf.scalars[:n], non_blocking=nb)
+        self.context[:n].copy_(p_buf.context[:n], non_blocking=nb)
+        self.packed_card_ids[:n, :pk_raw].copy_(p_buf.packed_card_ids[: n * pk_raw].view(n, pk_raw), non_blocking=nb)
+        se_src = p_buf.packed_set_extras[: n * pk_raw * self.se_dim].view(n, pk_raw, self.se_dim)
+        if self.extras_dtype != se_src.dtype and nb:
+            need_se = n * pk_raw * self.se_dim
+            if self._se_f32_tmp.numel() < need_se:
+                self._se_f32_tmp = torch.empty((need_se,), dtype=torch.float32, device=self.device)
+            tmp_se = self._se_f32_tmp[:need_se].view(n, pk_raw, self.se_dim)
+            tmp_se.copy_(se_src, non_blocking=True)
+            self.packed_set_extras[:n, :pk_raw].copy_(tmp_se)
+        else:
+            self.packed_set_extras[:n, :pk_raw].copy_(se_src, non_blocking=nb)
+        self.packed_slot_kind[:n, :pk_raw].copy_(p_buf.packed_slot_kind[: n * pk_raw].view(n, pk_raw), non_blocking=nb)
+        if pk > pk_raw:
+            self.packed_card_ids[:n, pk_raw:pk].zero_()
+            self.packed_set_extras[:n, pk_raw:pk].zero_()
+            self.packed_slot_kind[:n, pk_raw:pk].fill_(self.n_set_slices)
+        self.maps_dyn[:n].copy_(p_buf.maps_dyn[:n], non_blocking=nb)
+        self.maps_bid[:n].copy_(p_buf.maps_bid[:n], non_blocking=nb)
+
+        view: dict[str, torch.Tensor] = {
+            "scalars": self.scalars[:n],
+            "context": self.context[:n],
+            "packed_card_ids": self.packed_card_ids[:n, :pk],
+            "packed_set_extras": self.packed_set_extras[:n, :pk],
+            "packed_slot_kind": self.packed_slot_kind[:n, :pk],
+            "maps_dyn": self.maps_dyn[:n],
+            "maps_bid": self.maps_bid[:n],
+        }
+        if include_priv and self.privileged and self.priv_sets is not None and p_buf.priv_sets is not None:
+            assert self.priv_positions is not None and self.priv_scalars is not None
+            assert p_buf.priv_positions is not None and p_buf.priv_scalars is not None
+            self.priv_sets[:n].copy_(p_buf.priv_sets[:n], non_blocking=nb)
+            self.priv_positions[:n].copy_(p_buf.priv_positions[:n], non_blocking=nb)
+            self.priv_scalars[:n].copy_(p_buf.priv_scalars[:n], non_blocking=nb)
+            view["priv_sets"] = self.priv_sets[:n]
+            view["priv_positions"] = self.priv_positions[:n]
+            view["priv_scalars"] = self.priv_scalars[:n]
+        if include_options:
+            if not self.include_options:
+                raise RuntimeError("GpuStagingBuffer initialized with include_options=False")
+            if m > self.opt_cap:
+                new_cap = max(m, int(self.opt_cap * 1.4))
+                new_cap = ((new_cap + 4095) // 4096) * 4096
+                self._alloc_options(new_cap)
+            assert self.option_words is not None and self.option_cards is not None
+            assert self.option_numbers is not None and self.option_cell_ids is not None
+            assert self.option_packed_slots is not None and self.option_build_cat is not None
+            assert self._owner_i32 is not None and self._owner_i64 is not None
+            self.counts[:n].copy_(p_buf.counts[:n], non_blocking=nb)
+            self.option_words[:m].copy_(p_buf.option_words[:m], non_blocking=nb)
+            self.option_cards[:m].copy_(p_buf.option_cards[:m], non_blocking=nb)
+            self.option_numbers[:m].copy_(p_buf.option_numbers[:m], non_blocking=nb)
+            self.option_cell_ids[:m].copy_(p_buf.option_cell_ids[:m], non_blocking=nb)
+            self.option_packed_slots[:m].copy_(p_buf.option_packed_slots[:m], non_blocking=nb)
+            self.option_build_cat[:m].copy_(p_buf.option_build_cat[:m], non_blocking=nb)
+            self._owner_i32[:m].copy_(p_buf.owner[:m], non_blocking=nb)
+            self._owner_i64[:m].copy_(self._owner_i32[:m])
+            view["counts"] = self.counts[:n]
+            view["option_words"] = self.option_words[:m]
+            view["option_cards"] = self.option_cards[:m]
+            view["option_numbers"] = self.option_numbers[:m]
+            view["option_cell_ids"] = self.option_cell_ids[:m]
+            view["option_packed_slots"] = self.option_packed_slots[:m]
+            view["option_build_cat"] = self.option_build_cat[:m]
+            view["owner"] = self._owner_i64[:m]
+        return view, pk
+
+
+class GpuRolloutBuffer:
+    """Compact GPU-resident rollout storage (~480-550 MB VRAM for 65,536 steps, 0 MB WSL2 CPU RAM!).
+
+    Eliminates 100% of H2D transfers during PPO epochs. Uses CPU NumPy `np.repeat` to assemble
+    ragged option minibatch indices cleanly (ZERO GPU `torch.repeat_interleave`!).
+    """
+
+    def __init__(
+        self,
+        max_steps: int,
+        device: torch.device,
+        *,
+        encoder_version: int = 18,
+        max_seats: int = 2,
+        privileged: bool = True,
+        l_store: int = 96,
+        opt_cap: int | None = None,
+        extras_dtype: torch.dtype | None = None,
+        pack_len_align: int = 1,
+        collect_inc_aux: bool = False,
+        has_w2_1w: bool = False,
+    ):
+        self.max_steps = int(max_steps)
+        self.device = device
+        self.encoder_version = int(encoder_version)
+        self.max_seats = int(max_seats)
+        self.privileged = bool(privileged)
+        self.pack_len_align = max(1, int(pack_len_align))
+        self.collect_inc_aux = bool(collect_inc_aux)
+        self.has_w2_1w = bool(has_w2_1w)
+        self.extras_dtype = (
+            extras_dtype
+            if extras_dtype is not None
+            else (torch.bfloat16 if device.type == "cuda" else torch.float32)
+        )
+
+        size = encode.sizes(max_seats=self.max_seats)
+        self.n_scalars = int(size["scalars"])
+        self.n_set_slices = len(encode.set_slices(self.max_seats))
+        self.n_set_slots = int(size["sets"])
+        self.se_dim = int(size["set_extra"]) + (5 if self.encoder_version >= 18 else 0)
+        self.cell_dim = int(encode.CELL_FEATURES) + (2 if self.encoder_version >= 18 else 0)
+        self.priv_slots = int(sum(sl.stop - sl.start for sl in encode.PRIV_SLICES.values()))
+        self.priv_scalars_dim = int(size["priv_scalars"])
+        self.opt_num_dim = int(size["option_numbers"])
+        self.l_store = min(self.n_set_slots, max(16, int(l_store)))
+        self.opt_cap = int(opt_cap if opt_cap is not None else max(65536, self.max_steps * 22))
+
+        # Per-decision GPU buffers
+        self.scalars = torch.empty((self.max_steps, self.n_scalars), dtype=torch.float32, device=device)
+        self.context = torch.empty((self.max_steps, 2), dtype=torch.int16, device=device)
+        self.packed_card_ids = torch.empty((self.max_steps, self.l_store), dtype=torch.int16, device=device)
+        self.packed_set_extras = torch.empty(
+            (self.max_steps, self.l_store, self.se_dim), dtype=self.extras_dtype, device=device
+        )
+        self.packed_slot_kind = torch.empty((self.max_steps, self.l_store), dtype=torch.uint8, device=device)
+        self.maps_dyn = torch.empty(
+            (self.max_steps, self.max_seats, encode.N_CELLS, self.cell_dim), dtype=torch.uint8, device=device
+        )
+        self.maps_bid = torch.empty((self.max_steps, self.max_seats), dtype=torch.int16, device=device)
+
+        if self.privileged:
+            self.priv_sets = torch.empty((self.max_steps, self.priv_slots), dtype=torch.int16, device=device)
+            self.priv_positions = torch.empty((self.max_steps, self.priv_slots, 1), dtype=torch.float32, device=device)
+            self.priv_scalars = torch.empty((self.max_steps, self.priv_scalars_dim), dtype=torch.float32, device=device)
+        else:
+            self.priv_sets = None
+            self.priv_positions = None
+            self.priv_scalars = None
+
+        # Per-decision RL scalars on GPU
+        self.counts = torch.empty((self.max_steps,), dtype=torch.int32, device=device)
+        self.old_logp = torch.empty((self.max_steps,), dtype=torch.float32, device=device)
+        self.adv = torch.empty((self.max_steps,), dtype=torch.float32, device=device)
+        self.ret_win = torch.empty((self.max_steps,), dtype=torch.float32, device=device)
+        self.ret_mgn = torch.empty((self.max_steps,), dtype=torch.float32, device=device)
+        self.td_valid = torch.empty((self.max_steps,), dtype=torch.float32, device=device)
+        # Pre-allocated GPU aux buffers (zero per-rollout GPU allocs, #178!)
+        self._aux_valid_buf = torch.empty((self.max_steps,), dtype=torch.float32, device=device)
+        self._aux_scalars_buf = torch.empty((self.max_steps, 5), dtype=torch.float32, device=device)
+        self._aux_binary_buf = torch.empty((self.max_steps, 16), dtype=torch.float32, device=device)
+        if self.collect_inc_aux:
+            self._inc_aux_tgt_buf: torch.Tensor | None = torch.empty(
+                (self.max_steps, INC_AUX_DIM), dtype=torch.float32, device=device
+            )
+            self._inc_aux_wt_buf: torch.Tensor | None = torch.empty(
+                (self.max_steps, INC_AUX_DIM), dtype=torch.float32, device=device
+            )
+        else:
+            self._inc_aux_tgt_buf = None
+            self._inc_aux_wt_buf = None
+        self.w2_1w_mask: torch.Tensor | None = (
+            torch.zeros((self.max_steps,), dtype=torch.uint8, device=device) if self.has_w2_1w else None
+        )
+
+        # Flat ragged GPU option pool
+        self._alloc_opt_pool(self.opt_cap)
+
+        # Reusable GPU scratch buffers for `stage_from_pinned` (zero per-tick temp allocs/casts!)
+        self._pin_mem = bool(device.type == "cuda")
+        self._se_f32_tmp = torch.empty((0,), dtype=torch.float32, device=device)
+        self._step_owner_i32_gpu = torch.empty((0,), dtype=torch.int32, device=device)
+        self._step_owner_i64_gpu = torch.empty((0,), dtype=torch.int64, device=device)
+
+        # Pre-allocated pinned CPU staging for async `set_gae_targets` DMA (#178!)
+        def _alloc_pin(shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+            return torch.empty(shape, dtype=dtype, pin_memory=self._pin_mem)
+
+        self._pin_adv = _alloc_pin((self.max_steps,), torch.float32)
+        self._pin_ret_win = _alloc_pin((self.max_steps,), torch.float32)
+        self._pin_ret_mgn = _alloc_pin((self.max_steps,), torch.float32)
+        self._pin_td_valid = _alloc_pin((self.max_steps,), torch.float32)
+        self._pin_aux_valid = _alloc_pin((self.max_steps,), torch.float32)
+        self._pin_aux_scalars = _alloc_pin((self.max_steps, 5), torch.float32)
+        self._pin_aux_binary = _alloc_pin((self.max_steps, 16), torch.float32)
+        if self.collect_inc_aux:
+            self._pin_inc_aux_tgt: torch.Tensor | None = _alloc_pin((self.max_steps, INC_AUX_DIM), torch.float32)
+            self._pin_inc_aux_wt: torch.Tensor | None = _alloc_pin((self.max_steps, INC_AUX_DIM), torch.float32)
+        else:
+            self._pin_inc_aux_tgt = None
+            self._pin_inc_aux_wt = None
+        self._gae_h2d_evt = torch.cuda.Event() if self._pin_mem else None
+        self._gae_h2d_pending = False
+
+        # Pre-allocated epoch-batched pinned `int64` minibatch index buffers (#178: 4 async DMAs/epoch vs 120 stalls!)
+        self._ep_idx_cpu = _alloc_pin((self.max_steps,), torch.int64)
+        self._ep_chosen_cpu = _alloc_pin((self.max_steps,), torch.int64)
+        self._ep_idx_gpu = torch.empty((self.max_steps,), dtype=torch.int64, device=device)
+        self._ep_chosen_gpu = torch.empty((self.max_steps,), dtype=torch.int64, device=device)
+        self._ep_opt_cap = 0
+        self._ep_owner_cpu = torch.empty((0,), dtype=torch.int64)
+        self._ep_opt_idx_cpu = torch.empty((0,), dtype=torch.int64)
+        self._ep_owner_gpu = torch.empty((0,), dtype=torch.int64, device=device)
+        self._ep_opt_idx_gpu = torch.empty((0,), dtype=torch.int64, device=device)
+        self._arange_step_cpu = np.arange(self.max_steps, dtype=np.int64)
+        self._arange_opt_cpu = np.empty((0,), dtype=np.int64)
+        self._ensure_ep_opt_cap(self.opt_cap)
+        self._ep_h2d_evt = torch.cuda.Event() if self._pin_mem else None
+        self._ep_h2d_pending = False
+
+        # Compact CPU metadata for O(T) GAE & zero-sync NumPy minibatch index construction
+        self.counts_cpu = np.zeros(self.max_steps, dtype=np.int32)
+        self.opt_offset_cpu = np.zeros(self.max_steps, dtype=np.int64)
+        self.pack_len_cpu = np.zeros(self.max_steps, dtype=np.int16)
+        self.chosen_local_cpu = np.zeros(self.max_steps, dtype=np.int32)
+        self.slot_id_cpu = np.zeros(self.max_steps, dtype=np.int32)
+        self.episode_id_cpu = np.zeros(self.max_steps, dtype=np.uint64)
+        self.actor_cpu = np.zeros(self.max_steps, dtype=np.uint8)
+        self.n_players_cpu = np.full(self.max_steps, 2, dtype=np.uint8)
+        self.is_turn_cpu = np.zeros(self.max_steps, dtype=np.uint8)
+        self.crossed_opp_cpu = np.zeros(self.max_steps, dtype=np.uint8)
+        self.done_cpu = np.zeros(self.max_steps, dtype=np.uint8)
+        self.truncated_cpu = np.zeros(self.max_steps, dtype=np.uint8)
+        self.outcome_cpu = np.zeros(self.max_steps, dtype=np.float32)
+        self.vp_margin_cpu = np.zeros(self.max_steps, dtype=np.float32)
+        self.outcome_all_cpu = np.zeros((self.max_steps, 4), dtype=np.float32)
+        self.vp_margin_all_cpu = np.zeros((self.max_steps, 4), dtype=np.float32)
+        self.turn_number_cpu = np.zeros(self.max_steps, dtype=np.int16)
+        self.v_win_cpu = np.zeros(self.max_steps, dtype=np.float32)
+        self.v_mgn_cpu = np.zeros(self.max_steps, dtype=np.float32)
+        if self.collect_inc_aux:
+            self.step_break_occ_cpu: np.ndarray | None = np.zeros(self.max_steps, dtype=np.uint8)
+            self.step_first_break_inc_cpu: np.ndarray | None = np.zeros((self.max_steps, 2), dtype=np.float32)
+            self.step_total_break_inc_cpu: np.ndarray | None = np.zeros((self.max_steps, 2), dtype=np.float32)
+            self.step_cur_stats_cpu: np.ndarray | None = np.zeros((self.max_steps, 6), dtype=np.int16)
+        else:
+            self.step_break_occ_cpu = None
+            self.step_first_break_inc_cpu = None
+            self.step_total_break_inc_cpu = None
+            self.step_cur_stats_cpu = None
+
+        self.reset()
+
+    def _ensure_ep_opt_cap(self, needed: int) -> None:
+        if needed <= self._ep_opt_cap:
+            return
+        new_cap = max(int(needed), int(self._ep_opt_cap * 1.4))
+        new_cap = ((new_cap + 16383) // 16384) * 16384
+        self._ep_opt_cap = new_cap
+        self._ep_owner_cpu = torch.empty((new_cap,), dtype=torch.int64, pin_memory=self._pin_mem)
+        self._ep_opt_idx_cpu = torch.empty((new_cap,), dtype=torch.int64, pin_memory=self._pin_mem)
+        self._ep_owner_gpu = torch.empty((new_cap,), dtype=torch.int64, device=self.device)
+        self._ep_opt_idx_gpu = torch.empty((new_cap,), dtype=torch.int64, device=self.device)
+        self._arange_opt_cpu = np.arange(new_cap, dtype=np.int64)
+
+    def _alloc_opt_pool(self, cap: int) -> None:
+        self.opt_cap = int(cap)
+        d = self.device
+        self.option_words = torch.empty((self.opt_cap, 3), dtype=torch.int16, device=d)
+        self.option_cards = torch.empty((self.opt_cap, 5), dtype=torch.int16, device=d)
+        self.option_numbers = torch.empty((self.opt_cap, self.opt_num_dim), dtype=torch.float32, device=d)
+        self.option_cell_ids = torch.empty((self.opt_cap, 5), dtype=torch.uint8, device=d)
+        self.option_packed_slots = torch.empty((self.opt_cap, 5), dtype=torch.int16, device=d)
+        self.option_build_cat = torch.empty((self.opt_cap,), dtype=torch.uint8, device=d)
+
+    def _grow_opt_pool(self, needed: int) -> None:
+        new_cap = max(needed, int(self.opt_cap * 1.4))
+        new_cap = ((new_cap + 16383) // 16384) * 16384
+        old_m = self.cur_opts
+        old_tensors = (
+            self.option_words[:old_m],
+            self.option_cards[:old_m],
+            self.option_numbers[:old_m],
+            self.option_cell_ids[:old_m],
+            self.option_packed_slots[:old_m],
+            self.option_build_cat[:old_m],
+        )
+        self._alloc_opt_pool(new_cap)
+        if old_m > 0:
+            self.option_words[:old_m].copy_(old_tensors[0])
+            self.option_cards[:old_m].copy_(old_tensors[1])
+            self.option_numbers[:old_m].copy_(old_tensors[2])
+            self.option_cell_ids[:old_m].copy_(old_tensors[3])
+            self.option_packed_slots[:old_m].copy_(old_tensors[4])
+            self.option_build_cat[:old_m].copy_(old_tensors[5])
+
+    def _grow_l_store(self, needed_l: int) -> None:
+        new_l = min(self.n_set_slots, max(needed_l, self.l_store + 32))
+        old_l = self.l_store
+        cur = self.cur_steps
+        d = self.device
+        new_ids = torch.zeros((self.max_steps, new_l), dtype=torch.int16, device=d)
+        new_ext = torch.zeros((self.max_steps, new_l, self.se_dim), dtype=self.extras_dtype, device=d)
+        new_knd = torch.full((self.max_steps, new_l), self.n_set_slices, dtype=torch.uint8, device=d)
+        if cur > 0:
+            new_ids[:cur, :old_l].copy_(self.packed_card_ids[:cur])
+            new_ext[:cur, :old_l].copy_(self.packed_set_extras[:cur])
+            new_knd[:cur, :old_l].copy_(self.packed_slot_kind[:cur])
+        self.packed_card_ids = new_ids
+        self.packed_set_extras = new_ext
+        self.packed_slot_kind = new_knd
+        self.l_store = new_l
+
+    def reset(self) -> None:
+        self.cur_steps = 0
+        self.cur_opts = 0
+        self.packed_card_ids.zero_()
+        self.packed_set_extras.zero_()
+        self.packed_slot_kind.fill_(self.n_set_slices)
+        self.tick_starts: list[int] = []
+        self.tick_ends: list[int] = []
+        self.final_aux_by_idx: dict[int, dict[str, Any]] = {}
+        self.aux_valid_gpu: torch.Tensor | None = None
+        self.aux_scalars_gpu: torch.Tensor | None = None
+        self.aux_binary_gpu: torch.Tensor | None = None
+        self.inc_aux_targets_gpu: torch.Tensor | None = None
+        self.inc_aux_weights_gpu: torch.Tensor | None = None
+        if self.step_break_occ_cpu is not None:
+            self.step_break_occ_cpu.fill(0)
+            assert self.step_first_break_inc_cpu is not None and self.step_total_break_inc_cpu is not None
+            self.step_first_break_inc_cpu.fill(0.0)
+            self.step_total_break_inc_cpu.fill(0.0)
+        if self.w2_1w_mask is not None:
+            self.w2_1w_mask.zero_()
+
+    @torch.no_grad()
+    def stage_from_pinned(
+        self,
+        l_buf: PinnedStagingBuffer,
+        *,
+        n: int,
+        m: int,
+        pack_len: int,
+    ) -> tuple[int, int, dict[str, torch.Tensor]]:
+        """Direct zero-alloc async PCIe DMA from pinned staging buffer straight into VRAM rollout slot!
+
+        Returns `(s0, s1, gpu_view)` where `gpu_view` references rollout VRAM directly (ZERO temp GPU allocs,
+        ZERO GPU-to-GPU copies!).
+        """
+        pk_raw = max(1, int(pack_len))
+        pk = align_pack_len(pk_raw, self.pack_len_align, self.n_set_slots)
+        s0 = self.cur_steps
+        s1 = s0 + n
+        if s1 > self.max_steps:
+            raise RuntimeError(f"GpuRolloutBuffer step overflow: {s1} > {self.max_steps}")
+        if pk > self.l_store:
+            self._grow_l_store(pk)
+        m0 = self.cur_opts
+        m1 = m0 + m
+        if m1 > self.opt_cap:
+            self._grow_opt_pool(m1)
+
+        nb = self.device.type == "cuda"
+        self.scalars[s0:s1].copy_(l_buf.scalars[:n], non_blocking=nb)
+        self.context[s0:s1].copy_(l_buf.context[:n], non_blocking=nb)
+        self.packed_card_ids[s0:s1, :pk_raw].copy_(l_buf.packed_card_ids[: n * pk_raw].view(n, pk_raw), non_blocking=nb)
+        se_src = l_buf.packed_set_extras[: n * pk_raw * self.se_dim].view(n, pk_raw, self.se_dim)
+        if self.extras_dtype != se_src.dtype and nb:
+            need_se = n * pk_raw * self.se_dim
+            if self._se_f32_tmp.numel() < need_se:
+                self._se_f32_tmp = torch.empty((need_se,), dtype=torch.float32, device=self.device)
+            tmp_se = self._se_f32_tmp[:need_se].view(n, pk_raw, self.se_dim)
+            tmp_se.copy_(se_src, non_blocking=True)
+            self.packed_set_extras[s0:s1, :pk_raw].copy_(tmp_se)
+        else:
+            self.packed_set_extras[s0:s1, :pk_raw].copy_(se_src, non_blocking=nb)
+        self.packed_slot_kind[s0:s1, :pk_raw].copy_(l_buf.packed_slot_kind[: n * pk_raw].view(n, pk_raw), non_blocking=nb)
+        self.maps_dyn[s0:s1].copy_(l_buf.maps_dyn[:n], non_blocking=nb)
+        self.maps_bid[s0:s1].copy_(l_buf.maps_bid[:n], non_blocking=nb)
+
+        counts_g = self.counts[s0:s1]
+        counts_g.copy_(l_buf.counts[:n], non_blocking=nb)
+        if self._step_owner_i32_gpu.numel() < m:
+            cap_o = max(m, int(self._step_owner_i32_gpu.numel() * 1.35))
+            cap_o = ((cap_o + 4095) // 4096) * 4096
+            self._step_owner_i32_gpu = torch.empty((cap_o,), dtype=torch.int32, device=self.device)
+            self._step_owner_i64_gpu = torch.empty((cap_o,), dtype=torch.int64, device=self.device)
+        owner_i32 = self._step_owner_i32_gpu[:m]
+        owner_i32.copy_(l_buf.owner[:m], non_blocking=nb)
+        owner_i64 = self._step_owner_i64_gpu[:m]
+        owner_i64.copy_(owner_i32)
+
+        view: dict[str, torch.Tensor] = {
+            "scalars": self.scalars[s0:s1],
+            "context": self.context[s0:s1],
+            "packed_card_ids": self.packed_card_ids[s0:s1, :pk],
+            "packed_set_extras": self.packed_set_extras[s0:s1, :pk],
+            "packed_slot_kind": self.packed_slot_kind[s0:s1, :pk],
+            "maps_dyn": self.maps_dyn[s0:s1],
+            "maps_bid": self.maps_bid[s0:s1],
+            "counts": counts_g,
+            "owner": owner_i64,
+        }
+        if self.privileged and self.priv_sets is not None and l_buf.priv_sets is not None:
+            assert self.priv_positions is not None and self.priv_scalars is not None
+            assert l_buf.priv_positions is not None and l_buf.priv_scalars is not None
+            self.priv_sets[s0:s1].copy_(l_buf.priv_sets[:n], non_blocking=nb)
+            self.priv_positions[s0:s1].copy_(l_buf.priv_positions[:n], non_blocking=nb)
+            self.priv_scalars[s0:s1].copy_(l_buf.priv_scalars[:n], non_blocking=nb)
+            view["priv_sets"] = self.priv_sets[s0:s1]
+            view["priv_positions"] = self.priv_positions[s0:s1]
+            view["priv_scalars"] = self.priv_scalars[s0:s1]
+
+        self.option_words[m0:m1].copy_(l_buf.option_words[:m], non_blocking=nb)
+        self.option_cards[m0:m1].copy_(l_buf.option_cards[:m], non_blocking=nb)
+        self.option_numbers[m0:m1].copy_(l_buf.option_numbers[:m], non_blocking=nb)
+        self.option_cell_ids[m0:m1].copy_(l_buf.option_cell_ids[:m], non_blocking=nb)
+        self.option_packed_slots[m0:m1].copy_(l_buf.option_packed_slots[:m], non_blocking=nb)
+        self.option_build_cat[m0:m1].copy_(l_buf.option_build_cat[:m], non_blocking=nb)
+
+        view["option_words"] = self.option_words[m0:m1]
+        view["option_cards"] = self.option_cards[m0:m1]
+        view["option_numbers"] = self.option_numbers[m0:m1]
+        view["option_cell_ids"] = self.option_cell_ids[m0:m1]
+        view["option_packed_slots"] = self.option_packed_slots[m0:m1]
+        view["option_build_cat"] = self.option_build_cat[m0:m1]
+
+        # Record flat option offsets & tick bounds immediately (`pack_len_cpu` stores raw valid len)
+        c_slice = np.asarray(l_buf.counts.numpy()[:n], dtype=np.int32)
+        self.counts_cpu[s0:s1] = c_slice
+        self.opt_offset_cpu[s0:s1] = m0 + np.cumsum(c_slice, dtype=np.int64) - c_slice
+        self.pack_len_cpu[s0:s1] = pk_raw
+        self.tick_starts.append(s0)
+        self.tick_ends.append(s1)
+        self.cur_steps = s1
+        self.cur_opts = m1
+        return s0, s1, view
+
+    def record_step_meta_cpu(
+        self,
+        s0: int,
+        s1: int,
+        *,
+        chosen_local_np: np.ndarray,
+        v_win_np: np.ndarray,
+        v_mgn_np: np.ndarray,
+        slot_id_np: np.ndarray,
+        episode_id_np: np.ndarray,
+        actor_np: np.ndarray,
+        is_turn_np: np.ndarray,
+        crossed_opp_np: np.ndarray,
+        turn_number_np: np.ndarray,
+        n_players_np: np.ndarray | None = None,
+    ) -> None:
+        n = s1 - s0
+        self.chosen_local_cpu[s0:s1] = chosen_local_np[:n]
+        self.slot_id_cpu[s0:s1] = slot_id_np[:n]
+        self.episode_id_cpu[s0:s1] = episode_id_np[:n]
+        self.actor_cpu[s0:s1] = actor_np[:n]
+        if n_players_np is not None:
+            self.n_players_cpu[s0:s1] = n_players_np[:n]
+        else:
+            self.n_players_cpu[s0:s1] = 2
+        self.is_turn_cpu[s0:s1] = is_turn_np[:n]
+        self.crossed_opp_cpu[s0:s1] = crossed_opp_np[:n]
+        self.done_cpu[s0:s1] = 0
+        self.truncated_cpu[s0:s1] = 0
+        self.outcome_cpu[s0:s1] = 0.0
+        self.vp_margin_cpu[s0:s1] = 0.0
+        self.outcome_all_cpu[s0:s1] = 0.0
+        self.vp_margin_all_cpu[s0:s1] = 0.0
+        self.turn_number_cpu[s0:s1] = turn_number_np[:n]
+        self.v_win_cpu[s0:s1] = v_win_np[:n]
+        self.v_mgn_cpu[s0:s1] = v_mgn_np[:n]
+
+    @torch.no_grad()
+    def append_step(
+        self,
+        gpu_batch: dict[str, torch.Tensor],
+        *,
+        n: int,
+        m: int,
+        pack_len: int,
+        counts_np: np.ndarray,
+        chosen_local_np: np.ndarray,
+        old_logp_gpu: torch.Tensor,
+        v_win_np: np.ndarray,
+        v_mgn_np: np.ndarray,
+        slot_id_np: np.ndarray,
+        episode_id_np: np.ndarray,
+        actor_np: np.ndarray,
+        is_turn_np: np.ndarray,
+        crossed_opp_np: np.ndarray,
+        turn_number_np: np.ndarray,
+    ) -> tuple[int, int]:
+        """Append one learner step batch into VRAM buffer; returns `(start_idx, end_idx)`."""
+        s0 = self.cur_steps
+        s1 = s0 + n
+        if s1 > self.max_steps:
+            raise RuntimeError(f"GpuRolloutBuffer step overflow: {s1} > {self.max_steps}")
+        if pack_len > self.l_store:
+            self._grow_l_store(pack_len)
+        m0 = self.cur_opts
+        m1 = m0 + m
+        if m1 > self.opt_cap:
+            self._grow_opt_pool(m1)
+
+        # Async GPU-to-GPU copies (640 GB/s VRAM bandwidth!)
+        self.scalars[s0:s1].copy_(gpu_batch["scalars"])
+        self.context[s0:s1].copy_(gpu_batch["context"])
+        self.packed_card_ids[s0:s1, :pack_len].copy_(gpu_batch["packed_card_ids"])
+        self.packed_set_extras[s0:s1, :pack_len].copy_(gpu_batch["packed_set_extras"].to(self.extras_dtype))
+        self.packed_slot_kind[s0:s1, :pack_len].copy_(gpu_batch["packed_slot_kind"])
+        if pack_len < self.l_store:
+            self.packed_card_ids[s0:s1, pack_len:].zero_()
+            self.packed_set_extras[s0:s1, pack_len:].zero_()
+            self.packed_slot_kind[s0:s1, pack_len:].fill_(self.n_set_slices)
+        self.maps_dyn[s0:s1].copy_(gpu_batch["maps_dyn"])
+        self.maps_bid[s0:s1].copy_(gpu_batch["maps_bid"])
+        if self.privileged and self.priv_sets is not None:
+            assert self.priv_positions is not None and self.priv_scalars is not None
+            self.priv_sets[s0:s1].copy_(gpu_batch["priv_sets"])
+            self.priv_positions[s0:s1].copy_(gpu_batch["priv_positions"])
+            self.priv_scalars[s0:s1].copy_(gpu_batch["priv_scalars"])
+
+        self.old_logp[s0:s1].copy_(old_logp_gpu)
+        c_slice = np.asarray(counts_np[:n], dtype=np.int32)
+        if "counts" in gpu_batch:
+            self.counts[s0:s1].copy_(gpu_batch["counts"])
+        else:
+            self.counts[s0:s1].copy_(torch.from_numpy(c_slice).to(self.device))
+
+        self.option_words[m0:m1].copy_(gpu_batch["option_words"])
+        self.option_cards[m0:m1].copy_(gpu_batch["option_cards"])
+        self.option_numbers[m0:m1].copy_(gpu_batch["option_numbers"])
+        self.option_cell_ids[m0:m1].copy_(gpu_batch["option_cell_ids"])
+        self.option_packed_slots[m0:m1].copy_(gpu_batch["option_packed_slots"])
+        self.option_build_cat[m0:m1].copy_(gpu_batch["option_build_cat"])
+
+        # CPU metadata (for exact O(T) GAE & zero-sync minibatch gather)
+        c_slice = np.asarray(counts_np[:n], dtype=np.int32)
+        self.counts_cpu[s0:s1] = c_slice
+        self.opt_offset_cpu[s0:s1] = m0 + np.cumsum(c_slice, dtype=np.int64) - c_slice
+        self.pack_len_cpu[s0:s1] = int(pack_len)
+        self.chosen_local_cpu[s0:s1] = chosen_local_np[:n]
+        self.slot_id_cpu[s0:s1] = slot_id_np[:n]
+        self.episode_id_cpu[s0:s1] = episode_id_np[:n]
+        self.actor_cpu[s0:s1] = actor_np[:n]
+        self.is_turn_cpu[s0:s1] = is_turn_np[:n]
+        self.crossed_opp_cpu[s0:s1] = crossed_opp_np[:n]
+        self.done_cpu[s0:s1] = 0
+        self.truncated_cpu[s0:s1] = 0
+        self.outcome_cpu[s0:s1] = 0.0
+        self.vp_margin_cpu[s0:s1] = 0.0
+        self.turn_number_cpu[s0:s1] = turn_number_np[:n]
+        self.v_win_cpu[s0:s1] = v_win_np[:n]
+        self.v_mgn_cpu[s0:s1] = v_mgn_np[:n]
+
+        self.tick_starts.append(s0)
+        self.tick_ends.append(s1)
+        self.cur_steps = s1
+        self.cur_opts = m1
+        return s0, s1
+
+    def set_gae_targets(
+        self,
+        adv: np.ndarray,
+        ret_win: np.ndarray,
+        ret_mgn: np.ndarray,
+        td_valid: np.ndarray,
+        aux_valid: np.ndarray | None = None,
+        aux_scalars: np.ndarray | None = None,
+        aux_binary: np.ndarray | None = None,
+        inc_aux_targets: np.ndarray | None = None,
+        inc_aux_weights: np.ndarray | None = None,
+    ) -> None:
+        n = self.cur_steps
+        nb = self.device.type == "cuda"
+        if self._gae_h2d_evt is not None and self._gae_h2d_pending:
+            self._gae_h2d_evt.synchronize()
+            self._gae_h2d_pending = False
+        if nb:
+            np.copyto(self._pin_adv.numpy()[:n], adv)
+            np.copyto(self._pin_ret_win.numpy()[:n], ret_win)
+            np.copyto(self._pin_ret_mgn.numpy()[:n], ret_mgn)
+            np.copyto(self._pin_td_valid.numpy()[:n], td_valid)
+            self.adv[:n].copy_(self._pin_adv[:n], non_blocking=True)
+            self.ret_win[:n].copy_(self._pin_ret_win[:n], non_blocking=True)
+            self.ret_mgn[:n].copy_(self._pin_ret_mgn[:n], non_blocking=True)
+            self.td_valid[:n].copy_(self._pin_td_valid[:n], non_blocking=True)
+            if aux_valid is not None and aux_scalars is not None and aux_binary is not None:
+                np.copyto(self._pin_aux_valid.numpy()[:n], aux_valid)
+                np.copyto(self._pin_aux_scalars.numpy()[:n], aux_scalars)
+                np.copyto(self._pin_aux_binary.numpy()[:n], aux_binary)
+                self._aux_valid_buf[:n].copy_(self._pin_aux_valid[:n], non_blocking=True)
+                self._aux_scalars_buf[:n].copy_(self._pin_aux_scalars[:n], non_blocking=True)
+                self._aux_binary_buf[:n].copy_(self._pin_aux_binary[:n], non_blocking=True)
+                self.aux_valid_gpu = self._aux_valid_buf[:n]
+                self.aux_scalars_gpu = self._aux_scalars_buf[:n]
+                self.aux_binary_gpu = self._aux_binary_buf[:n]
+            else:
+                self.aux_valid_gpu = None
+                self.aux_scalars_gpu = None
+                self.aux_binary_gpu = None
+            if (
+                inc_aux_targets is not None
+                and inc_aux_weights is not None
+                and self._inc_aux_tgt_buf is not None
+                and self._inc_aux_wt_buf is not None
+                and self._pin_inc_aux_tgt is not None
+                and self._pin_inc_aux_wt is not None
+            ):
+                np.copyto(self._pin_inc_aux_tgt.numpy()[:n], inc_aux_targets)
+                np.copyto(self._pin_inc_aux_wt.numpy()[:n], inc_aux_weights)
+                self._inc_aux_tgt_buf[:n].copy_(self._pin_inc_aux_tgt[:n], non_blocking=True)
+                self._inc_aux_wt_buf[:n].copy_(self._pin_inc_aux_wt[:n], non_blocking=True)
+                self.inc_aux_targets_gpu = self._inc_aux_tgt_buf[:n]
+                self.inc_aux_weights_gpu = self._inc_aux_wt_buf[:n]
+            else:
+                self.inc_aux_targets_gpu = None
+                self.inc_aux_weights_gpu = None
+            if self._gae_h2d_evt is not None:
+                self._gae_h2d_evt.record()
+                self._gae_h2d_pending = True
+        else:
+            self.adv[:n].copy_(torch.from_numpy(adv))
+            self.ret_win[:n].copy_(torch.from_numpy(ret_win))
+            self.ret_mgn[:n].copy_(torch.from_numpy(ret_mgn))
+            self.td_valid[:n].copy_(torch.from_numpy(td_valid))
+            if aux_valid is not None and aux_scalars is not None and aux_binary is not None:
+                self._aux_valid_buf[:n].copy_(torch.from_numpy(aux_valid))
+                self._aux_scalars_buf[:n].copy_(torch.from_numpy(aux_scalars))
+                self._aux_binary_buf[:n].copy_(torch.from_numpy(aux_binary))
+                self.aux_valid_gpu = self._aux_valid_buf[:n]
+                self.aux_scalars_gpu = self._aux_scalars_buf[:n]
+                self.aux_binary_gpu = self._aux_binary_buf[:n]
+            else:
+                self.aux_valid_gpu = None
+                self.aux_scalars_gpu = None
+                self.aux_binary_gpu = None
+            if (
+                inc_aux_targets is not None
+                and inc_aux_weights is not None
+                and self._inc_aux_tgt_buf is not None
+                and self._inc_aux_wt_buf is not None
+            ):
+                self._inc_aux_tgt_buf[:n].copy_(torch.from_numpy(inc_aux_targets))
+                self._inc_aux_wt_buf[:n].copy_(torch.from_numpy(inc_aux_weights))
+                self.inc_aux_targets_gpu = self._inc_aux_tgt_buf[:n]
+                self.inc_aux_weights_gpu = self._inc_aux_wt_buf[:n]
+            else:
+                self.inc_aux_targets_gpu = None
+                self.inc_aux_weights_gpu = None
+
+    def _gather_from_gpu_indices(
+        self,
+        idx_g: torch.Tensor,
+        chosen_g: torch.Tensor,
+        owner_g: torch.Tensor,
+        opt_idx_g: torch.Tensor,
+        mb_pack_len: int,
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], int]:
+        batch: dict[str, torch.Tensor] = {
+            "scalars": self.scalars.index_select(0, idx_g),
+            "context": self.context.index_select(0, idx_g),
+            "packed_card_ids": self.packed_card_ids[:, :mb_pack_len].index_select(0, idx_g),
+            "packed_set_extras": self.packed_set_extras[:, :mb_pack_len].index_select(0, idx_g),
+            "packed_slot_kind": self.packed_slot_kind[:, :mb_pack_len].index_select(0, idx_g),
+            "maps_dyn": self.maps_dyn.index_select(0, idx_g),
+            "maps_bid": self.maps_bid.index_select(0, idx_g),
+            "option_words": self.option_words.index_select(0, opt_idx_g),
+            "option_cards": self.option_cards.index_select(0, opt_idx_g),
+            "option_numbers": self.option_numbers.index_select(0, opt_idx_g),
+            "option_cell_ids": self.option_cell_ids.index_select(0, opt_idx_g),
+            "option_packed_slots": self.option_packed_slots.index_select(0, opt_idx_g),
+            "option_build_cat": self.option_build_cat.index_select(0, opt_idx_g),
+            "counts": self.counts.index_select(0, idx_g),
+            "owner": owner_g,
+        }
+        if self.privileged and self.priv_sets is not None:
+            assert self.priv_positions is not None and self.priv_scalars is not None
+            batch["priv_sets"] = self.priv_sets.index_select(0, idx_g)
+            batch["priv_positions"] = self.priv_positions.index_select(0, idx_g)
+            batch["priv_scalars"] = self.priv_scalars.index_select(0, idx_g)
+
+        targets: dict[str, torch.Tensor] = {
+            "chosen_in_mb": chosen_g,
+            "old_logp": self.old_logp.index_select(0, idx_g),
+            "adv": self.adv.index_select(0, idx_g),
+            "ret_win": self.ret_win.index_select(0, idx_g),
+            "ret_mgn": self.ret_mgn.index_select(0, idx_g),
+            "td_valid": self.td_valid.index_select(0, idx_g),
+        }
+        if self.aux_valid_gpu is not None and self.aux_scalars_gpu is not None and self.aux_binary_gpu is not None:
+            targets["aux_valid"] = self.aux_valid_gpu.index_select(0, idx_g)
+            targets["aux_scalars"] = self.aux_scalars_gpu.index_select(0, idx_g)
+            targets["aux_binary"] = self.aux_binary_gpu.index_select(0, idx_g)
+        if self.inc_aux_targets_gpu is not None and self.inc_aux_weights_gpu is not None:
+            targets["inc_aux_targets"] = self.inc_aux_targets_gpu.index_select(0, idx_g)
+            targets["inc_aux_weights"] = self.inc_aux_weights_gpu.index_select(0, idx_g)
+        if self.w2_1w_mask is not None:
+            batch["w2_1w_mask"] = self.w2_1w_mask.index_select(0, idx_g)
+        return batch, targets, mb_pack_len
+
+    def prepare_epoch_minibatches(
+        self, chunks: list[np.ndarray]
+    ) -> list[tuple[int, int, int, int, int]]:
+        """Pre-pack ALL epoch minibatch indices into pinned `int64` host buffers and issue 4 single
+        async DMA transfers to GPU (eliminates 120 synchronous unpinned H2D stalls/epoch, #178!).
+
+        Returns a list of `(b0, b1, m0, m1, mb_pack_len)` slice descriptors for `gather_prepared_minibatch`.
+        """
+        valid_chunks = [c for c in chunks if len(c) >= 2]
+        if not valid_chunks:
+            return []
+        if self._ep_h2d_evt is not None and self._ep_h2d_pending:
+            self._ep_h2d_evt.synchronize()
+            self._ep_h2d_pending = False
+
+        tot_b = sum(int(c.shape[0]) for c in valid_chunks)
+        if tot_b > self._ep_idx_cpu.numel():
+            self._ep_idx_cpu = torch.empty((tot_b,), dtype=torch.int64, pin_memory=self._pin_mem)
+            self._ep_chosen_cpu = torch.empty((tot_b,), dtype=torch.int64, pin_memory=self._pin_mem)
+            self._ep_idx_gpu = torch.empty((tot_b,), dtype=torch.int64, device=self.device)
+            self._ep_chosen_gpu = torch.empty((tot_b,), dtype=torch.int64, device=self.device)
+            self._arange_step_cpu = np.arange(tot_b, dtype=np.int64)
+
+        tot_m = 0
+        for c in valid_chunks:
+            tot_m += int(self.counts_cpu[c].sum())
+        self._ensure_ep_opt_cap(tot_m)
+
+        idx_dst = self._ep_idx_cpu.numpy()
+        chosen_dst = self._ep_chosen_cpu.numpy()
+        owner_dst = self._ep_owner_cpu.numpy()
+        opt_idx_dst = self._ep_opt_idx_cpu.numpy()
+
+        meta: list[tuple[int, int, int, int, int]] = []
+        b_pos = 0
+        m_pos = 0
+        for c in valid_chunks:
+            b_mb = int(c.shape[0])
+            mb_counts = self.counts_cpu[c]
+            mb_offsets = self.opt_offset_cpu[c]
+            mb_m = int(mb_counts.sum())
+            mb_pack_len = min(
+                self.l_store,
+                align_pack_len(int(self.pack_len_cpu[c].max()), self.pack_len_align, self.n_set_slots),
+            )
+
+            mb_owner = np.repeat(self._arange_step_cpu[:b_mb], mb_counts)
+            mb_starts = np.cumsum(mb_counts, dtype=np.int64) - mb_counts
+            flat_opt_idx = self._arange_opt_cpu[:mb_m] + (mb_offsets - mb_starts)[mb_owner]
+            chosen_in_mb = mb_starts + self.chosen_local_cpu[c]
+
+            b1 = b_pos + b_mb
+            m1 = m_pos + mb_m
+            idx_dst[b_pos:b1] = c
+            chosen_dst[b_pos:b1] = chosen_in_mb
+            owner_dst[m_pos:m1] = mb_owner
+            opt_idx_dst[m_pos:m1] = flat_opt_idx
+            meta.append((b_pos, b1, m_pos, m1, mb_pack_len))
+            b_pos = b1
+            m_pos = m1
+
+        nb = self.device.type == "cuda"
+        self._ep_idx_gpu[:b_pos].copy_(self._ep_idx_cpu[:b_pos], non_blocking=nb)
+        self._ep_chosen_gpu[:b_pos].copy_(self._ep_chosen_cpu[:b_pos], non_blocking=nb)
+        self._ep_owner_gpu[:m_pos].copy_(self._ep_owner_cpu[:m_pos], non_blocking=nb)
+        self._ep_opt_idx_gpu[:m_pos].copy_(self._ep_opt_idx_cpu[:m_pos], non_blocking=nb)
+        if self._ep_h2d_evt is not None:
+            self._ep_h2d_evt.record()
+            self._ep_h2d_pending = True
+        return meta
+
+    def gather_prepared_minibatch(
+        self, b0: int, b1: int, m0: int, m1: int, mb_pack_len: int
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], int]:
+        """Zero-H2D, zero-alloc minibatch gather from epoch-batched GPU index tensors."""
+        return self._gather_from_gpu_indices(
+            self._ep_idx_gpu[b0:b1],
+            self._ep_chosen_gpu[b0:b1],
+            self._ep_owner_gpu[m0:m1],
+            self._ep_opt_idx_gpu[m0:m1],
+            mb_pack_len,
+        )
+
+    def gather_minibatch(
+        self, mb_idx_np: np.ndarray
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], int]:
+        """Gather a shuffled minibatch directly from GPU VRAM using CPU NumPy CSR index math.
+
+        NEVER calls GPU `torch.repeat_interleave` (immune to ROCm HIP bug #11 §3.2!).
+        """
+        b_mb = int(mb_idx_np.shape[0])
+        mb_counts = self.counts_cpu[mb_idx_np]
+        mb_offsets = self.opt_offset_cpu[mb_idx_np]
+        mb_m = int(mb_counts.sum())
+        mb_pack_len = min(
+            self.l_store,
+            align_pack_len(int(self.pack_len_cpu[mb_idx_np].max()), self.pack_len_align, self.n_set_slots),
+        )
+
+        # Single `np.repeat` trick (~0.04 ms for 52k options on 7950X!)
+        mb_owner_np = np.repeat(np.arange(b_mb, dtype=np.int32), mb_counts)
+        mb_starts = np.cumsum(mb_counts, dtype=np.int64) - mb_counts
+        flat_opt_idx_np = np.arange(mb_m, dtype=np.int64) + (mb_offsets - mb_starts)[mb_owner_np]
+        chosen_in_mb_np = mb_starts + self.chosen_local_cpu[mb_idx_np]
+
+        nb = self.device.type == "cuda"
+        idx_g = torch.from_numpy(mb_idx_np).to(self.device, dtype=torch.long, non_blocking=nb)
+        owner_g = torch.from_numpy(mb_owner_np).to(self.device, dtype=torch.long, non_blocking=nb)
+        opt_idx_g = torch.from_numpy(flat_opt_idx_np).to(self.device, dtype=torch.long, non_blocking=nb)
+        chosen_g = torch.from_numpy(chosen_in_mb_np).to(self.device, dtype=torch.long, non_blocking=nb)
+
+        return self._gather_from_gpu_indices(idx_g, chosen_g, owner_g, opt_idx_g, mb_pack_len)
+
+    def vram_mb(self) -> float:
+        total = 0
+        for v in self.__dict__.values():
+            if isinstance(v, torch.Tensor) and v.is_cuda:
+                total += v.numel() * v.element_size()
+        return total / (1024.0 * 1024.0)
+
+
+@dataclass
+class _LeagueSnapshot:
+    snap_id: int
+    decisions: int
+    is_milestone: bool
+    state_dict_bf16: dict[str, torch.Tensor]
+    ewma_wr: float = 0.50
+    games_played: int = 0
+
+
+class StratifiedPFSPLeague:
+    """Stratified EMA Snapshot Archive with Prioritized Fictitious Self-Play (PFSP).
+
+    - Stores EMA weights only (NEVER raw non-EMA policy) in bf16 on CPU (~12 MB/snapshot).
+    - Splits capacity into sliding recent snapshots + permanently spread milestone snapshots.
+    - PFSP weighting `(1 - wr)^p` focuses opponent-pool games on hardest rivals while capping
+      stale dominated snapshots (`wr > 0.85`) so they never starve strong opponents (#11 §1.5!).
+    """
+
+    def __init__(
+        self,
+        *,
+        recent_cap: int = 12,
+        milestone_cap: int = 12,
+        pfsp_power: float = 2.0,
+        seed: int = 42,
+    ):
+        self.recent_cap = int(recent_cap)
+        self.milestone_cap = int(milestone_cap)
+        self.pfsp_power = float(pfsp_power)
+        self.rng = np.random.default_rng(seed)
+        self.recent: list[_LeagueSnapshot] = []
+        self.milestones: list[_LeagueSnapshot] = []
+        self._next_id = 1
+        self.active_snap: _LeagueSnapshot | None = None
+
+    @property
+    def size(self) -> int:
+        return len(self.recent) + len(self.milestones)
+
+    def _all_snaps(self) -> list[_LeagueSnapshot]:
+        return self.milestones + self.recent
+
+    @torch.no_grad()
+    def add_ema_snapshot(self, ema_model: FastArkNovaPPONet, decisions: int, *, milestone: bool = False) -> int:
+        sd_cpu = {
+            k: (v.detach().to(device="cpu", dtype=torch.bfloat16) if v.dtype.is_floating_point else v.detach().cpu())
+            for k, v in ema_model.state_dict().items()
+        }
+        snap = _LeagueSnapshot(
+            snap_id=self._next_id,
+            decisions=int(decisions),
+            is_milestone=bool(milestone),
+            state_dict_bf16=sd_cpu,
+        )
+        self._next_id += 1
+        if milestone:
+            self.milestones.append(snap)
+            if len(self.milestones) > self.milestone_cap:
+                # Drop the easiest (highest learner WR) oldest milestone so archive stays challenging
+                drop_idx = max(range(len(self.milestones) - 1), key=lambda i: self.milestones[i].ewma_wr)
+                self.milestones.pop(drop_idx)
+        else:
+            self.recent.append(snap)
+            if len(self.recent) > self.recent_cap:
+                self.recent.pop(0)
+        return snap.snap_id
+
+    def record_vs_active(self, learner_wins: float, n_games: int) -> None:
+        if self.active_snap is None or n_games <= 0:
+            return
+        wr_batch = float(learner_wins) / float(n_games)
+        alpha = min(0.25, float(n_games) / float(n_games + 20))
+        self.active_snap.ewma_wr = (1.0 - alpha) * self.active_snap.ewma_wr + alpha * wr_batch
+        self.active_snap.games_played += int(n_games)
+
+    @property
+    def active_is_dominated(self) -> bool:
+        return (
+            self.active_snap is not None
+            and self.active_snap.games_played >= 32
+            and self.active_snap.ewma_wr > 0.92
+        )
+
+    @torch.no_grad()
+    def sample_and_load_opponent(self, opp_model: FastArkNovaPPONet, device: torch.device) -> _LeagueSnapshot | None:
+        snaps = self._all_snaps()
+        if not snaps:
+            return None
+        weights = []
+        for s in snaps:
+            wr = min(0.95, max(0.05, s.ewma_wr))
+            # Zero-weight dominated stale snapshots (>92% WR over >=32 games) so archive never feeds stomp games (#69)!
+            if s.ewma_wr > 0.92 and s.games_played >= 32:
+                w = 0.0
+            else:
+                w = (1.0 - wr) ** self.pfsp_power
+                if wr > 0.85 and s.games_played >= 16:
+                    w *= 0.15
+                w = max(1e-4, w)
+            weights.append(w)
+        probs = np.asarray(weights, dtype=np.float64)
+        if probs.sum() <= 0.0:
+            # All snapshots dominated -> pick the newest (strongest) snapshot!
+            probs = np.zeros(len(snaps), dtype=np.float64)
+            probs[-1] = 1.0
+        else:
+            probs /= probs.sum()
+        chosen = snaps[int(self.rng.choice(len(snaps), p=probs))]
+        self.active_snap = chosen
+        msd = opp_model.state_dict()
+        for k, dst in msd.items():
+            if k not in chosen.state_dict_bf16 and k.startswith(_FRESH_HEAD_EMA_PREFIXES):
+                continue
+            src = chosen.state_dict_bf16[k]
+            dst.copy_(src.to(device=device, dtype=dst.dtype), non_blocking=(device.type == "cuda"))
+        opp_model.eval()
+        return chosen

@@ -1,0 +1,17 @@
+{
+  "pipeline": "track4_m4_free5",
+  "mode": "pilot",
+  "maps": "plan3a,plan5a,plan6a,plan8a",
+  "runtime_start_epoch": 1797196382.7,
+  "status": "HARD_STOP_W3",
+  "steps": {
+    "w3": {
+      "status": "HARD_STOP_ACT_BUILD",
+      "g_w3_pass": false,
+      "act_build_agree": 0.902,
+      "summary_path": "/content/opt_pipeline_runs/free5/step0_w3_blend/w3_summary.json"
+    }
+  },
+  "updated_at_utc": "2026-12-14T10:30:53Z",
+  "runtime_elapsed_h": 13.297
+}

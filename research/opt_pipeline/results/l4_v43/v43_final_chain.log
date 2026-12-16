@@ -1,0 +1,23 @@
+[2026-12-14T21:33:21.487913+08:00] Isolated arknova_rs verified: /content/opt_l4_v43/pylibs/arknova_rs/__init__.py
+
+[2026-12-14T21:33:21.488146+08:00] === START arm1 ===
+CMD: /usr/bin/python3 /content/opt_l4_v43/python/search/run_macro_bench.py /content/opt_l4_v43_runs/arm1_v43_t12_t14_dev20261300_cfg.json /content/opt_l4_v43_runs/arm1_v43_t12_t14_dev20261300.json --cuda-graph-policy
+[Arm1_v43_t12_t14_vs_G2d_m1_dev20261300] 56W-44L-0T (fail=0, trunc=0) WR=56.0% (95% CI [47.3%, 64.7%], p=0.1761) | VP=+2.63+/-1.59 (t=+1.66, p=0.0974) | 4514.0s [Arm1_v43_t12_t14_vs_G2d_m1_dev20261300]
+    Audit: VP=18.4 Turns=31.4 Enc1..5=[1.85, 3.8, 1.11, 0.55, 0.0] Pav=7.06(34%) Kiosk=4.32 Spec=2.11 Upg=[1.0, 1.0, 1.0, 0.99, 0.0] SponII=0.0% GreedyCards=n/a Anim=9.12 Spon=5.42 Proj=2.84
+    Rhythm: T10(Ap=8.7,Co=0.3) Bk2(T=13.3,Ap=13.2,Co=0.9) 1stProj=T16.8 1stUpg=T6.4
+    ByMap: map0:20%(-6.4) plan1a:50%(+5.1) plan2a:60%(+1.8) plan3a:70%(+7.7) plan4a:70%(+1.2) plan5a:70%(+6.4) plan6a:60%(+7.2) plan7a:50%(+3.4) plan8a:50%(-3.7) plana:60%(+3.6)
+    Perf: 4514.0s (45.140s/g) | packed=True | cg=True | A=124.87ms/dec | A_NN/dec=9359.5 (pol=167,349,940 val=2,984,567 bs=1432.9) | GPU_A=1460.8s Rust=1614.4s
+    Search: searched=7716/18199 (42.4%) | overrides=2149 (27.9%) | term_leaves=37.4% | avg_roll_steps=81.1
+[2026-12-14T22:48:38.161618+08:00] === END arm1 rc=0 elapsed_s=4516.7 peak_vram_mib=2412 ===
+[2026-12-14T22:48:38.162416+08:00] PROMOTION DECISION: {"rule": "paired_vp >= +0.50 AND win_rate >= 0.51 AND gpu_ratio <= 1.02 AND fail == 0 AND trunc == 0", "arm1_paired_vp": 2.63, "arm1_win_rate": 0.56, "arm1_gpu_ratio": 1.0159, "arm1_failed": 0, "arm1_truncated": 0, "promote_t12_t14": true, "winner_tag": "v43_t12_t14"}
+
+[2026-12-14T22:48:38.162680+08:00] === START arm2 ===
+CMD: /usr/bin/python3 /content/opt_l4_v43/python/search/run_macro_bench.py /content/opt_l4_v43_runs/arm2_v43_holdout20261209_vs_v41_cfg.json /content/opt_l4_v43_runs/arm2_v43_holdout20261209_vs_v41.json --cuda-graph-policy
+[Arm2_v43_t12_t14_vs_v41_holdout20261209] 54W-46L-0T (fail=0, trunc=0) WR=54.0% (95% CI [45.7%, 62.3%], p=0.3463) | VP=+0.15+/-1.61 (t=+0.09, p=0.9256) | 4325.9s [Arm2_v43_t12_t14_vs_v41_holdout20261209]
+    Audit: VP=17.0 Turns=31.3 Enc1..5=[1.73, 3.99, 0.96, 0.73, 0.0] Pav=6.72(33%) Kiosk=4.3 Spec=2.17 Upg=[1.0, 1.0, 1.0, 0.99, 0.0] SponII=0.0% GreedyCards=n/a Anim=9.15 Spon=5.1 Proj=2.88
+    Rhythm: T10(Ap=8.4,Co=0.4) Bk2(T=12.6,Ap=12.2,Co=0.9) 1stProj=T16.4 1stUpg=T6.2
+    ByMap: map0:50%(-5.0) plan1a:50%(-4.9) plan2a:60%(+5.7) plan3a:60%(+6.5) plan4a:50%(+1.0) plan5a:50%(-4.9) plan6a:60%(-2.6) plan7a:80%(+5.5) plan8a:40%(+3.3) plana:40%(-3.1)
+    Perf: 4325.9s (43.259s/g) | packed=True | cg=True | A=120.31ms/dec | A_NN/dec=9268.1 (pol=164,754,733 val=2,970,478 bs=1401.1) | GPU_A=1444.3s Rust=1455.9s
+    Search: searched=7563/18097 (41.8%) | overrides=2261 (29.9%) | term_leaves=35.5% | avg_roll_steps=81.2
+[2026-12-15T00:00:46.640708+08:00] === END arm2 rc=0 elapsed_s=4328.5 peak_vram_mib=3238 ===
+[2026-12-15T00:00:46.641158+08:00] ALL 2 ARMS COMPLETE (total 8845.2s).

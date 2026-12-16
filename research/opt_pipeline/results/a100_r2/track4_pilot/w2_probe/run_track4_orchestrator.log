@@ -1,0 +1,22 @@
+
+[TRACK4 CMD] Step 0: W2@1w Tier 1 Probe (plan2a,plan6a):
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/track4_multi/probe_w2_1w.py --ckpt /ema_3000M.pt --out-json /content/opt_pipeline_runs/track4_4map_pilot/step0_w2_probe/w2_probe_summary.json --out-dir /content/opt_pipeline_runs/track4_4map_pilot/step0_w2_probe --maps plan2a,plan6a --deals-per-map 50 --seed-base 20261300 --threads 6 --terminal-anchor-mode 1 --cuda-graph-policy
+[TRACK4 OK] Step 0: W2@1w Tier 1 Probe (plan2a,plan6a) (723.8s)
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=5 | total=0.10 MB | elapsed=4.23h
+Traceback (most recent call last):
+  File "/content/opt_pipeline_runs/staging/bench_t34/run_track4_pipeline.py", line 987, in <module>
+    main()
+    ~~~~^^
+  File "/content/opt_pipeline_runs/staging/bench_t34/run_track4_pipeline.py", line 644, in main
+    train_flags = _probe_cli_flags(train_script, env)
+  File "/content/opt_pipeline_runs/staging/bench_t34/run_track4_pipeline.py", line 104, in _probe_cli_flags
+    out = subprocess.check_output([sys.executable, str(script), "--help"], env=env, text=True, stderr=subprocess.STDOUT)
+  File "/usr/lib/python3.13/subprocess.py", line 473, in check_output
+    return run(*popenargs, stdout=PIPE, timeout=timeout, check=True,
+           ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+               **kwargs).stdout
+               ^^^^^^^^^
+  File "/usr/lib/python3.13/subprocess.py", line 578, in run
+    raise CalledProcessError(retcode, process.args,
+                             output=stdout, stderr=stderr)
+subprocess.CalledProcessError: Command '['/usr/bin/python3', '/content/opt_pipeline/python/ppo/train_ppo.py', '--help']' returned non-zero exit status 1.

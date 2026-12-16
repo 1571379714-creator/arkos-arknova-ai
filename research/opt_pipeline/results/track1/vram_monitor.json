@@ -1,0 +1,21 @@
+{
+  "n_samples": 6218,
+  "peak_total_gpu_mib": 5532.0,
+  "peak_total_gpu_gib": 5.402,
+  "peak_opt_only_mib": 2878.0,
+  "peak_opt_only_gib": 2.811,
+  "phase_peaks": {
+    "init": {
+      "peak_tot_mib": 3407.0,
+      "peak_opt_mib": 760.0
+    },
+    "T1-0e 90/90 asymmetric + 10/10 mirror Frozen Oracle parity": {
+      "peak_tot_mib": 3407.0,
+      "peak_opt_mib": 760.0
+    },
+    "T1-1/T1-2 Dev 20261300 MacroH2H bench (4 jobs, T=6)": {
+      "peak_tot_mib": 5532.0,
+      "peak_opt_mib": 2878.0
+    }
+  }
+}

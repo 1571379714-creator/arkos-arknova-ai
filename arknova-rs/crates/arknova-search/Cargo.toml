@@ -1,0 +1,10 @@
+[package]
+name = "arknova-search"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+arknova-core = { path = "../arknova-core" }
+arknova-encode = { path = "../arknova-encode" }
+rayon.workspace = true
+smallvec.workspace = true

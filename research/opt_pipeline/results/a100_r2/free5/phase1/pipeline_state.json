@@ -1,0 +1,26 @@
+{
+  "pipeline": "track4_m4_free5",
+  "mode": "pilot",
+  "maps": "plan3a,plan5a,plan6a,plan8a",
+  "runtime_start_epoch": 1797196382.7,
+  "status": "RUNNING",
+  "w3_override": "Option 1 + #194 anti-extinction v1 (220M P1 + 170M P2 + G-Pilot)",
+  "steps": {
+    "w3": {
+      "status": "HARD_STOP_ACT_BUILD",
+      "g_w3_pass": false,
+      "act_build_agree": 0.902,
+      "summary_path": "/content/opt_pipeline_runs/free5/step0_w3_blend/w3_summary.json"
+    },
+    "p1": {
+      "status": "PASS",
+      "elapsed_s": 9300.9,
+      "last_update": 2245,
+      "last_decisions": 219985499,
+      "last_wr": 0.4972129319955407,
+      "ckpt_path": "/content/opt_pipeline_runs/free5/step1_phase1_curr/final.pt"
+    }
+  },
+  "updated_at_utc": "2026-12-14T13:56:06Z",
+  "runtime_elapsed_h": 16.718
+}

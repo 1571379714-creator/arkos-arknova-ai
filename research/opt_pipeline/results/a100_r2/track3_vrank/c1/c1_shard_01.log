@@ -1,0 +1,3 @@
+[RESUME] Skipping completed shard vrank_shard_0000.npz (17042 pairs)
+[SHARD 0001] games=250 pairs=16849 (t8=9271, leaf=7578) decisive=18.2% trunc=0/11020 sub_mis=0 size=8.9MB elapsed=1052.96s
+[COLLECT DONE] stage=c1 games=500 pairs=33891 (18.02 MB) trunc_rate=0.000% sub_mis=0 peak_vram=1.123GiB elapsed=1056.29s

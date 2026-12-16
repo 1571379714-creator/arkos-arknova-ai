@@ -1,0 +1,36 @@
+{
+  "state": "DONE",
+  "wrapper_pid": 294561,
+  "started_utc8": "2026-12-14T21:33:21.431251+08:00",
+  "current_arm": "done",
+  "current_child_pid": null,
+  "arm1": {
+    "name": "Arm1_v43_t12_t14_vs_G2d_m1_dev20261300",
+    "out_path": "/content/opt_l4_v43_runs/arm1_v43_t12_t14_dev20261300.json",
+    "sha256": "a471a7baf7f8204b054972165db01ff770de408c88b9291d93956366c8534346",
+    "elapsed_s": 4516.7,
+    "peak_vram_mib": 2412,
+    "finished_utc8": "2026-12-14T22:48:38.162224+08:00"
+  },
+  "promotion": {
+    "rule": "paired_vp >= +0.50 AND win_rate >= 0.51 AND gpu_ratio <= 1.02 AND fail == 0 AND trunc == 0",
+    "arm1_paired_vp": 2.63,
+    "arm1_win_rate": 0.56,
+    "arm1_gpu_ratio": 1.0159,
+    "arm1_failed": 0,
+    "arm1_truncated": 0,
+    "promote_t12_t14": true,
+    "winner_tag": "v43_t12_t14"
+  },
+  "arm2": {
+    "name": "Arm2_v43_t12_t14_vs_v41_holdout20261209",
+    "winner_tag": "v43_t12_t14",
+    "out_path": "/content/opt_l4_v43_runs/arm2_v43_holdout20261209_vs_v41.json",
+    "sha256": "685e1fc921844e507604bd268e3552436a2916f53e3b253fa63ea12fb4fa9754",
+    "elapsed_s": 4328.5,
+    "peak_vram_mib": 3238,
+    "finished_utc8": "2026-12-15T00:00:46.640965+08:00"
+  },
+  "total_elapsed_s": 8845.2,
+  "finished_utc8": "2026-12-15T00:00:46.640977+08:00"
+}

@@ -1,0 +1,49 @@
+
+[TRACK3 CMD] Step 1 (c1_shard_00): collect cumulative 250g/500g (mode=1):
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/track3_vrank/collect_vrank_data.py --ckpt /ema_3000M.pt --out-dir /content/opt_pipeline_runs/track3_vrank/shards --stage c1 --n-games 250 --shard-games 250 --seed-base 20310000 --terminal-anchor-mode 1 --k-pair 4 --num-threads 6 --resume --map-pool 10maps --cuda-graph-policy
+[TRACK3 OK] Step 1 (c1_shard_00): collect cumulative 250g/500g (mode=1) (1111.5s)
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track3_vrank/backup_manifest.json | artifacts=7 | total=8.70 MB | elapsed=3.37h
+
+[TRACK3 CMD] Step 1 (c1_shard_01): collect cumulative 500g/500g (mode=1):
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/track3_vrank/collect_vrank_data.py --ckpt /ema_3000M.pt --out-dir /content/opt_pipeline_runs/track3_vrank/shards --stage c1 --n-games 500 --shard-games 250 --seed-base 20310000 --terminal-anchor-mode 1 --k-pair 4 --num-threads 6 --resume --map-pool 10maps --cuda-graph-policy
+[TRACK3 OK] Step 1 (c1_shard_01): collect cumulative 500g/500g (mode=1) (1059.7s)
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track3_vrank/backup_manifest.json | artifacts=10 | total=17.20 MB | elapsed=3.66h
+
+[TRACK3 CMD] Step 1b: C1 Pilot Offline Gate (train_vrank.py):
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/track3_vrank/train_vrank.py --base-ckpt /content/opt_pipeline_runs/ckpts/ema_3000M_vobs_dev.pt --data-dir /content/opt_pipeline_runs/track3_vrank/shards --out-dir /content/opt_pipeline_runs/track3_vrank/c1_pilot_train --run-ablations
+[TRACK3 FAIL] Step 1b: C1 Pilot Offline Gate (train_vrank.py) (rc=1, 9.0s)
+--- TAIL ---
+[PRECOMPUTE] shards=2 total_pairs=33891 (train=26930, unseen_deal_val=6961) in 3.6s
+[BASE M4 3B] root_acc=0.6231 (t8=0.5688, leaf=0.6676) regret=0.08135 sat08=0.2838 ece=0.0209
+Traceback (most recent call last):
+  File "/content/opt_pipeline_runs/staging/track3_vrank/train_vrank.py", line 982, in <module>
+    main()
+    ~~~~^^
+  File "/content/opt_pipeline_runs/staging/track3_vrank/train_vrank.py", line 881, in main
+    ref, met = train_single_refiner(
+               ~~~~~~~~~~~~~~~~~~~~^
+        base_cfg, arm, cache, train_idx, val_idx, device, is_obs=False, seed=args.seed
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/content/opt_pipeline_runs/staging/track3_vrank/train_vrank.py", line 536, in train_single_refiner
+    vw_p, vm_p, aux_p = refiner(st_t, w0_t, m0_t, vpl_t, inputs=inp_t, priv_extra=pex_t)
+                        ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/dist-packages/torch/nn/modules/module.py", line 1783, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/dist-packages/torch/nn/modules/module.py", line 1794, in _call_impl
+    return forward_call(*args, **kwargs)
+  File "/content/opt_pipeline/python/ppo/model_ppo.py", line 850, in forward
+    raise ValueError("VrankResidualRefiner(use_priv_skip=True) requires `priv_extra` tensor!")
+ValueError: VrankResidualRefiner(use_priv_skip=True) requires `priv_extra` tensor!
+Traceback (most recent call last):
+  File "/content/opt_pipeline_runs/staging/bench_t34/run_track3_pipeline.py", line 926, in <module>
+    main()
+    ~~~~^^
+  File "/content/opt_pipeline_runs/staging/bench_t34/run_track3_pipeline.py", line 711, in main
+    _run_cmd(t_cmd, desc="Step 1b: C1 Pilot Offline Gate (train_vrank.py)", env=env, log_file=out_dir / "step1_c1_pilot_train.log")
+    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/content/opt_pipeline_runs/staging/bench_t34/run_track3_pipeline.py", line 199, in _run_cmd
+    raise RuntimeError(f"Track #3 step failed: {desc} (rc={proc.returncode})")
+RuntimeError: Track #3 step failed: Step 1b: C1 Pilot Offline Gate (train_vrank.py) (rc=1)

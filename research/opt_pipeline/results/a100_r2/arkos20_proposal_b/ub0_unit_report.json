@@ -1,0 +1,42 @@
+{
+  "status": "PASS",
+  "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+  "style_cond_dim": 64,
+  "zero_init_diff": 0.0,
+  "z0_identity_diff": 0.0,
+  "pol_sep_z1_z2": 15.129254,
+  "vw_sep_z1_z2": 0.370481,
+  "vo_sep_z1_z2": 0.10347,
+  "mixed_style_parity_diff": 0.0,
+  "v_obs_priv_leak": 0.0,
+  "style_lrs_in_opt": [
+    0.00012
+  ],
+  "ext_opp_forbids": [
+    [],
+    [
+      "build"
+    ]
+  ],
+  "grad_norms": {
+    "fp32": {
+      "style_emb.weight": 0.317521,
+      "style_film_pol.weight": 0.308444,
+      "style_film_pol.bias": 0.25971,
+      "style_film_val.weight": 0.084345,
+      "style_film_val.bias": 0.072507,
+      "style_film_obs.weight": 0.011712,
+      "style_film_obs.bias": 0.01216
+    },
+    "bf16": {
+      "style_emb.weight": 0.317485,
+      "style_film_pol.weight": 0.304688,
+      "style_film_pol.bias": 0.255859,
+      "style_film_val.weight": 0.083984,
+      "style_film_val.bias": 0.072266,
+      "style_film_obs.weight": 0.011841,
+      "style_film_obs.bias": 0.012329
+    }
+  },
+  "elapsed_s": 3.62
+}

@@ -1,0 +1,512 @@
+{
+  "ckpt": "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/research/arknova-rs/runs/arkos20_m5l_v2_25map/ema_1500M_bf16.pt",
+  "total_decisions": 1500114915,
+  "timestamp": "2026-12-16 04:29:42",
+  "moe_plan5a": {
+    "label": "plan5a",
+    "n_build_states": 512,
+    "any_expert_top1_disagree": 0.1777,
+    "max_pair_top1_disagree": 0.1367,
+    "mean_pair_top1_disagree": 0.1029,
+    "any_expert_bcat_disagree": 0.0996,
+    "mean_pair_kl": 0.2484,
+    "early_all_n": 1024,
+    "early_all_top1_disagree": 0.1504,
+    "early_all_mean_kl": 0.1326,
+    "moe_usage": [
+      0.2096,
+      0.2516,
+      0.2533,
+      0.2856
+    ],
+    "moe_row_ent": 0.3181,
+    "n_all_states": 48256
+  },
+  "moe_25maps": {
+    "label": "25maps",
+    "n_build_states": 512,
+    "any_expert_top1_disagree": 0.2422,
+    "max_pair_top1_disagree": 0.1797,
+    "mean_pair_top1_disagree": 0.14,
+    "any_expert_bcat_disagree": 0.0859,
+    "mean_pair_kl": 0.5896,
+    "early_all_n": 1024,
+    "early_all_top1_disagree": 0.1455,
+    "early_all_mean_kl": 0.1269,
+    "moe_usage": [
+      0.1961,
+      0.2744,
+      0.2375,
+      0.2919
+    ],
+    "moe_row_ent": 0.349,
+    "n_all_states": 47360
+  },
+  "mirror_25maps": {
+    "all25_vp": 9.44,
+    "all25_turns": 36.67,
+    "all25_ef": 3.3772,
+    "orig8_ef": 3.3699,
+    "alt8_ef": 3.4374,
+    "exp7_ef": 3.1722,
+    "all25_pav_share": 0.1716,
+    "all25_spon2": 0.8102,
+    "trunc": 0,
+    "elapsed_s": 9.7,
+    "per_map": {
+      "map0": {
+        "games": 16,
+        "vp": 5.69,
+        "turns": 33.25,
+        "ef": 3.5996,
+        "pav_share": 0.188,
+        "spon2": 0.938,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.938
+        ],
+        "t10_ap": 8.69,
+        "t10_co": 0.44
+      },
+      "plana": {
+        "games": 16,
+        "vp": 14.38,
+        "turns": 30.81,
+        "ef": 4.1663,
+        "pav_share": 0.123,
+        "spon2": 0.875,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.875
+        ],
+        "t10_ap": 10.56,
+        "t10_co": 0.5
+      },
+      "plan1a": {
+        "games": 16,
+        "vp": 12.38,
+        "turns": 37.25,
+        "ef": 3.3926,
+        "pav_share": 0.211,
+        "spon2": 0.938,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.938
+        ],
+        "t10_ap": 7.44,
+        "t10_co": 0.25
+      },
+      "plan2a": {
+        "games": 16,
+        "vp": 14.69,
+        "turns": 35.0,
+        "ef": 3.6768,
+        "pav_share": 0.195,
+        "spon2": 1.0,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "t10_ap": 8.0,
+        "t10_co": 0.44
+      },
+      "plan3a": {
+        "games": 16,
+        "vp": 12.62,
+        "turns": 36.31,
+        "ef": 3.4871,
+        "pav_share": 0.165,
+        "spon2": 0.875,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.875
+        ],
+        "t10_ap": 7.25,
+        "t10_co": 0.75
+      },
+      "plan4a": {
+        "games": 16,
+        "vp": 15.94,
+        "turns": 39.19,
+        "ef": 3.3158,
+        "pav_share": 0.17,
+        "spon2": 0.875,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.875
+        ],
+        "t10_ap": 7.19,
+        "t10_co": 0.56
+      },
+      "plan5a": {
+        "games": 16,
+        "vp": 10.62,
+        "turns": 38.31,
+        "ef": 3.2529,
+        "pav_share": 0.181,
+        "spon2": 0.75,
+        "upg_rates": [
+          1.0,
+          0.062,
+          1.0,
+          1.0,
+          0.75
+        ],
+        "t10_ap": 7.81,
+        "t10_co": 0.31
+      },
+      "plan6a": {
+        "games": 16,
+        "vp": 15.69,
+        "turns": 38.38,
+        "ef": 3.3795,
+        "pav_share": 0.126,
+        "spon2": 0.938,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.938
+        ],
+        "t10_ap": 7.81,
+        "t10_co": 0.31
+      },
+      "plan7a": {
+        "games": 16,
+        "vp": 12.19,
+        "turns": 35.31,
+        "ef": 3.5735,
+        "pav_share": 0.17,
+        "spon2": 0.875,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.875
+        ],
+        "t10_ap": 7.19,
+        "t10_co": 0.44
+      },
+      "plan8a": {
+        "games": 16,
+        "vp": 10.44,
+        "turns": 36.38,
+        "ef": 3.421,
+        "pav_share": 0.139,
+        "spon2": 1.0,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "t10_ap": 7.69,
+        "t10_co": 0.69
+      },
+      "plan1": {
+        "games": 16,
+        "vp": 8.12,
+        "turns": 38.31,
+        "ef": 3.1876,
+        "pav_share": 0.219,
+        "spon2": 0.688,
+        "upg_rates": [
+          1.0,
+          0.062,
+          1.0,
+          0.875,
+          0.688
+        ],
+        "t10_ap": 7.69,
+        "t10_co": 0.31
+      },
+      "plan2": {
+        "games": 16,
+        "vp": 15.0,
+        "turns": 37.62,
+        "ef": 3.4286,
+        "pav_share": 0.118,
+        "spon2": 0.938,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.938
+        ],
+        "t10_ap": 6.69,
+        "t10_co": 0.69
+      },
+      "plan3": {
+        "games": 16,
+        "vp": 12.94,
+        "turns": 34.75,
+        "ef": 3.6529,
+        "pav_share": 0.17,
+        "spon2": 0.75,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.75
+        ],
+        "t10_ap": 7.94,
+        "t10_co": 0.38
+      },
+      "plan4": {
+        "games": 16,
+        "vp": 8.31,
+        "turns": 36.81,
+        "ef": 3.3226,
+        "pav_share": 0.168,
+        "spon2": 0.75,
+        "upg_rates": [
+          1.0,
+          0.062,
+          1.0,
+          1.0,
+          0.75
+        ],
+        "t10_ap": 9.19,
+        "t10_co": 0.44
+      },
+      "plan5": {
+        "games": 16,
+        "vp": 7.44,
+        "turns": 35.75,
+        "ef": 3.3969,
+        "pav_share": 0.17,
+        "spon2": 0.938,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.938
+        ],
+        "t10_ap": 8.25,
+        "t10_co": 0.5
+      },
+      "plan6": {
+        "games": 16,
+        "vp": -2.19,
+        "turns": 35.88,
+        "ef": 3.1167,
+        "pav_share": 0.173,
+        "spon2": 0.812,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.812
+        ],
+        "t10_ap": 7.75,
+        "t10_co": 0.38
+      },
+      "plan7": {
+        "games": 16,
+        "vp": 11.62,
+        "turns": 35.81,
+        "ef": 3.5079,
+        "pav_share": 0.134,
+        "spon2": 1.0,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "t10_ap": 8.69,
+        "t10_co": 0.44
+      },
+      "plan8": {
+        "games": 16,
+        "vp": 9.38,
+        "turns": 36.88,
+        "ef": 3.3458,
+        "pav_share": 0.124,
+        "spon2": 0.75,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.75
+        ],
+        "t10_ap": 7.62,
+        "t10_co": 0.75
+      },
+      "plant1": {
+        "games": 16,
+        "vp": 5.06,
+        "turns": 37.69,
+        "ef": 3.1592,
+        "pav_share": 0.144,
+        "spon2": 0.25,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.25
+        ],
+        "t10_ap": 10.0,
+        "t10_co": 0.31
+      },
+      "plan9": {
+        "games": 16,
+        "vp": 4.12,
+        "turns": 39.62,
+        "ef": 2.9811,
+        "pav_share": 0.268,
+        "spon2": 0.688,
+        "upg_rates": [
+          1.0,
+          0.062,
+          1.0,
+          0.938,
+          0.688
+        ],
+        "t10_ap": 8.38,
+        "t10_co": 0.69
+      },
+      "plan10": {
+        "games": 16,
+        "vp": 10.75,
+        "turns": 37.75,
+        "ef": 3.3046,
+        "pav_share": 0.145,
+        "spon2": 0.688,
+        "upg_rates": [
+          1.0,
+          0.062,
+          1.0,
+          0.875,
+          0.688
+        ],
+        "t10_ap": 7.75,
+        "t10_co": 0.44
+      },
+      "plan11": {
+        "games": 16,
+        "vp": 1.62,
+        "turns": 38.0,
+        "ef": 3.0428,
+        "pav_share": 0.225,
+        "spon2": 0.938,
+        "upg_rates": [
+          1.0,
+          0.562,
+          1.0,
+          0.938,
+          0.938
+        ],
+        "t10_ap": 8.38,
+        "t10_co": 0.38
+      },
+      "plan12": {
+        "games": 16,
+        "vp": 7.06,
+        "turns": 35.62,
+        "ef": 3.3982,
+        "pav_share": 0.123,
+        "spon2": 0.562,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.562
+        ],
+        "t10_ap": 8.25,
+        "t10_co": 0.44
+      },
+      "plan13": {
+        "games": 16,
+        "vp": 8.56,
+        "turns": 37.88,
+        "ef": 3.236,
+        "pav_share": 0.231,
+        "spon2": 0.688,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          1.0,
+          0.688
+        ],
+        "t10_ap": 8.5,
+        "t10_co": 0.56
+      },
+      "plan14": {
+        "games": 16,
+        "vp": 3.56,
+        "turns": 38.12,
+        "ef": 3.0836,
+        "pav_share": 0.209,
+        "spon2": 0.75,
+        "upg_rates": [
+          1.0,
+          0.0,
+          1.0,
+          0.875,
+          0.75
+        ],
+        "t10_ap": 9.12,
+        "t10_co": 0.31
+      }
+    }
+  },
+  "vs_Omni3B_10maps": {
+    "win_rate": 0.19,
+    "wins": 19,
+    "ties": 0,
+    "losses": 81,
+    "paired_vp": -22.71,
+    "p_vp": 0.0,
+    "ef_a": 3.3325,
+    "vp_a": -2.56,
+    "t_a": 33.44,
+    "spon2_a": 0.84,
+    "pav_a": 0.143,
+    "trunc": 0
+  },
+  "vs_Omni3B_exp7": {
+    "win_rate": 0.3929,
+    "wins": 27,
+    "ties": 1,
+    "losses": 42,
+    "paired_vp": -7.23,
+    "p_vp": 0.01096,
+    "ef_a": 3.3903,
+    "vp_a": 7.61,
+    "t_a": 35.87,
+    "spon2_a": 0.8,
+    "pav_a": 0.156,
+    "trunc": 0
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "status": "PASS",
+  "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+  "default_off_bit_exact_fp32": true,
+  "force_expand_upg_searched": 16,
+  "frame_scope4_upg_searched": 16,
+  "frame_scope4_non_upg_searched": 0,
+  "upgrade_switch_counts": [
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "first_upg_counts_a": {
+    "animals": 1,
+    "build": 2,
+    "cards": 1,
+    "association": 0,
+    "sponsors": 0,
+    "none": 0
+  },
+  "macro_audit_free5_keys": [
+    "sub_drop_rates",
+    "first_upg_rates",
+    "bu_sp_rate",
+    "upg_le3_rate"
+  ],
+  "pass_elapsed_s": {
+    "p12_default_off_fp32": 110.76,
+    "p3_force_expand": 203.36,
+    "p4_frame_scope4_k32": 12.71
+  },
+  "elapsed_s": 327.73
+}

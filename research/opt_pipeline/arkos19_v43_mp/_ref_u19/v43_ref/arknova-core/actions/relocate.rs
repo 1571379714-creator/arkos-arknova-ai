@@ -1,0 +1,144 @@
+//! Moving animals into a newly built Aquarium, Reptile House, or Aviary (`arknova/actions/relocate.py`).
+
+use crate::actions::animals as animals_act;
+use crate::data::GameData;
+use crate::ids::{BldgId, BuildingKind, CardId, CardType};
+use crate::marine::{self, TankAlloc};
+use crate::state::{ActionKey, Frame, GameState};
+use smallvec::{smallvec, SmallVec};
+
+pub fn after_special_built(state: &mut GameState, p: u8, bldg_id: BldgId, data: &GameData) {
+    let kind = state.players[p as usize].zoo.buildings[bldg_id as usize].kind;
+    let is_aq = kind.tank_limit().is_some();
+    if is_aq {
+        let player = &mut state.players[p as usize];
+        let previously_built = player.aquarium_built
+            || player
+                .zoo
+                .buildings
+                .iter()
+                .any(|b| b.id != bldg_id && b.kind.tank_limit().is_some());
+        player.aquarium_built = true;
+        if previously_built {
+            return;
+        }
+    }
+    if (is_aq || matches!(kind, BuildingKind::ReptileHouse | BuildingKind::Aviary))
+        && !marine_moves(state, p, bldg_id, &[], data).is_empty()
+    {
+        state.push(Frame::MoveAquarium {
+            player: p,
+            building: bldg_id,
+            moved: SmallVec::new(),
+        });
+    }
+}
+
+pub fn marine_moves(
+    state: &GameState,
+    p: u8,
+    destination: BldgId,
+    moved: &[CardId],
+    data: &GameData,
+) -> Vec<ActionKey> {
+    let player = &state.players[p as usize];
+    let bldg = player.zoo.buildings[destination as usize];
+    let is_aquarium = bldg.kind.tank_limit().is_some();
+    let mut out = Vec::new();
+    for &card_id in &player.zoo_cards {
+        if moved.contains(&card_id) {
+            continue;
+        }
+        let card = data.card(card_id);
+        if card.card_type != CardType::Animal {
+            continue;
+        }
+        let targets: Vec<TankAlloc> = if is_aquarium {
+            marine::aquarium_allocations(player, card, false, None, &[], data)
+        } else {
+            animals_act::housings(player, card, data)
+                .into_iter()
+                .filter(|&(b, _)| b == destination)
+                .map(|(b, n)| smallvec![(b, n)])
+                .collect()
+        };
+        if targets.is_empty() && !is_aquarium {
+            continue;
+        }
+        for (ordinary, source) in marine::housing_sources(player, card, Some(destination), data) {
+            let choices = if is_aquarium && !source.is_empty() {
+                marine::aquarium_allocations(player, card, false, None, &source, data)
+            } else {
+                targets.clone()
+            };
+            for target in choices {
+                if target.iter().any(|&(tank, _)| tank == destination) {
+                    out.push(ActionKey::MigrateAquarium {
+                        animal: card_id,
+                        source: source.clone(),
+                        target,
+                        ordinary,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn aquarium_options(
+    state: &GameState,
+    p: u8,
+    building: BldgId,
+    moved: &[CardId],
+    data: &GameData,
+) -> Vec<ActionKey> {
+    let mut out = marine_moves(state, p, building, moved, data);
+    out.push(ActionKey::Skip);
+    out
+}
+
+pub fn aquarium_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
+    if matches!(option, ActionKey::Skip) {
+        state.stack.pop();
+        return;
+    }
+    let ActionKey::MigrateAquarium {
+        animal,
+        ref source,
+        ref target,
+        ordinary,
+    } = *option
+    else {
+        panic!("bad option {option:?} for MoveAquarium");
+    };
+    let (p, building) = match *state.stack.last().unwrap() {
+        Frame::MoveAquarium {
+            player, building, ..
+        } => (player, building),
+        _ => unreachable!(),
+    };
+    let pl = &mut state.players[p as usize];
+    marine::free_housing(pl, animal, ordinary, source);
+    marine::change_aquarium_load(pl, target, 1);
+    if pl.zoo.buildings[building as usize]
+        .kind
+        .tank_limit()
+        .is_some()
+    {
+        pl.add_aquarium_animal(animal);
+    } else {
+        let (bid, spaces) = target[0];
+        pl.set_housing(animal, bid, spaces);
+    }
+    let moved_snapshot = {
+        let Frame::MoveAquarium { ref mut moved, .. } = *state.stack.last_mut().unwrap() else {
+            unreachable!()
+        };
+        moved.push(animal);
+        moved.clone()
+    };
+    if marine_moves(state, p, building, &moved_snapshot, data).is_empty() {
+        state.stack.pop();
+    }
+}

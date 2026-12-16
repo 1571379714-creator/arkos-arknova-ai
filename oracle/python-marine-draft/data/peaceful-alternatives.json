@@ -1,0 +1,33 @@
+{"sources":{"deck-base.json": "a373ff2ccd5a1490ca5275f2bc58cea75a74a2f1c39529d38d5a098dce91d230", "deck-marine.json": "f3ee395813e9c92c449444525834b7c7ea63d37ea12d3156d6ccfe8a8b73124e"},"rulesets":{
+"base":{
+"449":[[{"type": "venom", "value": 1}, {"type": "inventive", "value": 1}]],
+"456":[[{"type": "pilfering_1"}, {"type": "sprint", "value": 1}]],
+"458":[[{"type": "pilfering_2"}, {"type": "sprint", "value": 2}]],
+"463":[[{"type": "pilfering_1"}, {"type": "sprint", "value": 1}]],
+"470":[[{"type": "venom", "value": 2}, {"type": "inventive", "value": 2}]],
+"474":[[{"type": "constriction"}, {"type": "clever"}]],
+"475":[[{"type": "hypnosis", "value": 3}, {"type": "determination"}]],
+"482":[[{"type": "constriction"}, {"type": "clever"}]],
+"483":[[{"type": "constriction"}, {"type": "clever"}]],
+"485":[[{"type": "hypnosis", "value": 3}, {"type": "determination"}]],
+"492":[[{"type": "venom", "value": 2}, {"type": "inventive", "value": 2}]]
+},
+"marine":{
+"449":[[{"type": "venom", "value": 1}, {"type": "inventive", "value": 1}]],
+"456":[[{"type": "pilfering_1"}, {"type": "sprint", "value": 1}]],
+"458":[[{"type": "pilfering_2"}, {"type": "sprint", "value": 2}]],
+"463":[[{"type": "pilfering_1"}, {"type": "sprint", "value": 1}]],
+"470":[[{"type": "venom", "value": 2}, {"type": "inventive", "value": 2}]],
+"474":[[{"type": "constriction"}, {"type": "clever"}]],
+"475":[[{"type": "hypnosis", "value": 3}, {"type": "determination"}]],
+"482":[[{"type": "constriction"}, {"type": "clever"}]],
+"483":[[{"type": "constriction"}, {"type": "clever"}]],
+"485":[[{"type": "hypnosis", "value": 3}, {"type": "determination"}]],
+"492":[[{"type": "venom", "value": 2}, {"type": "inventive", "value": 2}]],
+"534":[[{"type": "venom", "value": 1}, {"type": "inventive", "value": 1}]],
+"537":[[{"type": "constriction"}, {"type": "clever"}]],
+"538":[[{"type": "venom", "value": 1}, {"type": "inventive", "value": 1}]],
+"540":[[{"type": "venom", "value": 1}, {"type": "inventive", "value": 1}]],
+"555":[[{"type": "pilfering_1"}, {"type": "sprint", "value": 1}]]
+}
+}}

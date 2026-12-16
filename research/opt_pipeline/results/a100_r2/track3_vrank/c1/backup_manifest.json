@@ -1,0 +1,100 @@
+{
+  "pipeline": "track3_day1_vrank_m4",
+  "updated_at_utc": "2026-12-14T01:06:01Z",
+  "runtime_elapsed_h": 3.883,
+  "status": "STOPPED_AT_C1_PILOT",
+  "artifact_count": 15,
+  "total_mb": 87.91,
+  "artifacts": [
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/c1_pilot_train/ema_3000M_vrank.pt",
+      "local_rel": "track3_day1/c1_pilot_train/ema_3000M_vrank.pt",
+      "size_bytes": 74131433,
+      "sha256": "f2389d7eb3bc864967b00677d37c8c322382e1f4ffa9aa490dd941047832d853"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/c1_pilot_train/train_vrank_summary.json",
+      "local_rel": "track3_day1/c1_pilot_train/train_vrank_summary.json",
+      "size_bytes": 12462,
+      "sha256": "94ad0d52110d66458c60832e50b75ac18ff542f3b3939d2e845d43dd5e340b80"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/c1_shard_00.log",
+      "local_rel": "track3_day1/c1_shard_00.log",
+      "size_bytes": 243,
+      "sha256": "a37836d76b7129299c469095ea508630f1a572b80d85a5b924f713a0fd5cddb0"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/c1_shard_01.log",
+      "local_rel": "track3_day1/c1_shard_01.log",
+      "size_bytes": 313,
+      "sha256": "24fe69d8949289bcb0a10bd7bf6c947310937238386d0cfead1de4949f5c5a6b"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/pipeline_state.json",
+      "local_rel": "track3_day1/pipeline_state.json",
+      "size_bytes": 802,
+      "sha256": "16fd15448d9d65b216c6b0f4ed9ed0e4ffe1ffee2b6bcec759aadb0fc23e7704"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/run_c1_orchestrator.log",
+      "local_rel": "track3_day1/run_c1_orchestrator.log",
+      "size_bytes": 4013,
+      "sha256": "3679374a0f800c45fdba3ae2202acdf095b13a4787f442ce2a9a435a5546f0ce"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/run_c1_resume_orchestrator.log",
+      "local_rel": "track3_day1/run_c1_resume_orchestrator.log",
+      "size_bytes": 679,
+      "sha256": "4f2f3639ae500a8008442c0a469435ebe70e34759ffaf7c79805d6c52b86f56e"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/run_c1_resume_status.json",
+      "local_rel": "track3_day1/run_c1_resume_status.json",
+      "size_bytes": 827,
+      "sha256": "e07b7b91fa47c75c4950f58b6fac25b7d233544686c46c39381d80eb74879e28"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/run_c1_status.json",
+      "local_rel": "track3_day1/run_c1_status.json",
+      "size_bytes": 901,
+      "sha256": "50eabff5d65806f5c142a55b83da2267d3496063f5bf66e404f86a85af7314a6"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/shards/collect_summary.json",
+      "local_rel": "track3_day1/shards/collect_summary.json",
+      "size_bytes": 7209,
+      "sha256": "37729e4d49061af9a8563823d20ec6f79858c5f1a7947be92943d23bf6c25f63"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/shards/vrank_shard_0000.meta.json",
+      "local_rel": "track3_day1/shards/vrank_shard_0000.meta.json",
+      "size_bytes": 2551,
+      "sha256": "2c93f0b24f795f0dd477d7cfb64d1ac83a3ddfe7e8a8752d55ba913d20223d82"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/shards/vrank_shard_0000.npz",
+      "local_rel": "track3_day1/shards/vrank_shard_0000.npz",
+      "size_bytes": 9116905,
+      "sha256": "a8dc5768dc46c611e211868dfebf7385481f9265e439e86a079006cecfc67d60"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/shards/vrank_shard_0001.meta.json",
+      "local_rel": "track3_day1/shards/vrank_shard_0001.meta.json",
+      "size_bytes": 2555,
+      "sha256": "a989715c9ad9f8da8e35ef0f2f5eb64a9f1a21e2d6fbeb9e7c07bb2a3db56324"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/shards/vrank_shard_0001.npz",
+      "local_rel": "track3_day1/shards/vrank_shard_0001.npz",
+      "size_bytes": 8899584,
+      "sha256": "2f794a5b1f167688dd2075dc61f0fe70682cb89df707ddc7eadc96216c4e59f4"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track3_vrank/step1_c1_pilot_train.log",
+      "local_rel": "track3_day1/step1_c1_pilot_train.log",
+      "size_bytes": 1239,
+      "sha256": "6f99d68b31465024abd72211a66b4b856ea66ccfda7e72be39dad71486f8a947"
+    }
+  ]
+}

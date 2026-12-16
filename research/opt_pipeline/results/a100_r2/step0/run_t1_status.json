@@ -1,0 +1,26 @@
+{
+  "state": "done",
+  "returncode": 0,
+  "wrapper_pid": 22919,
+  "child_pid": 22920,
+  "start_ts": 1797199642.1374214,
+  "elapsed_s": 2596.29,
+  "cmd": [
+    "/usr/bin/python3",
+    "-u",
+    "/content/opt_pipeline_runs/staging/bench_t34/verify_tier1_plugins.py",
+    "--ckpt",
+    "/ema_3000M.pt",
+    "--out-dir",
+    "/content/opt_pipeline_runs/step0/verify_tier1",
+    "--gates",
+    "t1u,t1b1",
+    "--b1-deals",
+    "10",
+    "--dev-seed",
+    "20261300",
+    "--threads",
+    "6",
+    "--shared-a100"
+  ]
+}

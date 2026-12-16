@@ -1,0 +1,33 @@
+{
+  "state": "DONE",
+  "wrapper_pid": 234273,
+  "cmd": [
+    "/usr/bin/python3",
+    "/content/opt_l4_v43_runs/staging/bench_t34/verify_tier1_plugins.py",
+    "--ckpt",
+    "/ema_3000M.pt",
+    "--gates",
+    "t1b2",
+    "--arms",
+    "t12,t13,t14",
+    "--b2-deals",
+    "50",
+    "--dev-seed",
+    "20261300",
+    "--locked-mode",
+    "1",
+    "--g2d-ref-se",
+    "1.48",
+    "--cuda-graph-policy",
+    "--threads",
+    "10",
+    "--out-dir",
+    "/content/opt_l4_v43_runs/t1b2_v43"
+  ],
+  "started_utc8": "2026-12-14T17:25:42.568961+08:00",
+  "started_epoch": 1797240342.5689566,
+  "child_pid": 234274,
+  "returncode": 0,
+  "finished_utc8": "2026-12-14T21:23:49.570877+08:00",
+  "elapsed_s": 14287.0
+}

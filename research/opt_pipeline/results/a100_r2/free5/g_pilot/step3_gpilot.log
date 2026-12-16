@@ -1,0 +1,13 @@
+[Free5_MacroSearch_vs_Ref] 56W-44L-0T (fail=0, trunc=0) WR=56.0% (95% CI [47.8%, 64.2%], p=0.1530) | VP=+2.77+/-1.69 (t=+1.64, p=0.1016) | 2658.6s [Free5_MacroSearch_vs_Ref]
+    Audit: VP=19.1 Turns=32.5 Enc1..5=[1.9, 3.85, 0.95, 0.69, 0.02] Pav=7.27(35%) Kiosk=4.06 Spec=2.25 Upg=[1.0, 0.98, 1.0, 0.97, 0.02] SponII=2.0% GreedyCards=n/a Anim=9.45 Spon=5.56 Proj=2.99
+    Rhythm: T10(Ap=8.8,Co=0.3) Bk2(T=12.7,Ap=12.5,Co=0.6) 1stProj=T16.8 1stUpg=T5.9
+    ByMap: plan3a:58%(+4.2) plan5a:69%(+6.1) plan6a:38%(-5.0) plan8a:58%(+5.5)
+    Perf: 2658.6s (26.586s/g) | packed=True | cg=True | A=72.37ms/dec | A_NN/dec=8609.0 (pol=155,008,162 val=2,871,466 bs=1462.3) | GPU_A=725.9s Rust=1207.0s
+    Search: searched=7495/18339 (40.9%) | overrides=2168 (28.9%) | term_leaves=37.0% | avg_roll_steps=78.0
+[Free5_G_S1_ForceExpandAll5_vs_Std] 48W-52L-0T (fail=0, trunc=0) WR=48.0% (95% CI [39.6%, 56.4%], p=0.6400) | VP=-0.24+/-1.54 (t=-0.16, p=0.8759) | 2743.7s [Free5_G_S1_ForceExpandAll5_vs_Std]
+    Audit: VP=16.8 Turns=32.2 Enc1..5=[1.75, 3.86, 0.95, 0.73, 0.01] Pav=6.88(34%) Kiosk=3.88 Spec=2.23 Upg=[1.0, 0.97, 0.99, 0.95, 0.02] SponII=2.0% GreedyCards=n/a Anim=9.55 Spon=5.22 Proj=3.02
+    Rhythm: T10(Ap=8.8,Co=0.3) Bk2(T=12.5,Ap=11.8,Co=0.5) 1stProj=T16.4 1stUpg=T5.9
+    ByMap: plan3a:42%(-4.2) plan5a:46%(-2.2) plan6a:54%(+3.2) plan8a:50%(+2.7)
+    Perf: 2743.7s (27.437s/g) | packed=True | cg=True | A=76.89ms/dec | A_NN/dec=9037.5 (pol=161,283,335 val=3,019,219 bs=1425.0) | GPU_A=777.6s Rust=1217.7s
+    Search: searched=7747/18180 (42.6%) | overrides=2252 (29.1%) | term_leaves=35.7% | avg_roll_steps=78.5
+[DEV GATE VERDICT=CONDITIONAL_REVIEW] Greedy=-0.51 VP (p=0.7453, worst_map=-2.40) | Search=+2.77 VP (p=0.1016) | G-S1_trigger=False | v_obs_leak=0.0

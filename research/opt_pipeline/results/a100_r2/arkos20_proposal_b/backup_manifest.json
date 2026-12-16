@@ -1,0 +1,96 @@
+{
+  "schema": "arkos20_style_proto_backup_manifest_v1",
+  "generated_at_utc": "2026-12-14T20:12:50Z",
+  "out_dir": "/content/opt_pipeline_runs/arkos20_proposal_b",
+  "runtime_elapsed_h": 0.939,
+  "status": "DONE_FAIL_NO_SUFFICIENT_SEPARATION_NEEDS_DEEPER_ARCH",
+  "artifact_count": 12,
+  "total_bytes": 1020079592,
+  "total_mb": 972.82,
+  "artifacts": [
+    {
+      "rel_path": "step0_b0_warmstart/arkos20_style_init.pt",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step0_b0_warmstart/arkos20_style_init.pt",
+      "bytes": 128207299,
+      "mtime_epoch": 1797276015.9,
+      "sha256": "87fb52078ca6734017dc89c349a2b969a40666966f7690d7590f292fea8c4612"
+    },
+    {
+      "rel_path": "step1_b1_ppo/ema_25M.pt",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step1_b1_ppo/ema_25M.pt",
+      "bytes": 128203045,
+      "mtime_epoch": 1797277030.5,
+      "sha256": "5a960fad8aa81a53ab96bde370ef55c44cbfc1628a8385b95257240ce9ff3461"
+    },
+    {
+      "rel_path": "step1_b1_ppo/ema_50M.pt",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step1_b1_ppo/ema_50M.pt",
+      "bytes": 128203045,
+      "mtime_epoch": 1797277975.5,
+      "sha256": "9e9d4b71a41108f9f1a665e71a7a0d6eaf60a3793deed77f318d203801114b6e"
+    },
+    {
+      "rel_path": "step1_b1_ppo/ema_75M.pt",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step1_b1_ppo/ema_75M.pt",
+      "bytes": 128203045,
+      "mtime_epoch": 1797278923.3,
+      "sha256": "486cdb3741fef36b050d2c2ed165655f3ba11c0f17088f2f0fd4975065ae8203"
+    },
+    {
+      "rel_path": "step1_b1_ppo/final.pt",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step1_b1_ppo/final.pt",
+      "bytes": 253471806,
+      "mtime_epoch": 1797279109.5,
+      "sha256": "b2f60d143e1102d3fea04188ae2212c5a9ce0abace03232b7d76e39fac8a2a41"
+    },
+    {
+      "rel_path": "step1_b1_ppo/latest.pt",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step1_b1_ppo/latest.pt",
+      "bytes": 253472715,
+      "mtime_epoch": 1797278923.6,
+      "sha256": "08078ff17a191b0b55ec5b08e27b7459b2c6cc3af75391689dbc2a532370bfbb"
+    },
+    {
+      "rel_path": "b2_falsification_summary.json",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/b2_falsification_summary.json",
+      "bytes": 12559,
+      "mtime_epoch": 1797279167.1,
+      "sha256": "e835e021bb3065a10096c9671c28d01e7cfddb5a5a907beb41486d11dbba3eed"
+    },
+    {
+      "rel_path": "pipeline_state.json",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/pipeline_state.json",
+      "bytes": 5543,
+      "mtime_epoch": 1797279167.8,
+      "sha256": "4e890595694eee7a8cd5613cbff80f0bedcf7b85dcea476ba7db75403556771c"
+    },
+    {
+      "rel_path": "step0_b0_warmstart/b0_summary.json",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step0_b0_warmstart/b0_summary.json",
+      "bytes": 4336,
+      "mtime_epoch": 1797276032.3,
+      "sha256": "7efb8174834c51cff0d281185e3045d8694131e2eafc649c79e723b9987faab9"
+    },
+    {
+      "rel_path": "step1_b1_ppo/config.json",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step1_b1_ppo/config.json",
+      "bytes": 4674,
+      "mtime_epoch": 1797276036.0,
+      "sha256": "029697d5dfb7b9323f4960d1952d676b61ed86561705af551ff6c3ad3c18141e"
+    },
+    {
+      "rel_path": "ub0_unit_report.json",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/ub0_unit_report.json",
+      "bytes": 1055,
+      "mtime_epoch": 1797275796.1,
+      "sha256": "56aa9eb43d3975493e7485aa55f2da741c137c67653f508044ff966512f07c76"
+    },
+    {
+      "rel_path": "step1_b1_ppo/metrics.jsonl",
+      "abs_path": "/content/opt_pipeline_runs/arkos20_proposal_b/step1_b1_ppo/metrics.jsonl",
+      "bytes": 290470,
+      "mtime_epoch": 1797279098.2,
+      "sha256": "0e682654253c1e4400584d2765581e0b1852f692d808d2db1ecfe2e3fea861b9"
+    }
+  ]
+}

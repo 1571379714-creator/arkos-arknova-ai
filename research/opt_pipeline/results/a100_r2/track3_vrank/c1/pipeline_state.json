@@ -1,0 +1,28 @@
+{
+  "pipeline": "track3_day1_vrank_m4",
+  "runtime_start_epoch": 1797196382.7,
+  "ckpt": "/ema_3000M.pt",
+  "vobs_ckpt": "/content/opt_pipeline_runs/ckpts/ema_3000M_vobs_dev.pt",
+  "dev_seed": 20261300,
+  "collect_seed_base": 20310000,
+  "threads": 6,
+  "shared_a100": true,
+  "locked_terminal_anchor_mode": 1,
+  "completed_shards": [
+    "c1_shard_00",
+    "c1_shard_01"
+  ],
+  "steps": {
+    "c1": {
+      "status": "FAIL_EARLY_STOP",
+      "delta_root_acc": 0.008,
+      "delta_sat_p08": 0.0031,
+      "aux_next_break_inc_me_r2": -2.8779,
+      "v2_sidecar_triggered": true,
+      "summary_path": "/content/opt_pipeline_runs/track3_vrank/c1_pilot_train/train_vrank_summary.json"
+    }
+  },
+  "status": "STOPPED_AT_C1_PILOT",
+  "updated_at_utc": "2026-12-14T01:06:01Z",
+  "runtime_elapsed_h": 3.883
+}

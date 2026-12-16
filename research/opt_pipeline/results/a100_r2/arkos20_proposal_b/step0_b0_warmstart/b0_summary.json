@@ -1,0 +1,200 @@
+{
+  "mode": "w3_kl_blend",
+  "ckpt_b": "/content/opt_pipeline_runs/arkos18_pro/arkos_1.8_map5a_pro_1b.pt",
+  "ckpt_s": "/content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt",
+  "out_ckpt": "/content/opt_pipeline_runs/arkos20_proposal_b/step0_b0_warmstart/arkos20_style_init.pt",
+  "maps": [
+    "plan5a"
+  ],
+  "collect_stats": {
+    "n_shards": 8,
+    "decs_b": 358017,
+    "decs_s": 358080,
+    "total_decs": 716097,
+    "elapsed_s": 106.59,
+    "dec_per_s": 6718.1
+  },
+  "soup_results": [],
+  "epochs": [
+    {
+      "epoch": 1,
+      "steps": 308,
+      "train_kl": 0.24125,
+      "train_vw_mse": 0.01869,
+      "train_ovw_mse": 0.02481,
+      "val_kl_b": 0.04619,
+      "val_kl_s": 0.34423,
+      "act_build_agree": 0.9318,
+      "act_build_rows": 3827,
+      "elapsed_s": 26.52
+    },
+    {
+      "epoch": 2,
+      "steps": 616,
+      "train_kl": 0.17117,
+      "train_vw_mse": 0.00786,
+      "train_ovw_mse": 0.0118,
+      "val_kl_b": 0.05287,
+      "val_kl_s": 0.28636,
+      "act_build_agree": 0.9326,
+      "act_build_rows": 3827,
+      "elapsed_s": 26.15
+    },
+    {
+      "epoch": 3,
+      "steps": 924,
+      "train_kl": 0.15267,
+      "train_vw_mse": 0.00578,
+      "train_ovw_mse": 0.00929,
+      "val_kl_b": 0.05531,
+      "val_kl_s": 0.26254,
+      "act_build_agree": 0.9362,
+      "act_build_rows": 3827,
+      "elapsed_s": 25.81
+    },
+    {
+      "epoch": 4,
+      "steps": 1232,
+      "train_kl": 0.14404,
+      "train_vw_mse": 0.00504,
+      "train_ovw_mse": 0.00801,
+      "val_kl_b": 0.05619,
+      "val_kl_s": 0.25059,
+      "act_build_agree": 0.9352,
+      "act_build_rows": 3827,
+      "elapsed_s": 25.81
+    }
+  ],
+  "dev_gate": {
+    "g_w3_pass": true,
+    "wr_vs_b": 0.56,
+    "vp_vs_b": -0.12,
+    "wr_vs_s": 0.52,
+    "vp_vs_s": 2.44,
+    "up_sponsors_mean": 0.5,
+    "audit_vs_b": {
+      "avg_vp": 12.46,
+      "avg_turns": 33.26,
+      "enc_sizes_avg": [
+        1.72,
+        4.0,
+        0.6,
+        1.24,
+        0.02
+      ],
+      "pavilion_avg": 7.76,
+      "pavilion_share": 0.361,
+      "kiosk_avg": 3.98,
+      "special_avg": 2.18,
+      "upgrade_rates": [
+        1.0,
+        1.0,
+        1.0,
+        0.98,
+        0.0
+      ],
+      "up_sponsors": 0.0,
+      "sub_drop_rates": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.98
+      ],
+      "first_upg_rates": [
+        0.36,
+        0.64,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "bu_sp_rate": 0.0,
+      "upg_le3_rate": 0.02,
+      "upg_le3_avg_turns": 33.0,
+      "upg_le3_avg_vp": 22.0,
+      "animals_avg": 9.62,
+      "sponsors_avg": 5.58,
+      "projects_avg": 2.76,
+      "greedy_share_cards": 0.1873,
+      "rhythm": {
+        "t10_appeal": 8.3,
+        "t10_cons": 0.32,
+        "bk2_turn": 12.66,
+        "bk2_appeal": 11.62,
+        "bk2_cons": 0.48,
+        "first_proj_turn": 17.14,
+        "first_upg_turn": 7.0
+      }
+    },
+    "audit_vs_s": {
+      "avg_vp": 11.78,
+      "avg_turns": 34.18,
+      "enc_sizes_avg": [
+        0.38,
+        4.28,
+        0.82,
+        0.78,
+        0.02
+      ],
+      "pavilion_avg": 3.02,
+      "pavilion_share": 0.232,
+      "kiosk_avg": 1.5,
+      "special_avg": 2.2,
+      "upgrade_rates": [
+        1.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "up_sponsors": 1.0,
+      "sub_drop_rates": [
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "first_upg_rates": [
+        0.86,
+        0.0,
+        0.14,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "bu_sp_rate": 0.0,
+      "upg_le3_rate": 0.0,
+      "upg_le3_avg_turns": null,
+      "upg_le3_avg_vp": null,
+      "animals_avg": 9.84,
+      "sponsors_avg": 6.4,
+      "projects_avg": 3.04,
+      "greedy_share_cards": 0.1934,
+      "rhythm": {
+        "t10_appeal": 8.36,
+        "t10_cons": 0.26,
+        "bk2_turn": 12.58,
+        "bk2_appeal": 11.62,
+        "bk2_cons": 0.48,
+        "first_proj_turn": 16.96,
+        "first_upg_turn": 7.16
+      }
+    },
+    "val_diag": {
+      "epoch": 4,
+      "steps": 1232,
+      "train_kl": 0.14404,
+      "train_vw_mse": 0.00504,
+      "train_ovw_mse": 0.00801,
+      "val_kl_b": 0.05619,
+      "val_kl_s": 0.25059,
+      "act_build_agree": 0.9352,
+      "act_build_rows": 3827,
+      "elapsed_s": 25.81
+    }
+  },
+  "g_w3_pass": true,
+  "elapsed_s": 231.12
+}

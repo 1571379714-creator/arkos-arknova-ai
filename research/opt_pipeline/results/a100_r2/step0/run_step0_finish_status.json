@@ -1,0 +1,60 @@
+{
+  "state": "failed",
+  "wrapper_pid": 17912,
+  "start_ts": 1797198811.3110294,
+  "stages": {
+    "gate_u3": {
+      "state": "pass",
+      "start_ts": 1797198811.3112824,
+      "cmd": [
+        "/usr/bin/python3",
+        "-u",
+        "/content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py",
+        "--ckpt",
+        "/ema_3000M.pt",
+        "--out-dir",
+        "/content/opt_pipeline_runs/step0/unit_gate_t34",
+        "--threads",
+        "6",
+        "--shared-a100",
+        "--gates",
+        "u3",
+        "--skip-build",
+        "--skip-parity"
+      ],
+      "log": "/content/opt_pipeline_runs/step0/verify_track3_4_unit_u3.log",
+      "child_pid": 17913,
+      "returncode": 0,
+      "elapsed_s": 31.66
+    },
+    "gate_t1u_t1b1": {
+      "state": "fail",
+      "start_ts": 1797198842.9737349,
+      "cmd": [
+        "/usr/bin/python3",
+        "-u",
+        "/content/opt_pipeline_runs/staging/bench_t34/verify_tier1_plugins.py",
+        "--ckpt",
+        "/ema_3000M.pt",
+        "--out-dir",
+        "/content/opt_pipeline_runs/step0/verify_tier1",
+        "--gates",
+        "t1u,t1b1",
+        "--b1-deals",
+        "10",
+        "--dev-seed",
+        "20261300",
+        "--threads",
+        "6",
+        "--shared-a100"
+      ],
+      "log": "/content/opt_pipeline_runs/step0/verify_tier1_plugins.log",
+      "child_pid": 18075,
+      "returncode": 1,
+      "elapsed_s": 101.61
+    }
+  },
+  "current_stage": "gate_t1u_t1b1",
+  "failed_stage": "gate_t1u_t1b1",
+  "elapsed_s": 133.27
+}

@@ -1,0 +1,19 @@
+
+[W2@1w PROBE] map=plan2a | deals=50 (100g) | seed_base=20261300 | mode=macro | K=16 H=16 | obs_val=False | cuda_graph=True
+[W2_probe_plan2a] 81W-19L-0T (fail=0, trunc=0) WR=81.0% (95% CI [74.2%, 87.8%], p=0.0000) | VP=+18.94+/-1.75 (t=+10.84, p=0.0000) | 359.3s [W2_probe_plan2a]
+    Audit: VP=20.7 Turns=31.4 Enc1..5=[2.04, 4.64, 0.7, 0.26, 0.0] Pav=6.8(33%) Kiosk=4.03 Spec=2.01 Upg=[1.0, 1.0, 0.98, 1.0, 0.0] SponII=0.0% GreedyCards=n/a Anim=9.13 Spon=5.42 Proj=3.12
+    Rhythm: T10(Ap=7.9,Co=0.3) Bk2(T=12.2,Ap=10.0,Co=0.4) 1stProj=T16.1 1stUpg=T6.1
+    Perf: 359.3s (3.593s/g) | packed=True | cg=True | A=19.89ms/dec | A_NN/dec=1757.1 (pol=30,799,885 val=549,833 bs=1163.5) | GPU_A=242.3s Rust=112.7s
+    Search: searched=7467/17842 (41.9%) | overrides=2395 (32.1%) | term_leaves=32.3% | avg_roll_steps=86.6
+  [W2@1w plan2a] {'count': 62, 'mean_delta_q': -0.27893, 'se_delta_q': 0.02035, 'median_delta_q': -0.27087, 'p75_delta_q': -0.17864, 'p90_delta_q': -0.07929, 'max_delta_q': 0.05797, 'mean_est_delta_vp': -4.463, 'frac_delta_q_pos': 0.0323, 'frac_delta_q_gt_vp05': 0.0323, 'frac_delta_q_gt_vp10': 0.0, 'worker_override_count': 2, 'mean_worker_prior': 0.00187, 'mean_best_upgrade_prior': 0.74331, 'mean_turn': 25.35}
+
+[W2@1w PROBE] map=plan6a | deals=50 (100g) | seed_base=20261500 | mode=macro | K=16 H=16 | obs_val=False | cuda_graph=True
+[W2_probe_plan6a] 73W-25L-2T (fail=0, trunc=0) WR=74.0% (95% CI [66.9%, 81.1%], p=0.0000) | VP=+16.06+/-1.73 (t=+9.27, p=0.0000) | 361.0s [W2_probe_plan6a]
+    Audit: VP=17.9 Turns=32.4 Enc1..5=[1.69, 4.29, 1.29, 0.59, 0.0] Pav=7.36(34%) Kiosk=4.3 Spec=2.03 Upg=[1.0, 1.0, 1.0, 0.99, 0.0] SponII=0.0% GreedyCards=n/a Anim=9.31 Spon=4.98 Proj=3.12
+    Rhythm: T10(Ap=9.3,Co=0.5) Bk2(T=12.2,Ap=12.3,Co=0.7) 1stProj=T15.6 1stUpg=T5.3
+    Perf: 361.0s (3.610s/g) | packed=True | cg=True | A=19.40ms/dec | A_NN/dec=1716.3 (pol=31,017,871 val=595,996 bs=1263.7) | GPU_A=233.4s Rust=124.0s
+    Search: searched=7789/18420 (42.3%) | overrides=2368 (30.4%) | term_leaves=29.1% | avg_roll_steps=82.5
+  [W2@1w plan6a] {'count': 44, 'mean_delta_q': -0.28238, 'se_delta_q': 0.02611, 'median_delta_q': -0.26139, 'p75_delta_q': -0.18029, 'p90_delta_q': -0.09343, 'max_delta_q': 0.21792, 'mean_est_delta_vp': -4.518, 'frac_delta_q_pos': 0.0455, 'frac_delta_q_gt_vp05': 0.0227, 'frac_delta_q_gt_vp10': 0.0227, 'worker_override_count': 2, 'mean_worker_prior': 0.00134, 'mean_best_upgrade_prior': 0.78319, 'mean_turn': 25.18}
+
+[W2@1w SAVED] /content/opt_pipeline_runs/track4_4map_pilot/step0_w2_probe/w2_probe_summary.json
+[W2@1w SUMMARY] n_probes=106 | mean_dQ=-0.2804 (~-4.49 VP) | >+0.5VP=2.8% | >+1.0VP=0.9% | overrides=4 | VERDICT=SKIP_TIER2_STAY_WITH_UPGRADES (720.3s)

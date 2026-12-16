@@ -1,0 +1,46 @@
+
+================ GATE U-F5-1: RUST BUILD/CLIPPY/ORACLE/CURRICULUM/AUDIT ================
+
+[FREE5 UNIT CMD] U-F5-1a 90+10 Frozen Oracle Parity (max_obs_diff == 0.0):
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/bench_free5/verify_free5_unit.py --_internal-uf5-1a --rs-root /content/opt_pipeline --oracle-root /content/opt_pipeline_oracle --threads 6 --_internal-out /content/opt_pipeline_runs/free5/unit_gate/gate_uf5_1a_parity.json
+[FREE5 UNIT OK] U-F5-1a 90+10 Frozen Oracle Parity (max_obs_diff == 0.0) (29.0s)
+
+[FREE5 UNIT CMD] U-F5-1b PpoVecEnv Curriculum / Reset / BootstrapMeta & AuditSeatStats.first_upg_taken:
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/bench_free5/verify_free5_unit.py --_internal-uf5-1b --rs-root /content/opt_pipeline --oracle-root /content/opt_pipeline_oracle --ckpt /ema_3000M.pt --threads 6 --_internal-out /content/opt_pipeline_runs/free5/unit_gate/gate_uf5_1b_env.json
+[FREE5 UNIT OK] U-F5-1b PpoVecEnv Curriculum / Reset / BootstrapMeta & AuditSeatStats.first_upg_taken (18.0s)
+
+================ GATE U-F5-2: DUAL-ROW MASKS / CURR_FILM / W3 SAFE KL ================
+
+[FREE5 UNIT CMD] U-F5-2 Dual-Side Per-Row Drop-1/First-Upg Masks + curr_film_{val,obs} + W3 Safe KL:
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/bench_free5/verify_free5_unit.py --_internal-uf5-2 --rs-root /content/opt_pipeline --oracle-root /content/opt_pipeline_oracle --ckpt /ema_3000M.pt --threads 6 --upg-rows 2000 --_internal-out /content/opt_pipeline_runs/free5/unit_gate/gate_uf5_2_model.json
+[FREE5 UNIT FAIL] U-F5-2 Dual-Side Per-Row Drop-1/First-Upg Masks + curr_film_{val,obs} + W3 Safe KL (rc=1, 38.9s)
+--- TAIL ---
+[U-F5-2a DUAL-ROW MASK + W2@1w PASS] {'status': 'PASS', 'bijection_rows_verified': 2572, 'drop1_rows_by_action': [246, 239, 228, 239, 239], 'first_upg_rows_by_action': [67, 55, 58, 63, 64], 'first_upg_pure_1opt_rows': 303, 'first_upg_extra_rows': 4, 'first_uow_rows_checked': 2, 'drop1_uow_worker_unmasked_rows': 312, 'forbidden_picks': 0, 'worker_evasion_picks': 0, 'max_prob_sum_err': 2.980232238769531e-07, 'max_ratio_err_fp32': 0.0, 'max_forced_1opt_grad': 0.0, 'w2_1w_at_2w_diff': 0.0, 'w2_1w_pure_upg_diff': 0.0, 'w2_1w_extra_row_checked': True, 'w2_1w_ratio_err_fp32': 0.0, 'w2_1w_forced_grad': 0.0, 'grad_checked': {'fp32': True, 'bf16': True}, 'elapsed_s': 35.31}
+Traceback (most recent call last):
+  File "/content/opt_pipeline_runs/staging/bench_free5/verify_free5_unit.py", line 2020, in <module>
+    main()
+    ~~~~^^
+  File "/content/opt_pipeline_runs/staging/bench_free5/verify_free5_unit.py", line 1899, in main
+    _run_uf5_2_model_child(rs_root, oracle_root, args.ckpt, args.threads, args.upg_rows, Path(args._internal_out))
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/content/opt_pipeline_runs/staging/bench_free5/verify_free5_unit.py", line 1433, in _run_uf5_2_model_child
+    assert pol_curr_leak == 0.0, f"U-F5-2b FAIL: policy leaked curr_cond ({pol_curr_leak})!"
+           ^^^^^^^^^^^^^^^^^^^^
+AssertionError: U-F5-2b FAIL: policy leaked curr_cond (9.5367431640625e-07)!
+Traceback (most recent call last):
+  File "/content/opt_pipeline_runs/staging/bench_free5/verify_free5_unit.py", line 2020, in <module>
+    main()
+    ~~~~^^
+  File "/content/opt_pipeline_runs/staging/bench_free5/verify_free5_unit.py", line 1973, in main
+    _run_cmd(
+    ~~~~~~~~^
+        [
+        ^
+    ...<12 lines>...
+        cwd=rs_root,
+        ^^^^^^^^^^^^
+    )
+    ^
+  File "/content/opt_pipeline_runs/staging/bench_free5/verify_free5_unit.py", line 173, in _run_cmd
+    raise RuntimeError(f"M4-Free5 unit gate failed ({desc}, rc={proc.returncode})")
+RuntimeError: M4-Free5 unit gate failed (U-F5-2 Dual-Side Per-Row Drop-1/First-Upg Masks + curr_film_{val,obs} + W3 Safe KL, rc=1)

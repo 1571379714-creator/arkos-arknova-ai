@@ -1,0 +1,1171 @@
+{
+  "overall": {
+    "total_games": 500,
+    "total_seats": 1000,
+    "failed": 0,
+    "truncated": 0,
+    "elapsed_s": 86.52,
+    "peak_vram_gb": 0.126,
+    "upgrade_rates": {
+      "animals": 1.0,
+      "build": 1.0,
+      "cards": 1.0,
+      "association": 0.996,
+      "sponsors": 0.0
+    },
+    "first_upgrade_rates": {
+      "animals": 0.193,
+      "build": 0.804,
+      "cards": 0.003,
+      "association": 0.0,
+      "sponsors": 0.0
+    },
+    "upgrade_order_rates": {
+      "upg_1": {
+        "animals": 0.193,
+        "build": 0.804,
+        "cards": 0.003,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upg_2": {
+        "animals": 0.572,
+        "build": 0.188,
+        "cards": 0.239,
+        "association": 0.001,
+        "sponsors": 0.0
+      },
+      "upg_3": {
+        "animals": 0.165,
+        "build": 0.007,
+        "cards": 0.653,
+        "association": 0.175,
+        "sponsors": 0.0
+      },
+      "upg_4": {
+        "animals": 0.0703,
+        "build": 0.001,
+        "cards": 0.1054,
+        "association": 0.8233,
+        "sponsors": 0.0
+      }
+    },
+    "upgrade_combos_top8": [
+      [
+        "An+Bu+Ca+As",
+        996
+      ],
+      [
+        "An+Bu+Ca",
+        4
+      ]
+    ],
+    "uow_worker_rate": 0.0,
+    "uow_w1_worker_rate": 0.0,
+    "spon_legal_pick_rate": 0.0,
+    "turn_action_shares": {
+      "animals": 0.1781,
+      "build": 0.1779,
+      "cards": 0.1883,
+      "association": 0.2313,
+      "sponsors": 0.2019,
+      "xtoken": 0.0226
+    },
+    "greedy_share_cards": 0.1926,
+    "avg_vp": 13.69,
+    "avg_appeal": 73.9,
+    "avg_cons": 21.26,
+    "avg_turns": 32.96,
+    "pavilion_avg": 7.67,
+    "pavilion_share": 0.352,
+    "kiosk_avg": 4.53,
+    "special_avg": 2.13,
+    "animals_avg": 9.08,
+    "sponsors_avg": 5.27,
+    "projects_avg": 2.74
+  },
+  "per_map": [
+    {
+      "map": "map0",
+      "games": 50,
+      "finished": 50,
+      "failed": 0,
+      "truncated": 0,
+      "seats": 100,
+      "elapsed_s": 8.67,
+      "games_per_s": 5.77,
+      "upgrade_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 0.99,
+        "sponsors": 0.0
+      },
+      "avg_upgrades": 3.99,
+      "upgrade_combos_top5": [
+        [
+          "An+Bu+Ca+As",
+          99
+        ],
+        [
+          "An+Bu+Ca",
+          1
+        ]
+      ],
+      "first_upgrade_rates": {
+        "animals": 0.03,
+        "build": 0.97,
+        "cards": 0.0,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upgrade_order_counts": {
+        "upg_1": {
+          "animals": 3,
+          "build": 97,
+          "cards": 0,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_2": {
+          "animals": 0,
+          "build": 2,
+          "cards": 98,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_3": {
+          "animals": 60,
+          "build": 1,
+          "cards": 2,
+          "association": 37,
+          "sponsors": 0
+        },
+        "upg_4": {
+          "animals": 37,
+          "build": 0,
+          "cards": 0,
+          "association": 62,
+          "sponsors": 0
+        }
+      },
+      "uow_worker_rate": 0.0,
+      "uow_total": 100,
+      "uow_w1_worker_rate": 0.0,
+      "uow_w1_total": 4,
+      "uow_w1_upg_rates": {
+        "animals": 0.25,
+        "build": 0.5,
+        "cards": 0.25,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "uow_0upg_worker_rate": 0.0,
+      "spon_legal_pick_rate": 0.0,
+      "spon_legal_cnt": 399,
+      "turn_action_shares": {
+        "animals": 0.1595,
+        "build": 0.2038,
+        "cards": 0.1821,
+        "association": 0.2295,
+        "sponsors": 0.2053,
+        "xtoken": 0.0198
+      },
+      "greedy_share_cards": 0.1858,
+      "avg_vp": 13.56,
+      "avg_appeal": 68.59,
+      "avg_cons": 22.99,
+      "avg_turns": 31.85,
+      "enc_sizes_avg": [
+        2.36,
+        2.9,
+        1.43,
+        0.34,
+        0.0
+      ],
+      "pavilion_avg": 8.0,
+      "pavilion_share": 0.371,
+      "kiosk_avg": 4.48,
+      "special_avg": 2.03,
+      "animals_avg": 8.12,
+      "sponsors_avg": 4.97,
+      "projects_avg": 2.39,
+      "first_upg_turn": 5.32,
+      "first_proj_turn": 17.86,
+      "t10_appeal": 7.16,
+      "t10_cons": 0.29,
+      "bk2_turn": 14.61
+    },
+    {
+      "map": "plana",
+      "games": 50,
+      "finished": 50,
+      "failed": 0,
+      "truncated": 0,
+      "seats": 100,
+      "elapsed_s": 7.73,
+      "games_per_s": 6.47,
+      "upgrade_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.0
+      },
+      "avg_upgrades": 4.0,
+      "upgrade_combos_top5": [
+        [
+          "An+Bu+Ca+As",
+          100
+        ]
+      ],
+      "first_upgrade_rates": {
+        "animals": 0.07,
+        "build": 0.9,
+        "cards": 0.03,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upgrade_order_counts": {
+        "upg_1": {
+          "animals": 7,
+          "build": 90,
+          "cards": 3,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_2": {
+          "animals": 6,
+          "build": 6,
+          "cards": 87,
+          "association": 1,
+          "sponsors": 0
+        },
+        "upg_3": {
+          "animals": 59,
+          "build": 3,
+          "cards": 8,
+          "association": 30,
+          "sponsors": 0
+        },
+        "upg_4": {
+          "animals": 28,
+          "build": 1,
+          "cards": 2,
+          "association": 69,
+          "sponsors": 0
+        }
+      },
+      "uow_worker_rate": 0.0,
+      "uow_total": 100,
+      "uow_w1_worker_rate": 0.0,
+      "uow_w1_total": 0,
+      "uow_w1_upg_rates": {
+        "animals": 0.0,
+        "build": 0.0,
+        "cards": 0.0,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "uow_0upg_worker_rate": 0.0,
+      "spon_legal_pick_rate": 0.0,
+      "spon_legal_cnt": 400,
+      "turn_action_shares": {
+        "animals": 0.1728,
+        "build": 0.18,
+        "cards": 0.1752,
+        "association": 0.2647,
+        "sponsors": 0.1947,
+        "xtoken": 0.0126
+      },
+      "greedy_share_cards": 0.1774,
+      "avg_vp": 12.99,
+      "avg_appeal": 64.81,
+      "avg_cons": 24.06,
+      "avg_turns": 29.28,
+      "enc_sizes_avg": [
+        1.65,
+        3.01,
+        1.52,
+        0.5,
+        0.0
+      ],
+      "pavilion_avg": 7.28,
+      "pavilion_share": 0.359,
+      "kiosk_avg": 4.11,
+      "special_avg": 2.21,
+      "animals_avg": 8.03,
+      "sponsors_avg": 4.23,
+      "projects_avg": 2.59,
+      "first_upg_turn": 7.66,
+      "first_proj_turn": 16.17,
+      "t10_appeal": 8.91,
+      "t10_cons": 0.42,
+      "bk2_turn": 14.83
+    },
+    {
+      "map": "plan1a",
+      "games": 50,
+      "finished": 50,
+      "failed": 0,
+      "truncated": 0,
+      "seats": 100,
+      "elapsed_s": 8.42,
+      "games_per_s": 5.94,
+      "upgrade_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.0
+      },
+      "avg_upgrades": 4.0,
+      "upgrade_combos_top5": [
+        [
+          "An+Bu+Ca+As",
+          100
+        ]
+      ],
+      "first_upgrade_rates": {
+        "animals": 0.25,
+        "build": 0.75,
+        "cards": 0.0,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upgrade_order_counts": {
+        "upg_1": {
+          "animals": 25,
+          "build": 75,
+          "cards": 0,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_2": {
+          "animals": 73,
+          "build": 24,
+          "cards": 3,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_3": {
+          "animals": 2,
+          "build": 1,
+          "cards": 79,
+          "association": 18,
+          "sponsors": 0
+        },
+        "upg_4": {
+          "animals": 0,
+          "build": 0,
+          "cards": 18,
+          "association": 82,
+          "sponsors": 0
+        }
+      },
+      "uow_worker_rate": 0.0,
+      "uow_total": 100,
+      "uow_w1_worker_rate": 0.0,
+      "uow_w1_total": 33,
+      "uow_w1_upg_rates": {
+        "animals": 0.0909,
+        "build": 0.0303,
+        "cards": 0.6364,
+        "association": 0.2424,
+        "sponsors": 0.0
+      },
+      "uow_0upg_worker_rate": 0.0,
+      "spon_legal_pick_rate": 0.0,
+      "spon_legal_cnt": 400,
+      "turn_action_shares": {
+        "animals": 0.1804,
+        "build": 0.1711,
+        "cards": 0.1911,
+        "association": 0.2224,
+        "sponsors": 0.2082,
+        "xtoken": 0.0267
+      },
+      "greedy_share_cards": 0.1964,
+      "avg_vp": 13.39,
+      "avg_appeal": 79.85,
+      "avg_cons": 19.18,
+      "avg_turns": 34.48,
+      "enc_sizes_avg": [
+        1.64,
+        4.03,
+        0.97,
+        0.72,
+        0.0
+      ],
+      "pavilion_avg": 7.55,
+      "pavilion_share": 0.356,
+      "kiosk_avg": 4.26,
+      "special_avg": 2.05,
+      "animals_avg": 9.44,
+      "sponsors_avg": 5.34,
+      "projects_avg": 2.69,
+      "first_upg_turn": 6.95,
+      "first_proj_turn": 18.29,
+      "t10_appeal": 8.68,
+      "t10_cons": 0.23,
+      "bk2_turn": 12.79
+    },
+    {
+      "map": "plan2a",
+      "games": 50,
+      "finished": 50,
+      "failed": 0,
+      "truncated": 0,
+      "seats": 100,
+      "elapsed_s": 8.5,
+      "games_per_s": 5.88,
+      "upgrade_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.0
+      },
+      "avg_upgrades": 4.0,
+      "upgrade_combos_top5": [
+        [
+          "An+Bu+Ca+As",
+          100
+        ]
+      ],
+      "first_upgrade_rates": {
+        "animals": 0.13,
+        "build": 0.87,
+        "cards": 0.0,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upgrade_order_counts": {
+        "upg_1": {
+          "animals": 13,
+          "build": 87,
+          "cards": 0,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_2": {
+          "animals": 81,
+          "build": 13,
+          "cards": 6,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_3": {
+          "animals": 5,
+          "build": 0,
+          "cards": 79,
+          "association": 16,
+          "sponsors": 0
+        },
+        "upg_4": {
+          "animals": 1,
+          "build": 0,
+          "cards": 15,
+          "association": 84,
+          "sponsors": 0
+        }
+      },
+      "uow_worker_rate": 0.0,
+      "uow_total": 100,
+      "uow_w1_worker_rate": 0.0,
+      "uow_w1_total": 60,
+      "uow_w1_upg_rates": {
+        "animals": 0.0667,
+        "build": 0.0167,
+        "cards": 0.4167,
+        "association": 0.5,
+        "sponsors": 0.0
+      },
+      "uow_0upg_worker_rate": 0.0,
+      "spon_legal_pick_rate": 0.0,
+      "spon_legal_cnt": 400,
+      "turn_action_shares": {
+        "animals": 0.1864,
+        "build": 0.1647,
+        "cards": 0.195,
+        "association": 0.2191,
+        "sponsors": 0.2048,
+        "xtoken": 0.03
+      },
+      "greedy_share_cards": 0.201,
+      "avg_vp": 14.65,
+      "avg_appeal": 72.3,
+      "avg_cons": 22.11,
+      "avg_turns": 32.72,
+      "enc_sizes_avg": [
+        1.73,
+        4.57,
+        0.71,
+        0.32,
+        0.0
+      ],
+      "pavilion_avg": 7.09,
+      "pavilion_share": 0.341,
+      "kiosk_avg": 4.34,
+      "special_avg": 2.05,
+      "animals_avg": 9.27,
+      "sponsors_avg": 5.32,
+      "projects_avg": 2.96,
+      "first_upg_turn": 5.83,
+      "first_proj_turn": 17.64,
+      "t10_appeal": 8.57,
+      "t10_cons": 0.25,
+      "bk2_turn": 11.27
+    },
+    {
+      "map": "plan3a",
+      "games": 50,
+      "finished": 50,
+      "failed": 0,
+      "truncated": 0,
+      "seats": 100,
+      "elapsed_s": 8.4,
+      "games_per_s": 5.95,
+      "upgrade_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 0.98,
+        "sponsors": 0.0
+      },
+      "avg_upgrades": 3.98,
+      "upgrade_combos_top5": [
+        [
+          "An+Bu+Ca+As",
+          98
+        ],
+        [
+          "An+Bu+Ca",
+          2
+        ]
+      ],
+      "first_upgrade_rates": {
+        "animals": 0.2,
+        "build": 0.8,
+        "cards": 0.0,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upgrade_order_counts": {
+        "upg_1": {
+          "animals": 20,
+          "build": 80,
+          "cards": 0,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_2": {
+          "animals": 77,
+          "build": 20,
+          "cards": 3,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_3": {
+          "animals": 3,
+          "build": 0,
+          "cards": 81,
+          "association": 16,
+          "sponsors": 0
+        },
+        "upg_4": {
+          "animals": 0,
+          "build": 0,
+          "cards": 16,
+          "association": 82,
+          "sponsors": 0
+        }
+      },
+      "uow_worker_rate": 0.0,
+      "uow_total": 100,
+      "uow_w1_worker_rate": 0.0,
+      "uow_w1_total": 34,
+      "uow_w1_upg_rates": {
+        "animals": 0.0,
+        "build": 0.0588,
+        "cards": 0.7059,
+        "association": 0.2353,
+        "sponsors": 0.0
+      },
+      "uow_0upg_worker_rate": 0.0,
+      "spon_legal_pick_rate": 0.0,
+      "spon_legal_cnt": 398,
+      "turn_action_shares": {
+        "animals": 0.1799,
+        "build": 0.1738,
+        "cards": 0.1912,
+        "association": 0.2359,
+        "sponsors": 0.1958,
+        "xtoken": 0.0233
+      },
+      "greedy_share_cards": 0.1958,
+      "avg_vp": 11.41,
+      "avg_appeal": 74.42,
+      "avg_cons": 20.33,
+      "avg_turns": 32.68,
+      "enc_sizes_avg": [
+        2.02,
+        4.04,
+        1.03,
+        0.62,
+        0.0
+      ],
+      "pavilion_avg": 7.46,
+      "pavilion_share": 0.338,
+      "kiosk_avg": 4.67,
+      "special_avg": 2.21,
+      "animals_avg": 9.54,
+      "sponsors_avg": 5.47,
+      "projects_avg": 2.68,
+      "first_upg_turn": 6.25,
+      "first_proj_turn": 18.2,
+      "t10_appeal": 8.84,
+      "t10_cons": 0.33,
+      "bk2_turn": 12.36
+    },
+    {
+      "map": "plan4a",
+      "games": 50,
+      "finished": 50,
+      "failed": 0,
+      "truncated": 0,
+      "seats": 100,
+      "elapsed_s": 10.67,
+      "games_per_s": 4.69,
+      "upgrade_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.0
+      },
+      "avg_upgrades": 4.0,
+      "upgrade_combos_top5": [
+        [
+          "An+Bu+Ca+As",
+          100
+        ]
+      ],
+      "first_upgrade_rates": {
+        "animals": 0.2,
+        "build": 0.8,
+        "cards": 0.0,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upgrade_order_counts": {
+        "upg_1": {
+          "animals": 20,
+          "build": 80,
+          "cards": 0,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_2": {
+          "animals": 79,
+          "build": 20,
+          "cards": 1,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_3": {
+          "animals": 1,
+          "build": 0,
+          "cards": 83,
+          "association": 16,
+          "sponsors": 0
+        },
+        "upg_4": {
+          "animals": 0,
+          "build": 0,
+          "cards": 16,
+          "association": 84,
+          "sponsors": 0
+        }
+      },
+      "uow_worker_rate": 0.0,
+      "uow_total": 100,
+      "uow_w1_worker_rate": 0.0,
+      "uow_w1_total": 34,
+      "uow_w1_upg_rates": {
+        "animals": 0.0,
+        "build": 0.0,
+        "cards": 0.9118,
+        "association": 0.0882,
+        "sponsors": 0.0
+      },
+      "uow_0upg_worker_rate": 0.0,
+      "spon_legal_pick_rate": 0.0,
+      "spon_legal_cnt": 400,
+      "turn_action_shares": {
+        "animals": 0.1859,
+        "build": 0.1712,
+        "cards": 0.1996,
+        "association": 0.241,
+        "sponsors": 0.1883,
+        "xtoken": 0.014
+      },
+      "greedy_share_cards": 0.2024,
+      "avg_vp": 15.73,
+      "avg_appeal": 75.38,
+      "avg_cons": 21.44,
+      "avg_turns": 32.82,
+      "enc_sizes_avg": [
+        2.01,
+        4.2,
+        0.92,
+        0.62,
+        0.0
+      ],
+      "pavilion_avg": 7.37,
+      "pavilion_share": 0.34,
+      "kiosk_avg": 4.4,
+      "special_avg": 2.14,
+      "animals_avg": 9.23,
+      "sponsors_avg": 5.39,
+      "projects_avg": 2.86,
+      "first_upg_turn": 6.53,
+      "first_proj_turn": 16.58,
+      "t10_appeal": 8.44,
+      "t10_cons": 0.3,
+      "bk2_turn": 10.25
+    },
+    {
+      "map": "plan5a",
+      "games": 50,
+      "finished": 50,
+      "failed": 0,
+      "truncated": 0,
+      "seats": 100,
+      "elapsed_s": 8.79,
+      "games_per_s": 5.69,
+      "upgrade_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.0
+      },
+      "avg_upgrades": 4.0,
+      "upgrade_combos_top5": [
+        [
+          "An+Bu+Ca+As",
+          100
+        ]
+      ],
+      "first_upgrade_rates": {
+        "animals": 0.27,
+        "build": 0.73,
+        "cards": 0.0,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upgrade_order_counts": {
+        "upg_1": {
+          "animals": 27,
+          "build": 73,
+          "cards": 0,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_2": {
+          "animals": 67,
+          "build": 27,
+          "cards": 6,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_3": {
+          "animals": 6,
+          "build": 0,
+          "cards": 75,
+          "association": 19,
+          "sponsors": 0
+        },
+        "upg_4": {
+          "animals": 0,
+          "build": 0,
+          "cards": 19,
+          "association": 81,
+          "sponsors": 0
+        }
+      },
+      "uow_worker_rate": 0.0,
+      "uow_total": 100,
+      "uow_w1_worker_rate": 0.0,
+      "uow_w1_total": 32,
+      "uow_w1_upg_rates": {
+        "animals": 0.0625,
+        "build": 0.0,
+        "cards": 0.5625,
+        "association": 0.375,
+        "sponsors": 0.0
+      },
+      "uow_0upg_worker_rate": 0.0,
+      "spon_legal_pick_rate": 0.0,
+      "spon_legal_cnt": 400,
+      "turn_action_shares": {
+        "animals": 0.1831,
+        "build": 0.1807,
+        "cards": 0.1872,
+        "association": 0.2258,
+        "sponsors": 0.1996,
+        "xtoken": 0.0236
+      },
+      "greedy_share_cards": 0.1917,
+      "avg_vp": 14.86,
+      "avg_appeal": 77.45,
+      "avg_cons": 20.47,
+      "avg_turns": 33.92,
+      "enc_sizes_avg": [
+        1.91,
+        4.08,
+        1.14,
+        0.77,
+        0.01
+      ],
+      "pavilion_avg": 7.79,
+      "pavilion_share": 0.346,
+      "kiosk_avg": 4.6,
+      "special_avg": 2.24,
+      "animals_avg": 9.63,
+      "sponsors_avg": 5.56,
+      "projects_avg": 2.74,
+      "first_upg_turn": 6.29,
+      "first_proj_turn": 17.92,
+      "t10_appeal": 8.56,
+      "t10_cons": 0.25,
+      "bk2_turn": 12.0
+    },
+    {
+      "map": "plan6a",
+      "games": 50,
+      "finished": 50,
+      "failed": 0,
+      "truncated": 0,
+      "seats": 100,
+      "elapsed_s": 8.58,
+      "games_per_s": 5.83,
+      "upgrade_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.0
+      },
+      "avg_upgrades": 4.0,
+      "upgrade_combos_top5": [
+        [
+          "An+Bu+Ca+As",
+          100
+        ]
+      ],
+      "first_upgrade_rates": {
+        "animals": 0.15,
+        "build": 0.85,
+        "cards": 0.0,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upgrade_order_counts": {
+        "upg_1": {
+          "animals": 15,
+          "build": 85,
+          "cards": 0,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_2": {
+          "animals": 72,
+          "build": 15,
+          "cards": 13,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_3": {
+          "animals": 13,
+          "build": 0,
+          "cards": 78,
+          "association": 9,
+          "sponsors": 0
+        },
+        "upg_4": {
+          "animals": 0,
+          "build": 0,
+          "cards": 9,
+          "association": 91,
+          "sponsors": 0
+        }
+      },
+      "uow_worker_rate": 0.0,
+      "uow_total": 100,
+      "uow_w1_worker_rate": 0.0,
+      "uow_w1_total": 40,
+      "uow_w1_upg_rates": {
+        "animals": 0.125,
+        "build": 0.075,
+        "cards": 0.65,
+        "association": 0.15,
+        "sponsors": 0.0
+      },
+      "uow_0upg_worker_rate": 0.0,
+      "spon_legal_pick_rate": 0.0,
+      "spon_legal_cnt": 400,
+      "turn_action_shares": {
+        "animals": 0.1819,
+        "build": 0.1763,
+        "cards": 0.1917,
+        "association": 0.2285,
+        "sponsors": 0.2047,
+        "xtoken": 0.0169
+      },
+      "greedy_share_cards": 0.195,
+      "avg_vp": 11.04,
+      "avg_appeal": 73.69,
+      "avg_cons": 20.45,
+      "avg_turns": 33.7,
+      "enc_sizes_avg": [
+        1.62,
+        4.48,
+        1.27,
+        0.54,
+        0.0
+      ],
+      "pavilion_avg": 7.87,
+      "pavilion_share": 0.355,
+      "kiosk_avg": 4.28,
+      "special_avg": 2.1,
+      "animals_avg": 9.27,
+      "sponsors_avg": 5.02,
+      "projects_avg": 2.88,
+      "first_upg_turn": 5.57,
+      "first_proj_turn": 17.38,
+      "t10_appeal": 8.59,
+      "t10_cons": 0.47,
+      "bk2_turn": 12.47
+    },
+    {
+      "map": "plan7a",
+      "games": 50,
+      "finished": 50,
+      "failed": 0,
+      "truncated": 0,
+      "seats": 100,
+      "elapsed_s": 8.3,
+      "games_per_s": 6.02,
+      "upgrade_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 0.99,
+        "sponsors": 0.0
+      },
+      "avg_upgrades": 3.99,
+      "upgrade_combos_top5": [
+        [
+          "An+Bu+Ca+As",
+          99
+        ],
+        [
+          "An+Bu+Ca",
+          1
+        ]
+      ],
+      "first_upgrade_rates": {
+        "animals": 0.3,
+        "build": 0.7,
+        "cards": 0.0,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upgrade_order_counts": {
+        "upg_1": {
+          "animals": 30,
+          "build": 70,
+          "cards": 0,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_2": {
+          "animals": 62,
+          "build": 30,
+          "cards": 8,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_3": {
+          "animals": 7,
+          "build": 0,
+          "cards": 88,
+          "association": 5,
+          "sponsors": 0
+        },
+        "upg_4": {
+          "animals": 1,
+          "build": 0,
+          "cards": 4,
+          "association": 94,
+          "sponsors": 0
+        }
+      },
+      "uow_worker_rate": 0.0,
+      "uow_total": 100,
+      "uow_w1_worker_rate": 0.0,
+      "uow_w1_total": 21,
+      "uow_w1_upg_rates": {
+        "animals": 0.0952,
+        "build": 0.0952,
+        "cards": 0.6667,
+        "association": 0.1429,
+        "sponsors": 0.0
+      },
+      "uow_0upg_worker_rate": 0.0,
+      "spon_legal_pick_rate": 0.0,
+      "spon_legal_cnt": 399,
+      "turn_action_shares": {
+        "animals": 0.1801,
+        "build": 0.1786,
+        "cards": 0.1876,
+        "association": 0.2321,
+        "sponsors": 0.1924,
+        "xtoken": 0.0292
+      },
+      "greedy_share_cards": 0.1932,
+      "avg_vp": 13.89,
+      "avg_appeal": 76.24,
+      "avg_cons": 20.55,
+      "avg_turns": 33.26,
+      "enc_sizes_avg": [
+        1.74,
+        4.22,
+        0.85,
+        0.79,
+        0.0
+      ],
+      "pavilion_avg": 8.1,
+      "pavilion_share": 0.348,
+      "kiosk_avg": 5.39,
+      "special_avg": 2.18,
+      "animals_avg": 9.36,
+      "sponsors_avg": 5.37,
+      "projects_avg": 2.77,
+      "first_upg_turn": 5.21,
+      "first_proj_turn": 17.61,
+      "t10_appeal": 8.01,
+      "t10_cons": 0.33,
+      "bk2_turn": 12.81
+    },
+    {
+      "map": "plan8a",
+      "games": 50,
+      "finished": 50,
+      "failed": 0,
+      "truncated": 0,
+      "seats": 100,
+      "elapsed_s": 8.41,
+      "games_per_s": 5.94,
+      "upgrade_rates": {
+        "animals": 1.0,
+        "build": 1.0,
+        "cards": 1.0,
+        "association": 1.0,
+        "sponsors": 0.0
+      },
+      "avg_upgrades": 4.0,
+      "upgrade_combos_top5": [
+        [
+          "An+Bu+Ca+As",
+          100
+        ]
+      ],
+      "first_upgrade_rates": {
+        "animals": 0.33,
+        "build": 0.67,
+        "cards": 0.0,
+        "association": 0.0,
+        "sponsors": 0.0
+      },
+      "upgrade_order_counts": {
+        "upg_1": {
+          "animals": 33,
+          "build": 67,
+          "cards": 0,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_2": {
+          "animals": 55,
+          "build": 31,
+          "cards": 14,
+          "association": 0,
+          "sponsors": 0
+        },
+        "upg_3": {
+          "animals": 9,
+          "build": 2,
+          "cards": 80,
+          "association": 9,
+          "sponsors": 0
+        },
+        "upg_4": {
+          "animals": 3,
+          "build": 0,
+          "cards": 6,
+          "association": 91,
+          "sponsors": 0
+        }
+      },
+      "uow_worker_rate": 0.0,
+      "uow_total": 100,
+      "uow_w1_worker_rate": 0.0,
+      "uow_w1_total": 21,
+      "uow_w1_upg_rates": {
+        "animals": 0.0,
+        "build": 0.0952,
+        "cards": 0.6667,
+        "association": 0.2381,
+        "sponsors": 0.0
+      },
+      "uow_0upg_worker_rate": 0.0,
+      "spon_legal_pick_rate": 0.0,
+      "spon_legal_cnt": 400,
+      "turn_action_shares": {
+        "animals": 0.17,
+        "build": 0.1794,
+        "cards": 0.1809,
+        "association": 0.2184,
+        "sponsors": 0.2227,
+        "xtoken": 0.0287
+      },
+      "greedy_share_cards": 0.1862,
+      "avg_vp": 15.36,
+      "avg_appeal": 76.24,
+      "avg_cons": 21.04,
+      "avg_turns": 34.89,
+      "enc_sizes_avg": [
+        2.1,
+        3.85,
+        0.92,
+        0.43,
+        0.0
+      ],
+      "pavilion_avg": 8.2,
+      "pavilion_share": 0.367,
+      "kiosk_avg": 4.73,
+      "special_avg": 2.1,
+      "animals_avg": 8.95,
+      "sponsors_avg": 6.08,
+      "projects_avg": 2.87,
+      "first_upg_turn": 6.54,
+      "first_proj_turn": 18.87,
+      "t10_appeal": 7.95,
+      "t10_cons": 0.2,
+      "bk2_turn": 13.96
+    }
+  ]
+}

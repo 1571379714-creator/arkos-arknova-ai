@@ -1,0 +1,92 @@
+{
+  "runtime": "runtimes/xuNKRLwpg3G1IM4naI_P_WnfIEWRJ9PWwqFxaH2ZSI0.",
+  "session": "opt-l4-v43",
+  "updated_utc8": "2026-12-15T00:05:30+08:00",
+  "status": "COMPLETE_ALL_BACKUP_VERIFIED",
+  "files": [
+    {
+      "name": "gate_t1b2.json",
+      "remote": "/content/opt_l4_v43_runs/t1b2_v43/gate_t1b2.json",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\gate_t1b2.json",
+      "size": 70885,
+      "sha256": "07432c4d892351589669607267e37dc33099a8ccc48bcd79048c32afbec6175e"
+    },
+    {
+      "name": "verify_tier1_plugins_summary.json",
+      "remote": "/content/opt_l4_v43_runs/t1b2_v43/verify_tier1_plugins_summary.json",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\verify_tier1_plugins_summary.json",
+      "size": 79644,
+      "sha256": "7b9a12a498b52f2fac56e92f47624303acab6b0e85e23e10a9891d0ca76306f6"
+    },
+    {
+      "name": "runner_status.json",
+      "remote": "/content/opt_l4_v43_runs/t1b2_v43/runner_status.json",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\runner_status.json",
+      "size": 704,
+      "sha256": "45f47d30c392d60cf22fd4e8c9e0d7460c9081652acca3de10a5ca8cb2af3ca3"
+    },
+    {
+      "name": "t1b2_v43.log",
+      "remote": "/content/opt_l4_v43_runs/t1b2_v43/t1b2_v43.log",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\t1b2_v43.log",
+      "size": 1101,
+      "sha256": "71429989f3e6f19772ba8443c62cd3cb291d29fd99652de1cc3c7c838c762d52"
+    },
+    {
+      "name": "launch_t1b2_v43.py",
+      "remote": "/content/opt_l4_v43_runs/t1b2_v43/launch_t1b2_v43.py",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\launch_t1b2_v43.py",
+      "size": 2001,
+      "sha256": "15bbf264cd17640bbbacf4dab0d838e2e8e751429d9d88964b3c3589e232269a"
+    },
+    {
+      "name": "arm1_v43_t12_t14_dev20261300.json",
+      "remote": "/content/opt_l4_v43_runs/arm1_v43_t12_t14_dev20261300.json",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\arm1_v43_t12_t14_dev20261300.json",
+      "size": 19873,
+      "sha256": "a471a7baf7f8204b054972165db01ff770de408c88b9291d93956366c8534346"
+    },
+    {
+      "name": "arm1_v43_t12_t14_dev20261300_cfg.json",
+      "remote": "/content/opt_l4_v43_runs/arm1_v43_t12_t14_dev20261300_cfg.json",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\arm1_v43_t12_t14_dev20261300_cfg.json",
+      "size": 3323,
+      "sha256": "24ada3644b2d8b6108d21f5047906bc0123dc407f2dee924a48885e34cf9f67b"
+    },
+    {
+      "name": "arm2_v43_holdout20261209_vs_v41.json",
+      "remote": "/content/opt_l4_v43_runs/arm2_v43_holdout20261209_vs_v41.json",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\arm2_v43_holdout20261209_vs_v41.json",
+      "size": 19707,
+      "sha256": "685e1fc921844e507604bd268e3552436a2916f53e3b253fa63ea12fb4fa9754"
+    },
+    {
+      "name": "arm2_v43_holdout20261209_vs_v41_cfg.json",
+      "remote": "/content/opt_l4_v43_runs/arm2_v43_holdout20261209_vs_v41_cfg.json",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\arm2_v43_holdout20261209_vs_v41_cfg.json",
+      "size": 3325,
+      "sha256": "67c894bfbccd5925e9e932d8994f1ef42dd7890984e40c1b4db421054b85f740"
+    },
+    {
+      "name": "launch_v43_final_chain.py",
+      "remote": "/content/opt_l4_v43_runs/launch_v43_final_chain.py",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\launch_v43_final_chain.py",
+      "size": 10121,
+      "sha256": "79834339d4a51f0bb5bbd8a63b89ec62b43ce173b5140ef47121090e1a3dac84"
+    },
+    {
+      "name": "v43_final_chain.log",
+      "remote": "/content/opt_l4_v43_runs/v43_final_chain.log",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\v43_final_chain.log",
+      "size": 3092,
+      "sha256": "0459d00751163936a4e2043a55ca3dc4668cf54e0d192a5796d7cdf31685f5fd"
+    },
+    {
+      "name": "v43_final_chain_status.json",
+      "remote": "/content/opt_l4_v43_runs/v43_final_chain_status.json",
+      "local": "f:\\ark nova ai\\research\\opt_pipeline\\results\\l4_v43\\v43_final_chain_status.json",
+      "size": 1274,
+      "sha256": "9fb99c584fc954cda2733a37107ba827939d92a9d74e708f40040890149974f8"
+    }
+  ]
+}

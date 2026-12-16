@@ -1,0 +1,21 @@
+[LOADED] plan3a     fixed_board_id=None forbid=()
+[LOADED] plan5a     fixed_board_id=None forbid=()
+[LOADED] plan6a     fixed_board_id=None forbid=()
+[LOADED] plan8a     fixed_board_id=None forbid=()
+[LOADED] omni3b     fixed_board_id=None forbid=()
+[LOADED] e_s_a2     fixed_board_id=None forbid=('build',)
+[LOADED] free5_p2   fixed_board_id=None forbid=()
+[plan3a_pro1b_vs_omni3b] 123W-76L-1T WR=61.8% (p=0.0001) | VP=+7.01+/-1.35 (p=0.0000) | EF_g=4.0481 vs 3.8237 (dEF=+0.2245+/-0.0448, p=0.0000) | EF_r=4.0356 vs 3.8147 | A_SponII=0.0% B_SponII=0.0% B_BldII=100.0% | 9.9s
+[plan3a_pro1b_vs_e_s_a2] 129W-68L-3T WR=65.2% (p=0.0000) | VP=+7.96+/-1.61 (p=0.0000) | EF_g=4.1047 vs 3.8507 (dEF=+0.2541+/-0.0539, p=0.0000) | EF_r=4.0947 vs 3.8369 | A_SponII=0.0% B_SponII=91.5% B_BldII=0.0% | 9.1s
+[plan3a_pro1b_vs_free5_p2] 110W-86L-4T WR=56.0% (p=0.0336) | VP=+2.63+/-1.30 (p=0.0428) | EF_g=4.0156 vs 3.9375 (dEF=+0.0781+/-0.0434, p=0.0721) | EF_r=4.0018 vs 3.9207 | A_SponII=0.0% B_SponII=0.0% B_BldII=99.5% | 9.1s
+[plan5a_pro1b_vs_omni3b] 119W-80L-1T WR=59.8% (p=0.0013) | VP=+4.58+/-1.33 (p=0.0005) | EF_g=3.8705 vs 3.7265 (dEF=+0.1440+/-0.0427, p=0.0007) | EF_r=3.8524 vs 3.7071 | A_SponII=0.0% B_SponII=0.0% B_BldII=100.0% | 8.9s
+[plan5a_pro1b_vs_e_s_a2] 106W-93L-1T WR=53.2% (p=0.3341) | VP=+0.50+/-1.67 (p=0.7645) | EF_g=3.8653 vs 3.8585 (dEF=+0.0068+/-0.0563, p=0.9042) | EF_r=3.8543 vs 3.8402 | A_SponII=0.0% B_SponII=94.0% B_BldII=0.0% | 9.0s
+[plan5a_pro1b_vs_free5_p2] 119W-80L-1T WR=59.8% (p=0.0063) | VP=+3.57+/-1.58 (p=0.0240) | EF_g=3.9031 vs 3.7823 (dEF=+0.1208+/-0.0529, p=0.0224) | EF_r=3.8851 vs 3.7688 | A_SponII=0.0% B_SponII=0.0% B_BldII=100.0% | 8.6s
+[plan6a_pro1b_vs_omni3b] 122W-77L-1T WR=61.3% (p=0.0008) | VP=+6.93+/-1.53 (p=0.0000) | EF_g=3.8910 vs 3.6655 (dEF=+0.2255+/-0.0501, p=0.0000) | EF_r=3.8719 vs 3.6531 | A_SponII=0.0% B_SponII=0.0% B_BldII=100.0% | 9.3s
+[plan6a_pro1b_vs_e_s_a2] 118W-81L-1T WR=59.2% (p=0.0035) | VP=+5.04+/-1.56 (p=0.0012) | EF_g=3.8988 vs 3.7394 (dEF=+0.1594+/-0.0529, p=0.0026) | EF_r=3.8856 vs 3.7232 | A_SponII=0.0% B_SponII=93.0% B_BldII=0.0% | 8.9s
+[plan6a_pro1b_vs_free5_p2] 116W-84L-0T WR=58.0% (p=0.0157) | VP=+5.91+/-1.44 (p=0.0000) | EF_g=3.8877 vs 3.6929 (dEF=+0.1948+/-0.0479, p=0.0000) | EF_r=3.8670 vs 3.6812 | A_SponII=0.0% B_SponII=0.0% B_BldII=100.0% | 9.1s
+[plan8a_pro1b_vs_omni3b] 127W-72L-1T WR=63.7% (p=0.0000) | VP=+6.04+/-1.36 (p=0.0000) | EF_g=3.7257 vs 3.5376 (dEF=+0.1880+/-0.0419, p=0.0000) | EF_r=3.7040 vs 3.5245 | A_SponII=0.0% B_SponII=0.0% B_BldII=100.0% | 9.2s
+[plan8a_pro1b_vs_e_s_a2] 112W-88L-0T WR=56.0% (p=0.0866) | VP=+2.52+/-1.67 (p=0.1330) | EF_g=3.7763 vs 3.7145 (dEF=+0.0619+/-0.0542, p=0.2535) | EF_r=3.7663 vs 3.6856 | A_SponII=0.0% B_SponII=96.5% B_BldII=0.0% | 9.0s
+[plan8a_pro1b_vs_free5_p2] 116W-82L-2T WR=58.5% (p=0.0113) | VP=+5.36+/-1.49 (p=0.0003) | EF_g=3.7327 vs 3.5642 (dEF=+0.1685+/-0.0456, p=0.0002) | EF_r=3.7088 vs 3.5482 | A_SponII=0.0% B_SponII=0.0% B_BldII=100.0% | 9.2s
+
+[A1 DONE] saved=/content/opt_pipeline_runs/arkos18_proposal_a/a1_0sim_matrix.json size=440943 sha256=07217f184c263deab2b596da0b567aad3afe96da728a98ac6fdee3db94d76cdd total_s=109.4

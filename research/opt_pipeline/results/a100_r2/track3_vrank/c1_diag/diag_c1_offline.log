@@ -1,0 +1,7 @@
+[C1 REGIME] all=33891 (dec=18.4%, k2_agree=0.5012, k2_base=0.5222, bayes_k4=0.5374, bayes_k16=0.5739) | vs_greedy=20680 (dec=18.1%) | mirror=13211 (dec=19.0%)
+[5-FOLD OOF BASE] pair_acc=0.6425 root_acc=0.6223 regret=0.08165 sat08=0.2655 | mgn_only_root=0.6220 | mirror_root=0.6004
+[5-FOLD OOF CompactPointwise_200K_zleaf   ] params=293.5K | pair=0.6417 (-0.0008, p=1.0000) | root=0.6233 (+0.0010, p=0.7734) | folds+=3/5 regret_red=-0.1% dSat=+0.0068 mir_dRoot=+0.0027 mgn_root=0.6216 (82.2s)
+[5-FOLD OOF CompactPointwise_200K_cont_mgn] params=293.5K | pair=0.6432 (+0.0007, p=0.7145) | root=0.6227 (+0.0004, p=0.8039) | folds+=2/5 regret_red=-0.1% dSat=+0.0144 mir_dRoot=+0.0012 mgn_root=0.6215 (83.7s)
+[5-FOLD OOF T2_1_Pairwise_vstate_155K     ] params=133.4K | pair=0.6448 (+0.0023, p=0.5507) | root=0.6201 (-0.0022, p=0.6532) | folds+=2/5 regret_red=-0.2% dSat=+0.0000 mir_dRoot=+0.0140 mgn_root=0.6214 (50.0s)
+[5-FOLD OOF T2_1_Pairwise_inp32_230K      ] params=244.3K | pair=0.5927 (-0.0498, p=0.0000) | root=0.5845 (-0.0378, p=0.0000) | folds+=0/5 regret_red=-10.6% dSat=+0.0000 mir_dRoot=-0.0299 mgn_root=0.5872 (80.3s)
+[DIAG C1 DONE] best=CompactPointwise_200K_cont_mgn dPair=+0.0007 dRoot=+0.0004 regret_red=-0.1% C2_v2_GO=NO -> /content/opt_pipeline_runs/track3_vrank/c1_diag/diag_c1_offline_summary.json

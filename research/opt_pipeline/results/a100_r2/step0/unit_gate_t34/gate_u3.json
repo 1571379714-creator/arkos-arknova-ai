@@ -1,0 +1,62 @@
+{
+  "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+  "device": "cuda",
+  "u3a_dual_mask_ratio": {
+    "status": "PASS",
+    "upg_rows_checked": 2000,
+    "upg_batches_checked": 921,
+    "build_picks_stoch": 0,
+    "build_picks_greedy": 0,
+    "max_prob_sum_err": 2.980232238769531e-07,
+    "max_ratio_err_fp32": 1.1920928955078125e-07,
+    "max_logp_diff_fp32": 1.1915108188986778e-07,
+    "finite_grads_checked": {
+      "fp32": true,
+      "bf16": true
+    },
+    "elapsed_s": 17.79
+  },
+  "u3b_external_opp_isolation": {
+    "status": "PASS",
+    "opp_forbid_after_load": [],
+    "boss_build_max_prob": 0.9931,
+    "elapsed_s": 0.24
+  },
+  "u3c_fresh_head_ema_warmup": {
+    "status": "PASS",
+    "fresh_head_min_absorbed_15upds": {
+      "aux_inc_obs": 1.0,
+      "aux_inc_pol": 1.0,
+      "aux_inc_world": 1.0,
+      "obs_mgn_head": 1.0,
+      "obs_val_head": 1.0,
+      "obs_value_trunk": 1.0,
+      "vrank_obs": 1.0,
+      "vrank_world": 1.0
+    },
+    "base_trunk_max_absorbed_15upds": 0.2312,
+    "elapsed_s": 0.26
+  },
+  "u3d_gae_12target_and_bp2_guard": {
+    "status": "PASS",
+    "gae_internal_unit_tests": "PASS",
+    "bp2_masked_slot_max_w": 0.0,
+    "normal_slot_boot_w": 0.25,
+    "elapsed_s": 0.03
+  },
+  "u3e_opening_det_eval_runner": {
+    "status": "PASS",
+    "total_games": 80,
+    "batches_run": 1081,
+    "truncated": 0,
+    "split_tags": [
+      0,
+      1,
+      2
+    ],
+    "paired_crn_exact_matches": 40,
+    "packed_pol_parity_err": 0.0,
+    "elapsed_s": 10.52
+  },
+  "status": "PASS"
+}

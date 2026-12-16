@@ -1,0 +1,149 @@
+{
+  "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+  "device": "cuda",
+  "t1_1_cuda_graph_policy": {
+    "status": "PASS",
+    "pad_slot_kind": 8,
+    "fp32_buckets_tested": 11,
+    "fp32_max_logit_diff": 4.6e-05,
+    "fp32_bucket_action_diffs": 0,
+    "fp32_stale_buffer_diff": 3.1e-05,
+    "fp32_padding_row_leak_diff": 0.0,
+    "cpu_fallback_max_diff": 0.0,
+    "ten_deal_fp32_games": 20,
+    "ten_deal_fp32_game_diffs": 0,
+    "fp32_cg_stats": {
+      "backend": "cuda_graph",
+      "graph_hits": 1020,
+      "eager_fallbacks": 2,
+      "compiled_buckets": [
+        [
+          128,
+          32,
+          null
+        ],
+        [
+          128,
+          64,
+          null
+        ],
+        [
+          128,
+          96,
+          null
+        ],
+        [
+          256,
+          96,
+          null
+        ],
+        [
+          256,
+          128,
+          null
+        ],
+        [
+          1024,
+          64,
+          null
+        ],
+        [
+          1024,
+          96,
+          null
+        ],
+        [
+          2048,
+          64,
+          null
+        ]
+      ],
+      "fallback_reasons": {
+        "batch_overflow": 1,
+        "pack_overflow": 1
+      }
+    },
+    "bf16_companion": {
+      "buckets_tested": 6,
+      "exact_and_padded_ref_max_logit_diff": 7.6e-06,
+      "exact_and_padded_ref_max_prob_diff": 4e-07,
+      "unpadded_gemm_max_prob_diff": 0.016147,
+      "greedy_action_diffs": 0,
+      "cg_stats": {
+        "backend": "cuda_graph",
+        "graph_hits": 4,
+        "eager_fallbacks": 2,
+        "compiled_buckets": [
+          [
+            128,
+            32,
+            null
+          ],
+          [
+            128,
+            64,
+            null
+          ],
+          [
+            1024,
+            96,
+            null
+          ],
+          [
+            2048,
+            64,
+            null
+          ]
+        ],
+        "fallback_reasons": {
+          "batch_overflow": 1,
+          "pack_overflow": 1
+        }
+      }
+    },
+    "elapsed_s": 17.56
+  },
+  "t1_5_mmd_klcov_dapo": {
+    "status": "PASS",
+    "mmd_k3_zero_identity": 0.0,
+    "mmd_k3_losses": {
+      "fp32": 0.044607,
+      "bf16": 0.043417
+    },
+    "kl_cov_losses": {
+      "fp32": 0.167736,
+      "bf16": 0.167042
+    },
+    "kl_cov_act_build_hits": 0,
+    "dapo_sym_parity_diff": 0.0,
+    "dapo_028_vs_sym_delta": {
+      "fp32": -0.0125,
+      "bf16": -0.0125
+    },
+    "elapsed_s": 0.65
+  },
+  "t1_6_plasticity_and_parseval": {
+    "status": "PASS",
+    "plasticity_metrics": {
+      "pol_frob_mean": 65.7945,
+      "pol_frob_max": 176.1447,
+      "pol_spec_ratio_mean": 9.9772,
+      "pol_spec_ratio_max": 14.5389,
+      "val_frob_mean": 69.0517,
+      "val_frob_max": 160.7213,
+      "val_spec_ratio_mean": 7.0548,
+      "val_spec_ratio_max": 9.5659,
+      "pol_silu_neg_tail_frac": 0.1774,
+      "val_silu_neg_tail_frac": 0.5262
+    },
+    "parseval_orthogonal_matrix": 4.042557914395346e-15,
+    "parseval_scaled_orthogonal": 4.0723188405136e-15,
+    "parseval_collapsed_matrix": 0.984375,
+    "parseval_live_model": {
+      "fp32": 0.045184,
+      "bf16": 0.045287
+    },
+    "elapsed_s": 0.29
+  },
+  "status": "PASS"
+}

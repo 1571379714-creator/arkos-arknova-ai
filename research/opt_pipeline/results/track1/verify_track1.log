@@ -1,0 +1,45 @@
+[RUNNER] pid=281175 cmd=python3 /content/research_opt_runs/staging/bench/verify_track1.py --ckpt /ema_3000M.pt --threads 6 --gate1-deals 30 --gate2-deals 50 --dev-seed 20261300 --skip-build
+[PRE-CHECK] plan6a=206863 bash /content/arknova_work/r6_m4_spec_plan6a/run_plan6a.sh | 206865 python3 -u python/ppo/train_ppo.py --run-dir /content/arknova_work/r6_m4_spec_plan6a --init-from /ema_3000M.pt --map-pool plan6a --fixed-opp-ckpts /ema_3000M.pt --pool-fraction 0.50 --opp-map-pool map0,plan1a,plan2a,plan3a,plan4a,plan5a,plan7a,plan8a --opp-map-weights 0.05,0.0965,0.145,0.1584,0.1463,0.1198,0.1744,0.1096 --seed 20270006 --device cuda --fused-adam --compile-set-blocks --compile-hex-gnn --compile-trunks --compile-opp --num-pools 2 --envs-per-pool 1344 --horizon 32 --threads 10 --max-decisions 2500 --encoder-version 18 --card-dim 128 --option-dim 160 --pol-hidden 224 --trunk-hidden 640 --trunk-blocks 3 --set-encoder set_film --set-attention 1 --set-queries 12 --attention-heads 4 --map-cell-dim 48 --hex-gnn-layers 2 --hex-use-3hop --no-map-layer-scale --use-aux-heads --value-head mse --vp-skip-init 0.0 --val-enc-grad-scale 1.0 --total-decisions 1000000000 --schedule-decisions 1000000000 --epochs 1 --value-epochs 0 --val-lr-mult 1.0 --kl-check-every 8 --minibatch-size 2048 --surrogate ppo --clip-eps 0.2 --dual-clip 3.0 --target-kl 0.03 --lr 7.5e-5 --lr-min 2.0e-5 --lr-warmup-updates 128 --lr-decay-start 0.65 --weight-decay 1e-4 --max-grad-norm 1.0 --gamma 0.999 --lam 0.97 --margin-reward-coef 0.0 --win-speed-coef 0.0 --ent-start 0.0060 --ent-end 0.0045 --build-ent-scale 0.15 --bcat-rkl-coef 0.0 --logit-z-coef 0.0015 --upgrade-ent-mult 1.0 --val-coef 0.5 --mgn-coef 0.25 --obs-val-coef 0.25 --aux-coef 0.15 --aux-boot-weight 0.25 --aux-boot-warmup-m 0.0 --ema-decay 0.994 --save-every-m 0 --save-milestones-m 50,100,200,300,400,500,600,700,800,900,1000 --eval-every-m 0 --dev-seed-base 20261300 --log-every 80
+[PRE-CHECK] nvidia-smi=27 %, 3407 MiB, 40960 MiB, 100.58 W | loadavg=(2.330078125, 2.39013671875, 2.5693359375)
+
+================ GATE T1-0: BUILD, TESTS, CLIPPY, ISOLATED WHEEL & 90/90 PARITY ================
+
+[CMD] T1-0e 90/90 asymmetric + 10/10 mirror Frozen Oracle parity:
+  /usr/bin/python3 /content/research_opt_runs/staging/bench/verify_track1.py --_internal-parity --threads 6 --_internal-out /content/research_opt_runs/track1_verify/parity_90x10.json
+[OK] T1-0e 90/90 asymmetric + 10/10 mirror Frozen Oracle parity (28.5s)
+[GATE T1-0 ALL PASS] {
+  "parity_90x10": {
+    "status": "PASS",
+    "arknova_rs_file": "/content/research_opt/pylibs/arknova_rs/__init__.py",
+    "oracle_use_cython": false,
+    "cython_cdiv_adjustments": {
+      "display_mark": 98,
+      "target_opt": 0
+    },
+    "asym_pairs_passed": 90,
+    "mirror_maps_passed": 10,
+    "total_steps": 64485,
+    "total_obs_checks": 6212,
+    "max_obs_diff": 0.0,
+    "elapsed_s": 28.26
+  }
+}
+
+================ GATES T1-1 & T1-2: M4 3B 10-MAP BASELINE & v4.2 DEV A/B ================
+
+[CMD] T1-1/T1-2 Dev 20261300 MacroH2H bench (4 jobs, T=6):
+  /usr/bin/python3 /content/research_opt_runs/staging/bench/verify_track1.py --_internal-bench --_internal-jobs /content/research_opt_runs/track1_verify/track1_dev_jobs.json --_internal-out /content/research_opt_runs/track1_verify/track1_dev_results.json --run-macro-bench /content/research_opt/python/search/run_macro_bench.py
+[OK] T1-1/T1-2 Dev 20261300 MacroH2H bench (4 jobs, T=6) (12741.5s)
+[PACKED SPEEDUP GATE] {
+  "v41_s_per_game": 31.1487,
+  "v42_s_per_game": 22.9113,
+  "s_per_game_ratio": 0.736,
+  "v41_ms_per_dec": 173.223,
+  "v42_ms_per_dec": 125.226,
+  "ms_per_dec_ratio": 0.723,
+  "target_le_080_pass": true
+}
+
+[POST-CHECK] plan6a=206863 bash /content/arknova_work/r6_m4_spec_plan6a/run_plan6a.sh | 206865 python3 -u python/ppo/train_ppo.py --run-dir /content/arknova_work/r6_m4_spec_plan6a --init-from /ema_3000M.pt --map-pool plan6a --fixed-opp-ckpts /ema_3000M.pt --pool-fraction 0.50 --opp-map-pool map0,plan1a,plan2a,plan3a,plan4a,plan5a,plan7a,plan8a --opp-map-weights 0.05,0.0965,0.145,0.1584,0.1463,0.1198,0.1744,0.1096 --seed 20270006 --device cuda --fused-adam --compile-set-blocks --compile-hex-gnn --compile-trunks --compile-opp --num-pools 2 --envs-per-pool 1344 --horizon 32 --threads 10 --max-decisions 2500 --encoder-version 18 --card-dim 128 --option-dim 160 --pol-hidden 224 --trunk-hidden 640 --trunk-blocks 3 --set-encoder set_film --set-attention 1 --set-queries 12 --attention-heads 4 --map-cell-dim 48 --hex-gnn-layers 2 --hex-use-3hop --no-map-layer-scale --use-aux-heads --value-head mse --vp-skip-init 0.0 --val-enc-grad-scale 1.0 --total-decisions 1000000000 --schedule-decisions 1000000000 --epochs 1 --value-epochs 0 --val-lr-mult 1.0 --kl-check-every 8 --minibatch-size 2048 --surrogate ppo --clip-eps 0.2 --dual-clip 3.0 --target-kl 0.03 --lr 7.5e-5 --lr-min 2.0e-5 --lr-warmup-updates 128 --lr-decay-start 0.65 --weight-decay 1e-4 --max-grad-norm 1.0 --gamma 0.999 --lam 0.97 --margin-reward-coef 0.0 --win-speed-coef 0.0 --ent-start 0.0060 --ent-end 0.0045 --build-ent-scale 0.15 --bcat-rkl-coef 0.0 --logit-z-coef 0.0015 --upgrade-ent-mult 1.0 --val-coef 0.5 --mgn-coef 0.25 --obs-val-coef 0.25 --aux-coef 0.15 --aux-boot-weight 0.25 --aux-boot-warmup-m 0.0 --ema-decay 0.994 --save-every-m 0 --save-milestones-m 50,100,200,300,400,500,600,700,800,900,1000 --eval-every-m 0 --dev-seed-base 20261300 --log-every 80
+[POST-CHECK] nvidia-smi=41 %, 3407 MiB, 40960 MiB, 90.59 W | loadavg=(2.9580078125, 3.48388671875, 3.583984375)
+[VERIFY TRACK 1 DONE] saved /content/research_opt_runs/track1_verify/verify_track1_summary.json (12770.0s)

@@ -1,0 +1,1357 @@
+{
+  "status": "PASS",
+  "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+  "peak_vram_gb": 1.175,
+  "wr": 0.515,
+  "wr_ci95": [
+    0.4217,
+    0.6083
+  ],
+  "paired_vp": 0.57,
+  "paired_se": 1.4775,
+  "paired_t": 0.3858,
+  "paired_p": 0.699658,
+  "has_per_game_margins": true,
+  "lock_rule": "#72 (WR >= 52.5% AND paired_vp >= +1.5 -> mode=0, else mode=1)",
+  "locked_terminal_anchor_mode": 1,
+  "raw_result": {
+    "n_deals": 50,
+    "n_games": 100,
+    "wins": 51,
+    "losses": 48,
+    "ties": 1,
+    "failed": 0,
+    "truncated": 0,
+    "win_rate": 0.515,
+    "wr_ci95_lo": 0.42170284034334166,
+    "wr_ci95_hi": 0.6082971596566584,
+    "p_wr": 0.7526689239087454,
+    "paired_vp": 0.57,
+    "se_vp": 1.4775192943938573,
+    "vp_ci95_lo": -2.3259378170119605,
+    "vp_ci95_hi": 3.46593781701196,
+    "t_vp": 0.3857817641791532,
+    "p_vp": 0.699658301910351,
+    "audit": {
+      "avg_vp": 17.0,
+      "avg_turns": 31.11,
+      "enc_sizes_avg": [
+        1.78,
+        3.71,
+        1.05,
+        0.77,
+        0.0
+      ],
+      "pavilion_avg": 7.04,
+      "pavilion_share": 0.337,
+      "kiosk_avg": 4.36,
+      "special_avg": 2.18,
+      "upgrade_rates": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0
+      ],
+      "up_sponsors": 0.0,
+      "animals_avg": 8.98,
+      "sponsors_avg": 5.18,
+      "projects_avg": 2.88,
+      "greedy_share_cards": null,
+      "rhythm": {
+        "t10_appeal": 8.35,
+        "t10_cons": 0.31,
+        "bk2_turn": 12.83,
+        "bk2_appeal": 12.81,
+        "bk2_cons": 0.62,
+        "first_proj_turn": 16.79,
+        "first_upg_turn": 6.23
+      }
+    },
+    "per_game_margins": [
+      [
+        20261300,
+        0,
+        "map0",
+        48,
+        0,
+        "win"
+      ],
+      [
+        20261300,
+        1,
+        "map0",
+        -2,
+        36,
+        "loss"
+      ],
+      [
+        20261301,
+        0,
+        "plana",
+        -4,
+        19,
+        "loss"
+      ],
+      [
+        20261301,
+        1,
+        "plana",
+        20,
+        20,
+        "tie"
+      ],
+      [
+        20261302,
+        0,
+        "plan1a",
+        8,
+        33,
+        "loss"
+      ],
+      [
+        20261302,
+        1,
+        "plan1a",
+        11,
+        20,
+        "loss"
+      ],
+      [
+        20261303,
+        0,
+        "plan2a",
+        26,
+        6,
+        "win"
+      ],
+      [
+        20261303,
+        1,
+        "plan2a",
+        -6,
+        16,
+        "loss"
+      ],
+      [
+        20261304,
+        0,
+        "plan3a",
+        21,
+        17,
+        "win"
+      ],
+      [
+        20261304,
+        1,
+        "plan3a",
+        24,
+        21,
+        "win"
+      ],
+      [
+        20261305,
+        0,
+        "plan4a",
+        18,
+        17,
+        "win"
+      ],
+      [
+        20261305,
+        1,
+        "plan4a",
+        17,
+        15,
+        "win"
+      ],
+      [
+        20261306,
+        0,
+        "plan5a",
+        5,
+        22,
+        "loss"
+      ],
+      [
+        20261306,
+        1,
+        "plan5a",
+        20,
+        -5,
+        "win"
+      ],
+      [
+        20261307,
+        0,
+        "plan6a",
+        2,
+        23,
+        "loss"
+      ],
+      [
+        20261307,
+        1,
+        "plan6a",
+        27,
+        30,
+        "loss"
+      ],
+      [
+        20261308,
+        0,
+        "plan7a",
+        43,
+        -23,
+        "win"
+      ],
+      [
+        20261308,
+        1,
+        "plan7a",
+        1,
+        31,
+        "loss"
+      ],
+      [
+        20261309,
+        0,
+        "plan8a",
+        26,
+        22,
+        "win"
+      ],
+      [
+        20261309,
+        1,
+        "plan8a",
+        24,
+        24,
+        "win"
+      ],
+      [
+        20261310,
+        0,
+        "map0",
+        11,
+        18,
+        "loss"
+      ],
+      [
+        20261310,
+        1,
+        "map0",
+        14,
+        29,
+        "loss"
+      ],
+      [
+        20261311,
+        0,
+        "plana",
+        25,
+        6,
+        "win"
+      ],
+      [
+        20261311,
+        1,
+        "plana",
+        20,
+        10,
+        "win"
+      ],
+      [
+        20261312,
+        0,
+        "plan1a",
+        22,
+        -24,
+        "win"
+      ],
+      [
+        20261312,
+        1,
+        "plan1a",
+        11,
+        9,
+        "win"
+      ],
+      [
+        20261313,
+        0,
+        "plan2a",
+        37,
+        26,
+        "win"
+      ],
+      [
+        20261313,
+        1,
+        "plan2a",
+        35,
+        54,
+        "loss"
+      ],
+      [
+        20261314,
+        0,
+        "plan3a",
+        4,
+        21,
+        "loss"
+      ],
+      [
+        20261314,
+        1,
+        "plan3a",
+        14,
+        9,
+        "win"
+      ],
+      [
+        20261315,
+        0,
+        "plan4a",
+        -1,
+        25,
+        "loss"
+      ],
+      [
+        20261315,
+        1,
+        "plan4a",
+        15,
+        26,
+        "loss"
+      ],
+      [
+        20261316,
+        0,
+        "plan5a",
+        -1,
+        28,
+        "loss"
+      ],
+      [
+        20261316,
+        1,
+        "plan5a",
+        10,
+        0,
+        "win"
+      ],
+      [
+        20261317,
+        0,
+        "plan6a",
+        3,
+        27,
+        "loss"
+      ],
+      [
+        20261317,
+        1,
+        "plan6a",
+        1,
+        17,
+        "loss"
+      ],
+      [
+        20261318,
+        0,
+        "plan7a",
+        16,
+        6,
+        "win"
+      ],
+      [
+        20261318,
+        1,
+        "plan7a",
+        17,
+        13,
+        "win"
+      ],
+      [
+        20261319,
+        0,
+        "plan8a",
+        31,
+        29,
+        "win"
+      ],
+      [
+        20261319,
+        1,
+        "plan8a",
+        27,
+        20,
+        "win"
+      ],
+      [
+        20261320,
+        0,
+        "map0",
+        20,
+        15,
+        "win"
+      ],
+      [
+        20261320,
+        1,
+        "map0",
+        -2,
+        15,
+        "loss"
+      ],
+      [
+        20261321,
+        0,
+        "plana",
+        20,
+        0,
+        "win"
+      ],
+      [
+        20261321,
+        1,
+        "plana",
+        1,
+        31,
+        "loss"
+      ],
+      [
+        20261322,
+        0,
+        "plan1a",
+        22,
+        36,
+        "loss"
+      ],
+      [
+        20261322,
+        1,
+        "plan1a",
+        26,
+        21,
+        "win"
+      ],
+      [
+        20261323,
+        0,
+        "plan2a",
+        21,
+        -11,
+        "win"
+      ],
+      [
+        20261323,
+        1,
+        "plan2a",
+        18,
+        14,
+        "win"
+      ],
+      [
+        20261324,
+        0,
+        "plan3a",
+        33,
+        22,
+        "win"
+      ],
+      [
+        20261324,
+        1,
+        "plan3a",
+        10,
+        -3,
+        "win"
+      ],
+      [
+        20261325,
+        0,
+        "plan4a",
+        -1,
+        19,
+        "loss"
+      ],
+      [
+        20261325,
+        1,
+        "plan4a",
+        43,
+        12,
+        "win"
+      ],
+      [
+        20261326,
+        0,
+        "plan5a",
+        15,
+        -13,
+        "win"
+      ],
+      [
+        20261326,
+        1,
+        "plan5a",
+        12,
+        24,
+        "loss"
+      ],
+      [
+        20261327,
+        0,
+        "plan6a",
+        30,
+        28,
+        "win"
+      ],
+      [
+        20261327,
+        1,
+        "plan6a",
+        11,
+        26,
+        "loss"
+      ],
+      [
+        20261328,
+        0,
+        "plan7a",
+        24,
+        20,
+        "win"
+      ],
+      [
+        20261328,
+        1,
+        "plan7a",
+        20,
+        -9,
+        "win"
+      ],
+      [
+        20261329,
+        0,
+        "plan8a",
+        17,
+        14,
+        "win"
+      ],
+      [
+        20261329,
+        1,
+        "plan8a",
+        36,
+        32,
+        "win"
+      ],
+      [
+        20261330,
+        0,
+        "map0",
+        9,
+        15,
+        "loss"
+      ],
+      [
+        20261330,
+        1,
+        "map0",
+        10,
+        9,
+        "win"
+      ],
+      [
+        20261331,
+        0,
+        "plana",
+        21,
+        8,
+        "win"
+      ],
+      [
+        20261331,
+        1,
+        "plana",
+        -1,
+        14,
+        "loss"
+      ],
+      [
+        20261332,
+        0,
+        "plan1a",
+        12,
+        14,
+        "loss"
+      ],
+      [
+        20261332,
+        1,
+        "plan1a",
+        19,
+        24,
+        "loss"
+      ],
+      [
+        20261333,
+        0,
+        "plan2a",
+        22,
+        23,
+        "loss"
+      ],
+      [
+        20261333,
+        1,
+        "plan2a",
+        10,
+        25,
+        "loss"
+      ],
+      [
+        20261334,
+        0,
+        "plan3a",
+        29,
+        -20,
+        "win"
+      ],
+      [
+        20261334,
+        1,
+        "plan3a",
+        6,
+        31,
+        "loss"
+      ],
+      [
+        20261335,
+        0,
+        "plan4a",
+        14,
+        21,
+        "loss"
+      ],
+      [
+        20261335,
+        1,
+        "plan4a",
+        7,
+        17,
+        "loss"
+      ],
+      [
+        20261336,
+        0,
+        "plan5a",
+        31,
+        28,
+        "win"
+      ],
+      [
+        20261336,
+        1,
+        "plan5a",
+        -9,
+        21,
+        "loss"
+      ],
+      [
+        20261337,
+        0,
+        "plan6a",
+        16,
+        23,
+        "loss"
+      ],
+      [
+        20261337,
+        1,
+        "plan6a",
+        13,
+        19,
+        "loss"
+      ],
+      [
+        20261338,
+        0,
+        "plan7a",
+        32,
+        28,
+        "win"
+      ],
+      [
+        20261338,
+        1,
+        "plan7a",
+        15,
+        19,
+        "loss"
+      ],
+      [
+        20261339,
+        0,
+        "plan8a",
+        22,
+        -20,
+        "win"
+      ],
+      [
+        20261339,
+        1,
+        "plan8a",
+        25,
+        36,
+        "loss"
+      ],
+      [
+        20261340,
+        0,
+        "map0",
+        33,
+        -11,
+        "win"
+      ],
+      [
+        20261340,
+        1,
+        "map0",
+        1,
+        22,
+        "loss"
+      ],
+      [
+        20261341,
+        0,
+        "plana",
+        20,
+        24,
+        "loss"
+      ],
+      [
+        20261341,
+        1,
+        "plana",
+        36,
+        25,
+        "win"
+      ],
+      [
+        20261342,
+        0,
+        "plan1a",
+        22,
+        18,
+        "win"
+      ],
+      [
+        20261342,
+        1,
+        "plan1a",
+        17,
+        27,
+        "loss"
+      ],
+      [
+        20261343,
+        0,
+        "plan2a",
+        37,
+        33,
+        "win"
+      ],
+      [
+        20261343,
+        1,
+        "plan2a",
+        31,
+        17,
+        "win"
+      ],
+      [
+        20261344,
+        0,
+        "plan3a",
+        9,
+        18,
+        "loss"
+      ],
+      [
+        20261344,
+        1,
+        "plan3a",
+        22,
+        -8,
+        "win"
+      ],
+      [
+        20261345,
+        0,
+        "plan4a",
+        18,
+        11,
+        "win"
+      ],
+      [
+        20261345,
+        1,
+        "plan4a",
+        24,
+        25,
+        "loss"
+      ],
+      [
+        20261346,
+        0,
+        "plan5a",
+        13,
+        37,
+        "loss"
+      ],
+      [
+        20261346,
+        1,
+        "plan5a",
+        -7,
+        8,
+        "loss"
+      ],
+      [
+        20261347,
+        0,
+        "plan6a",
+        29,
+        5,
+        "win"
+      ],
+      [
+        20261347,
+        1,
+        "plan6a",
+        6,
+        24,
+        "loss"
+      ],
+      [
+        20261348,
+        0,
+        "plan7a",
+        11,
+        27,
+        "loss"
+      ],
+      [
+        20261348,
+        1,
+        "plan7a",
+        21,
+        -2,
+        "win"
+      ],
+      [
+        20261349,
+        0,
+        "plan8a",
+        1,
+        18,
+        "loss"
+      ],
+      [
+        20261349,
+        1,
+        "plan8a",
+        37,
+        4,
+        "win"
+      ]
+    ],
+    "by_map": {
+      "map0": {
+        "games": 10,
+        "wins": 4,
+        "losses": 6,
+        "ties": 0,
+        "win_rate": 0.4,
+        "vp_margin": -0.6
+      },
+      "plan1a": {
+        "games": 10,
+        "wins": 4,
+        "losses": 6,
+        "ties": 0,
+        "win_rate": 0.4,
+        "vp_margin": -0.8
+      },
+      "plan2a": {
+        "games": 10,
+        "wins": 6,
+        "losses": 4,
+        "ties": 0,
+        "win_rate": 0.6,
+        "vp_margin": 2.8
+      },
+      "plan3a": {
+        "games": 10,
+        "wins": 7,
+        "losses": 3,
+        "ties": 0,
+        "win_rate": 0.7,
+        "vp_margin": 6.4
+      },
+      "plan4a": {
+        "games": 10,
+        "wins": 4,
+        "losses": 6,
+        "ties": 0,
+        "win_rate": 0.4,
+        "vp_margin": -3.4
+      },
+      "plan5a": {
+        "games": 10,
+        "wins": 4,
+        "losses": 6,
+        "ties": 0,
+        "win_rate": 0.4,
+        "vp_margin": -6.1
+      },
+      "plan6a": {
+        "games": 10,
+        "wins": 2,
+        "losses": 8,
+        "ties": 0,
+        "win_rate": 0.2,
+        "vp_margin": -8.4
+      },
+      "plan7a": {
+        "games": 10,
+        "wins": 7,
+        "losses": 3,
+        "ties": 0,
+        "win_rate": 0.7,
+        "vp_margin": 9.0
+      },
+      "plan8a": {
+        "games": 10,
+        "wins": 8,
+        "losses": 2,
+        "ties": 0,
+        "win_rate": 0.8,
+        "vp_margin": 6.7
+      },
+      "plana": {
+        "games": 10,
+        "wins": 5,
+        "losses": 4,
+        "ties": 1,
+        "win_rate": 0.55,
+        "vp_margin": 0.1
+      }
+    },
+    "elapsed_s": 4621.92,
+    "s_per_game": 46.2192,
+    "a_ms_per_dec": 131.613,
+    "a_nn_fwd_per_dec": 9305.37,
+    "a_pol_states": 162115880,
+    "a_val_states": 2952091,
+    "a_pv_states": 0,
+    "a_avg_bs": 1323.1,
+    "a_gpu_s": 1157.29,
+    "b_gpu_s": 1123.63,
+    "rust_s": 2340.02,
+    "use_packed_obs": true,
+    "cuda_graph_policy": true,
+    "cuda_graph_stats_a": {
+      "backend": "cuda_graph",
+      "graph_hits": 240406,
+      "eager_fallbacks": 0,
+      "compiled_buckets": [
+        [
+          128,
+          32,
+          null
+        ],
+        [
+          128,
+          64,
+          null
+        ],
+        [
+          256,
+          32,
+          null
+        ],
+        [
+          256,
+          64,
+          null
+        ],
+        [
+          512,
+          32,
+          null
+        ],
+        [
+          512,
+          64,
+          null
+        ],
+        [
+          1024,
+          32,
+          null
+        ],
+        [
+          1024,
+          64,
+          null
+        ],
+        [
+          2048,
+          32,
+          null
+        ],
+        [
+          2048,
+          64,
+          null
+        ]
+      ],
+      "fallback_reasons": {}
+    },
+    "terminal_anchor_mode_a": 0,
+    "use_public_info_v2_a": true,
+    "telemetry": {
+      "decisions_a": 17739,
+      "searches_a": 7535,
+      "verified_a": 5072,
+      "overrides_a": 2117,
+      "terminal_leaf_pct": 35.6,
+      "avg_rollout_steps": 80.5,
+      "by_frame_a": {
+        "act_sponsors": [
+          542,
+          163,
+          34
+        ],
+        "marine_sponsor_pets": [
+          1,
+          0,
+          0
+        ],
+        "upgrade": [
+          301,
+          42,
+          8
+        ],
+        "marine_glide": [
+          29,
+          10,
+          1
+        ],
+        "marine_shark_attack": [
+          28,
+          15,
+          2
+        ],
+        "act_animals": [
+          921,
+          698,
+          211
+        ],
+        "multiplier_repeat": [
+          30,
+          7,
+          0
+        ],
+        "marine_scuba": [
+          7,
+          6,
+          1
+        ],
+        "act_build": [
+          1551,
+          1189,
+          310
+        ],
+        "marine_take_in_range": [
+          100,
+          50,
+          6
+        ],
+        "ab_hypnosis_pick": [
+          1,
+          0,
+          0
+        ],
+        "free_build": [
+          568,
+          472,
+          146
+        ],
+        "ab_pick": [
+          35,
+          28,
+          5
+        ],
+        "marine_reconstruct_lift": [
+          14,
+          14,
+          5
+        ],
+        "take_card": [
+          457,
+          278,
+          100
+        ],
+        "marine_hunter_proof": [
+          5,
+          2,
+          1
+        ],
+        "clever": [
+          170,
+          76,
+          21
+        ],
+        "marine_sponsor_expand": [
+          3,
+          2,
+          0
+        ],
+        "ab_snap": [
+          47,
+          31,
+          14
+        ],
+        "marine_sponsor_expedition": [
+          16,
+          8,
+          3
+        ],
+        "marine_reef_order": [
+          2072,
+          0,
+          0
+        ],
+        "token": [
+          907,
+          0,
+          0
+        ],
+        "ab_resist": [
+          1,
+          1,
+          0
+        ],
+        "ab_hunter": [
+          47,
+          28,
+          6
+        ],
+        "marine_project_reward_order": [
+          413,
+          0,
+          0
+        ],
+        "upgrade_or_worker": [
+          101,
+          27,
+          5
+        ],
+        "sponsor_building": [
+          121,
+          92,
+          30
+        ],
+        "sell": [
+          133,
+          72,
+          22
+        ],
+        "marine_sawing": [
+          10,
+          6,
+          0
+        ],
+        "cards_variant_clever": [
+          95,
+          54,
+          20
+        ],
+        "marine_pouch": [
+          45,
+          36,
+          15
+        ],
+        "marine_trade": [
+          31,
+          16,
+          3
+        ],
+        "act_cards": [
+          1355,
+          599,
+          117
+        ],
+        "sponsors_extra_after": [
+          115,
+          67,
+          12
+        ],
+        "gain_partner_zoo": [
+          31,
+          19,
+          7
+        ],
+        "marine_symbiosis": [
+          4,
+          4,
+          1
+        ],
+        "place_multiplier": [
+          19,
+          5,
+          1
+        ],
+        "marine_reconstruct_place": [
+          10,
+          10,
+          3
+        ],
+        "marine_adapt": [
+          26,
+          17,
+          9
+        ],
+        "marine_university_search": [
+          63,
+          16,
+          2
+        ],
+        "gain_university": [
+          32,
+          28,
+          22
+        ],
+        "setup_keep": [
+          100,
+          82,
+          24
+        ],
+        "discard_hand": [
+          864,
+          737,
+          186
+        ],
+        "marine_glide_reward": [
+          17,
+          14,
+          4
+        ],
+        "marine_animals_reputation": [
+          418,
+          0,
+          0
+        ],
+        "ab_pilfer": [
+          33,
+          14,
+          3
+        ],
+        "marine_mark": [
+          128,
+          117,
+          31
+        ],
+        "marine_sponsor_donate": [
+          8,
+          0,
+          0
+        ],
+        "marine_return_worker": [
+          20,
+          12,
+          1
+        ],
+        "extra_action": [
+          50,
+          21,
+          3
+        ],
+        "act_association": [
+          1137,
+          476,
+          168
+        ],
+        "ab_pouch": [
+          16,
+          14,
+          3
+        ],
+        "sponsors_extra_before": [
+          213,
+          128,
+          15
+        ],
+        "marine_digging": [
+          177,
+          154,
+          62
+        ],
+        "turn": [
+          3113,
+          979,
+          358
+        ],
+        "ab_project": [
+          11,
+          4,
+          1
+        ],
+        "archaeologist_bonus": [
+          15,
+          10,
+          5
+        ],
+        "discard_final": [
+          102,
+          37,
+          8
+        ],
+        "paid_sponsor": [
+          67,
+          24,
+          8
+        ],
+        "conservation_tile": [
+          283,
+          171,
+          32
+        ],
+        "ab_sun": [
+          160,
+          136,
+          27
+        ],
+        "action_draft": [
+          300,
+          183,
+          29
+        ],
+        "ab_boost": [
+          50,
+          34,
+          6
+        ]
+      }
+    },
+    "apply_vrank_a": null,
+    "apply_vrank_b": null,
+    "backend": "G2d_M4_3B_10map_v42_m0_pubv2_packed_vs_v41"
+  }
+}

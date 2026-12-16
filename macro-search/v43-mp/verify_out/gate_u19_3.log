@@ -1,0 +1,9 @@
+[GPU_LOCK] Acquired /mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/.coop_locks/gpu_heavy.lock (verify_u19_v43 U19-3 E2E + Latency, vram~2.5 GB)
+  [U19-3a 18793 Latency 2P] median=885.11ms max=1787.15ms
+  [U19-3a 18793 Latency 3P] median=4.79ms max=7.79ms
+  [U19-3a 18793 Latency 4P] median=415.13ms max=433.35ms
+  [U19-3b E2E 2P] 12g WR=100.0% Hyb=+1.0000±0.0000 Rank=1.00 VP=+24.58±4.23 EF=4.5614 (dEF=+0.8511) 58.48s/g
+  [U19-3b E2E 3P] 18g WR=72.2% Hyb=+0.6167±0.1772 Rank=1.33 VP=+11.39±2.42 EF=4.5525 (dEF=+0.7350) 54.60s/g
+  [U19-3b E2E 4P] 24g WR=58.3% Hyb=+0.4889±0.1042 Rank=1.67 VP=+3.67±1.84 EF=4.3352 (dEF=+0.6795) 55.39s/g
+[GPU_LOCK] Released /mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/.coop_locks/gpu_heavy.lock
+[GATE U19-3 ALL PASS]

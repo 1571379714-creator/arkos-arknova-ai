@@ -1,0 +1,27 @@
+{
+  "state": "done",
+  "returncode": 0,
+  "wrapper_pid": 34623,
+  "child_pid": 34624,
+  "start_ts": 1797202430.1186311,
+  "elapsed_s": 4625.48,
+  "cmd": [
+    "/usr/bin/python3",
+    "-u",
+    "/content/opt_pipeline_runs/staging/bench_t34/run_track3_pipeline.py",
+    "--ckpt",
+    "/ema_3000M.pt",
+    "--out-dir",
+    "/content/opt_pipeline_runs/step1_g2d",
+    "--threads",
+    "6",
+    "--shared-a100",
+    "--dev-seed",
+    "20261300",
+    "--g2d-deals",
+    "50",
+    "--steps",
+    "g2d",
+    "--cuda-graph-policy"
+  ]
+}

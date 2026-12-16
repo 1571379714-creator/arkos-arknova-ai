@@ -1,0 +1,15 @@
+{
+  "status": "PASS",
+  "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+  "oracle_use_cython": false,
+  "cython_cdiv_adjustments": {
+    "display_mark": 51,
+    "target_opt": 0
+  },
+  "asym_pairs_passed": 90,
+  "mirror_maps_passed": 10,
+  "total_steps": 65059,
+  "total_obs_checks": 6276,
+  "max_obs_diff": 0.0,
+  "elapsed_s": 27.72
+}

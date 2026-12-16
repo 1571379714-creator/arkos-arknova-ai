@@ -1,0 +1,7 @@
+  [U19-2 Single PASS] 2P: batches=17 overflows=1 max_diff=0.0
+  [U19-2 H2H PASS] 2P: batches=5517 overflows=1 scores=[-7, 16] max_diff=0.0
+  [U19-2 Single PASS] 3P: batches=23 overflows=1 max_diff=0.0
+  [U19-2 H2H PASS] 3P: batches=5304 overflows=1 scores=[17, -45, -5] max_diff=0.0
+  [U19-2 Single PASS] 4P: batches=25 overflows=1 max_diff=0.0
+  [U19-2 H2H PASS] 4P: batches=5828 overflows=1 scores=[10, 14, -12, 17] max_diff=0.0
+[GATE U19-2 ALL PASS]

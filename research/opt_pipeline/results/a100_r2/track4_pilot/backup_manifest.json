@@ -1,0 +1,742 @@
+{
+  "pipeline": "track4_day2_m4_spon2",
+  "updated_at_utc": "2026-12-14T09:39:36Z",
+  "runtime_elapsed_h": 12.443,
+  "status": "COMPLETE_HARD_STOP",
+  "artifact_count": 122,
+  "total_mb": 12116.29,
+  "artifacts": [
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/pipeline_state.json",
+      "local_rel": "track4_day2/pipeline_state.json",
+      "size_bytes": 56428,
+      "sha256": "309eb375cf7ea936992188c5173b397b78541018ae18bc134da818b43faef17b"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/run_track4_orchestrator.log",
+      "local_rel": "track4_day2/run_track4_orchestrator.log",
+      "size_bytes": 8635,
+      "sha256": "3d84f85eb7dc58dbe073aed0f0791fbc5f5b2114c5a2e3a58c6fb0898e157e3f"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/run_track4_orchestrator_prev.log",
+      "local_rel": "track4_day2/run_track4_orchestrator_prev.log",
+      "size_bytes": 1763,
+      "sha256": "50aea8211425bbf53345e96ac53274459de420dcacfa0d9f7c32894d3561acd0"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/run_track4_status.json",
+      "local_rel": "track4_day2/run_track4_status.json",
+      "size_bytes": 1034,
+      "sha256": "c3b2fe43dfb1166c5d6a39950658430b0c11e2683147bbf6e3ef50205cd33199"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/config.json",
+      "local_rel": "track4_day2/stage_a1_mirror/config.json",
+      "size_bytes": 3966,
+      "sha256": "1fecb3ae7c5902cfcfa357e38e92201df91b11ec23ed5af30d8047c74b541a39"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_100M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_100M.pt",
+      "size_bytes": 127131475,
+      "sha256": "c297718c27da57a0fb539879fabb4927e70c9804d935ee87cd936e91abced9bc"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_104M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_104M.pt",
+      "size_bytes": 127131475,
+      "sha256": "a75eaa78741fef2d630b13890832c4ba26a8173ce3c1a59c4d2469d35acf3838"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_112M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_112M.pt",
+      "size_bytes": 127131475,
+      "sha256": "e6d03cea9b29ef1892e983d8f07ecfac68120d6d4c303c2b5c63f1e3dbc92dc9"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_120M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_120M.pt",
+      "size_bytes": 127131475,
+      "sha256": "887b0877a474f36c2678f710f52cf9b2272729f87bb0d6410c2a01c6e186d5ac"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_128M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_128M.pt",
+      "size_bytes": 127131475,
+      "sha256": "5aa2174cd218baec56f65682bb33fb9839a6238b77442b6e6f0167aad2c8bc71"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_136M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_136M.pt",
+      "size_bytes": 127131475,
+      "sha256": "546e39f874ea47ccc8adbbaabbe77ce135b3307fd935e9624cbb7fdf8ab60db5"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_144M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_144M.pt",
+      "size_bytes": 127131475,
+      "sha256": "78e3f276f9e8dedf5ee72a54257c07375e074a1f7664b2eade3d67e0400e5d37"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_152M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_152M.pt",
+      "size_bytes": 127131475,
+      "sha256": "6536a198eeaa7b933178722c84dbfe9c89d0096d35533bd41147b0c42c66091f"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_160M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_160M.pt",
+      "size_bytes": 127131475,
+      "sha256": "e07c12bc2b81a7ea458172ffb4c277c0fe2ac8248ddcba8a725a7d23f5be4094"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_168M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_168M.pt",
+      "size_bytes": 127131475,
+      "sha256": "d51b95971d409ea31a67a8bc1d1e74879c275a538d12a23c721ccf551a77322b"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_16M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_16M.pt",
+      "size_bytes": 127131151,
+      "sha256": "e78bea4963b7944db3b49394a58d3b6c4f8e692927cc109df07fe14b4e3d3341"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_176M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_176M.pt",
+      "size_bytes": 127131475,
+      "sha256": "ca1ae18110e0876b4bc097b1fd0bc5b666b1f8f7d7f82ddd018ad2e687dc2774"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_184M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_184M.pt",
+      "size_bytes": 127131475,
+      "sha256": "0a5c3439aebe6c2269a3d6bb28b6853fc4342e2dc0d8715a110771469094c17e"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_192M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_192M.pt",
+      "size_bytes": 127131475,
+      "sha256": "9823624b5844f002db30debc4b10207759f082bc019747ab96cfefde5abdb6d0"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_200M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_200M.pt",
+      "size_bytes": 127131475,
+      "sha256": "7963ab629ae24a8f8800895c59c4cc33f96f81bcdfb18fc70288c36f2a157f7d"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_208M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_208M.pt",
+      "size_bytes": 127131475,
+      "sha256": "dbe798fd933643b8a1e2e850c56e1b1c5153cbb442f415d775897fbf9179084d"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_216M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_216M.pt",
+      "size_bytes": 127131475,
+      "sha256": "3be610b57b4a33a4ffed75fbb2106b0731b81685b9db7e0c6b835db557c61946"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_224M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_224M.pt",
+      "size_bytes": 127131475,
+      "sha256": "72bee032242ed8e1283ff8b5b42892a2df8f647d087dab504d0918d7fa6da2ec"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_232M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_232M.pt",
+      "size_bytes": 127131475,
+      "sha256": "f245233f8032eabe5d89c715a2f598858b06939d87c4e8bdef6d40e745d6d2b5"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_240M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_240M.pt",
+      "size_bytes": 127131475,
+      "sha256": "669787994f49b8d386d22b5a8d261d9886945037bcb6bf5712ac193cf20bdc96"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_248M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_248M.pt",
+      "size_bytes": 127131475,
+      "sha256": "54864580dfe0428ee4e0f2c470ccc6ccb2f5c4bd5f11603d385c1136ae2888f0"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_24M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_24M.pt",
+      "size_bytes": 127131151,
+      "sha256": "6e7946a6bf8abad745c2b634387831bf22c0e20a7ca9b015754c0a09d21d715e"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_256M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_256M.pt",
+      "size_bytes": 127131475,
+      "sha256": "871ee07b19efd4d4de997c9e3da412359c350af59b65297d050be418c235f241"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_264M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_264M.pt",
+      "size_bytes": 127131475,
+      "sha256": "3a47d7de26a27484ef4a9865d0af27766aed71eda86cf4f6160cf271bcc0d186"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_272M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_272M.pt",
+      "size_bytes": 127131475,
+      "sha256": "db958291a039077e4335a8f143160ea68fbc1b6d1bc6326c17d3521094bec160"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_280M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_280M.pt",
+      "size_bytes": 127131475,
+      "sha256": "d2fd846b7ded11759dd52861324e009c4a8f607b5b47ccd635afe1a796f199ae"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_288M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_288M.pt",
+      "size_bytes": 127131475,
+      "sha256": "428c1372dbada51fdb1585c4f707ff1785bf5999d1c40a47e2afd05913b49a56"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_296M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_296M.pt",
+      "size_bytes": 127131475,
+      "sha256": "966394a0dbf6694b968a8111a396a8c567335d529a6640f307f07e0ca1aef511"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_300M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_300M.pt",
+      "size_bytes": 127131475,
+      "sha256": "b5e5a8a6fe997edf9618297e3d4b1ce44683537ec438ebb665f1312c9cf2d87c"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_304M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_304M.pt",
+      "size_bytes": 127131475,
+      "sha256": "604a6faa36686b5ca9e71ce2a0dab677c67e76eb92f6b9cd8d4779198269fbef"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_312M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_312M.pt",
+      "size_bytes": 127131475,
+      "sha256": "7d7fba7eca6d42d9fb928e9e796995047ef5e81f5d7176c266f237e17600555c"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_320M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_320M.pt",
+      "size_bytes": 127131475,
+      "sha256": "397dace260592234a965bebc63e704059ecddb5a68f9763d42472d8e983d56c6"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_328M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_328M.pt",
+      "size_bytes": 127131475,
+      "sha256": "5fa0d6e8f774d8d68c804b9e435f45d1a7bb23b1d76b696b1b0cf274e7ae59a2"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_32M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_32M.pt",
+      "size_bytes": 127131151,
+      "sha256": "7af02b41dd4b033827b3d8075205b99d974d97d258d8ae40d434953bdc5f6f2d"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_336M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_336M.pt",
+      "size_bytes": 127131475,
+      "sha256": "073ad0100847caf58efbf9637d013884a91221d25770d235b438f256ad073149"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_344M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_344M.pt",
+      "size_bytes": 127131475,
+      "sha256": "67ce19f61a4c5c605908e5c7031d5b51c393e9efb53737ea93da08842fff7fcb"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_350M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_350M.pt",
+      "size_bytes": 127131475,
+      "sha256": "c8292f65e71d3ea4f9213e77af76b37e62ff2f0ba4978fe9e9ecb49be8116cf2"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_40M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_40M.pt",
+      "size_bytes": 127131151,
+      "sha256": "ccf9bda2c4bd5f5d1f35c3386bc303c0ad96050b3a3c3cbf464de03c232a5286"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_48M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_48M.pt",
+      "size_bytes": 127131151,
+      "sha256": "23027959cd2ba2b54d9ac801b26f529c5b59bc38d4c137562bc72f544fe08e43"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_56M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_56M.pt",
+      "size_bytes": 127131151,
+      "sha256": "c79cc82109290a150b3212a46be86ec6a0eb4d11ed2990a8b8f953178ea3ccb3"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_64M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_64M.pt",
+      "size_bytes": 127131151,
+      "sha256": "1dc147eb98faddc92dc5494dc12bd7da572031319ce602f384741aa2c0af120a"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_72M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_72M.pt",
+      "size_bytes": 127131151,
+      "sha256": "f6a11c81b02093507e16f146d2de6e0e5f99c37db93509a51cf650bbfa7d6efa"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_80M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_80M.pt",
+      "size_bytes": 127131151,
+      "sha256": "a741eaffaf7f76e83c700224b814020f962766a14b81fef831fd52a166c1ff44"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_88M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_88M.pt",
+      "size_bytes": 127131151,
+      "sha256": "2c2daef8a40cf44a03e9dad399d1d1a227177b98b6abe2a20e64e8255886c081"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_8M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_8M.pt",
+      "size_bytes": 127130827,
+      "sha256": "d9641cda4c1ba4ae386665acd4ce5e46a0a2f992d73d28947fde40201845cc62"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_96M.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/ema_96M.pt",
+      "size_bytes": 127131151,
+      "sha256": "b5c2f95f7c1eca913b07b39c8563736f18e65f4c49246c028a548922d1703d06"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/final.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/final.pt",
+      "size_bytes": 251593577,
+      "sha256": "0244a0825b874386266d585186aa9495bedd2f14e345f2f1995773e944b98a1d"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/latest.pt",
+      "local_rel": "track4_day2/stage_a1_mirror/latest.pt",
+      "size_bytes": 251594443,
+      "sha256": "875d127f9bda0c6e99edbf95f89fb44889c93e9d99c8b42ea4fb0c6fc5f3a462"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/metrics.jsonl",
+      "local_rel": "track4_day2/stage_a1_mirror/metrics.jsonl",
+      "size_bytes": 766909,
+      "sha256": "3ef4b6886e61ab499588d6c6498965e152ed1889e97bc6817bf6ba6c94ed992f"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/config.json",
+      "local_rel": "track4_day2/stage_a2_ladder/config.json",
+      "size_bytes": 4037,
+      "sha256": "265953e35bce38bf94f64f54ccc18c92df2bd8e62e83f7eef1114fb740f9e5ba"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_100M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_100M.pt",
+      "size_bytes": 127131475,
+      "sha256": "57acba1968f324eda15c1658c988f5cfc548602ccd8fc9b248706434b9302d2b"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_104M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_104M.pt",
+      "size_bytes": 127131475,
+      "sha256": "b64c914b94a1ba536549a10525d91e8c1945e8afe2b29410cd843a400a393589"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_112M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_112M.pt",
+      "size_bytes": 127131475,
+      "sha256": "94a7cfa2ecfbdf7c044f2709891f68ec2a1eee6ab3ce19acb4ced0a1796a2003"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_120M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_120M.pt",
+      "size_bytes": 127131475,
+      "sha256": "e0826387911604ab0c2060b0462ecf07798dd8213f307845f7be66c9e49650f4"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_128M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_128M.pt",
+      "size_bytes": 127131475,
+      "sha256": "e6562577dc8b1be2045df627d35cdba47b5681857d86192a0ef2f317e2ba7f81"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_136M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_136M.pt",
+      "size_bytes": 127131475,
+      "sha256": "bdeb59f35e44eea9302cb6a23acd6769149d9f9a9ae70e0722e030c528ad6656"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_144M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_144M.pt",
+      "size_bytes": 127131475,
+      "sha256": "7d1103489511edecc2ae4baf61157339556f284aea5126f408583cde7387e203"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_152M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_152M.pt",
+      "size_bytes": 127131475,
+      "sha256": "2f0635e73e950ddea770e6258c3478fcc6976f3892c047ef730dc8ed8ccae881"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_160M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_160M.pt",
+      "size_bytes": 127131475,
+      "sha256": "5fd9f8b7cc40f6715db9011c2d092799aa76a827642c735b2d5e808d62ef6ad7"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_168M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_168M.pt",
+      "size_bytes": 127131475,
+      "sha256": "6d94a676f41e147aea950601671194297f29b6b07d4125164f43e29eedc3f4c4"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_16M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_16M.pt",
+      "size_bytes": 127131151,
+      "sha256": "78ba8ddb9261a2d36691e2db9fa0ecbcf335ca7eecd325f8b693b01bc2794c8c"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_176M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_176M.pt",
+      "size_bytes": 127131475,
+      "sha256": "ac231cf8129a3e94561a4e19637127387572e59d57ea8f64313bb722f79207b1"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_184M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_184M.pt",
+      "size_bytes": 127131475,
+      "sha256": "5ac49a0cba7714c260fed065c945720188a941f9f7f8779d5dd6f7b972f4cd87"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_192M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_192M.pt",
+      "size_bytes": 127131475,
+      "sha256": "d48a3b4353dd0dd16665cf21a98dc758ed17a01e9795f5e93a2cd5718dcb4f86"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_200M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_200M.pt",
+      "size_bytes": 127131475,
+      "sha256": "2bd7fed21bae6bb8251d306050a7f788933b19d5da92b752134b9a63877dd778"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_208M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_208M.pt",
+      "size_bytes": 127131475,
+      "sha256": "75347cc2cac71d450659760abdbb1e8b2c95c9acad019e24cc3d4055d00baa46"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_216M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_216M.pt",
+      "size_bytes": 127131475,
+      "sha256": "05d11c7f0f4c0300e66d56c0d0e5ff698f665a6f99e8b12735c69ae996c4e22e"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_224M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_224M.pt",
+      "size_bytes": 127131475,
+      "sha256": "b5fe3df31bea20fb6bbc467e3f5793a8ac78f4ce8846e265dc745ab30e915d19"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_232M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_232M.pt",
+      "size_bytes": 127131475,
+      "sha256": "f396652bfff64b7dd971ec56ce0d49e44cf2dcde1dd6b36dc6daaca8e8eadca6"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_240M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_240M.pt",
+      "size_bytes": 127131475,
+      "sha256": "fc10c69edf98408b1cfae8d6f75b981a3f46116a829d3f84292cc26cd831bd4f"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_248M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_248M.pt",
+      "size_bytes": 127131475,
+      "sha256": "37a18a14c5d33d067c8c0bd5bc27ccc557165b3ec3dcb8ed335d9214b7fa559f"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_24M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_24M.pt",
+      "size_bytes": 127131151,
+      "sha256": "590ff5ffa883950353f05cb28247d1ebaca6630c9a500b1dc72ebcdaf724a0b5"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_256M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_256M.pt",
+      "size_bytes": 127131475,
+      "sha256": "e238113c98244325837c8fbc129d6d0f8ee8e9bb63e1b9f5cbafd077433643d1"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_264M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_264M.pt",
+      "size_bytes": 127131475,
+      "sha256": "299890a2efe580e7bb67c77fe118f9f871964772df86a0bc75f2496242c7183b"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_272M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_272M.pt",
+      "size_bytes": 127131475,
+      "sha256": "3287d130974d4bdc61ee4c71d589dd6f527bb9f32ef2f4640434fd75837fd6db"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_280M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_280M.pt",
+      "size_bytes": 127131475,
+      "sha256": "608b4c10f2a178fbb9c6b4e882c6a8b1caec62f7ac476822a9681b3910cfd67d"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_288M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_288M.pt",
+      "size_bytes": 127131475,
+      "sha256": "f3fc7f19946381cc5289511ebbd0838b731bedc57de8e6d43dc6e3f6fa8914c8"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_296M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_296M.pt",
+      "size_bytes": 127131475,
+      "sha256": "3cdf0c0d42cbe695d7c85578e14e9387930470389a62509943b39c3c9c13f3c1"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_300M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_300M.pt",
+      "size_bytes": 127131475,
+      "sha256": "7531622437d2ad826c3389f2e2939a04cb23df1695aebc7c301fbc854b6bca24"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_304M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_304M.pt",
+      "size_bytes": 127131475,
+      "sha256": "b607ed6589dfa49d15fa4e8aefae1318aa1a5b1b0217852df6c7b8fbdf188f17"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_312M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_312M.pt",
+      "size_bytes": 127131475,
+      "sha256": "ee516c36d13a14a84c934f010898fb31b52ea0a6c6781f80b602fb68d0c5c6f2"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_320M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_320M.pt",
+      "size_bytes": 127131475,
+      "sha256": "8d092136b8920d5909add93257772fe8f9d03ce60bf6d89395fe185766a3e712"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_328M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_328M.pt",
+      "size_bytes": 127131475,
+      "sha256": "2af60f88883e5026a56e5f33a574c62de3b0e6b11a438e89527e6055428f7d11"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_32M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_32M.pt",
+      "size_bytes": 127131151,
+      "sha256": "e5c80cadc1a5576e66d0faddc7690f90e882a643708fd3864153abee44277a8f"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_336M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_336M.pt",
+      "size_bytes": 127131475,
+      "sha256": "26cec038fe7b0189728efc615d65cace90c1c6f4653ec78ea184dfa90a8a57a7"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_344M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_344M.pt",
+      "size_bytes": 127131475,
+      "sha256": "08059f7e226b465b2d2563bb1ad5318470d64d956739884d5dc8c620528c20e2"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_350M.pt",
+      "size_bytes": 127131475,
+      "sha256": "dea767d07c6123cffe1924dcf211f5e6ae314965af62a253eda05a86f3c50a1d"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_40M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_40M.pt",
+      "size_bytes": 127131151,
+      "sha256": "8dc02921c527c220747dcc6ae186f59ac56034565635ece9b61912a68016dab7"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_48M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_48M.pt",
+      "size_bytes": 127131151,
+      "sha256": "2e5e27830c05d41e128ed8eea2f34f9477ad98f3983be8d036290a91b0dfd190"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_56M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_56M.pt",
+      "size_bytes": 127131151,
+      "sha256": "1e727d4059172b9630ea3cb4490319308ef6adb79cc572cdc5ce6d4360ca3d53"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_64M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_64M.pt",
+      "size_bytes": 127131151,
+      "sha256": "d44e60cbc09607e8f7a109cc9299537549cb3eee0f26026bd7009236cda28754"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_72M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_72M.pt",
+      "size_bytes": 127131151,
+      "sha256": "bcb35b093d56d5d27da5c452f895cbcbf91fcb524350801b8ff78d63eebc8d69"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_80M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_80M.pt",
+      "size_bytes": 127131151,
+      "sha256": "cf081b7099c78947446babf335f6aa1a730f44b7ecea8c51050c2c6e15601371"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_88M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_88M.pt",
+      "size_bytes": 127131151,
+      "sha256": "f86ca34c9f2bc24df1c4cd9b55bf282d6791ea6bef8c9829c80cc2ce99ed89ca"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_8M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_8M.pt",
+      "size_bytes": 127130827,
+      "sha256": "b4f0ddd9bb43dcba4f1edd1e2c634784ee4375da46d6fee75635b22760d1cea0"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_96M.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/ema_96M.pt",
+      "size_bytes": 127131151,
+      "sha256": "0f3d52e0ddc6e306df59de88cbfc21af8847f64169dd207059659f57d9c49f74"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/final.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/final.pt",
+      "size_bytes": 251593577,
+      "sha256": "d39e6b650440e1e0689c91d526cfe8532098d3abb99674679c874e944d28531a"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/latest.pt",
+      "local_rel": "track4_day2/stage_a2_ladder/latest.pt",
+      "size_bytes": 251594443,
+      "sha256": "3cd929f3f560c8d969570bfa455f4d5d60dcfe6b3c1eddeaab29de6bfdde894c"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/metrics.jsonl",
+      "local_rel": "track4_day2/stage_a2_ladder/metrics.jsonl",
+      "size_bytes": 1054866,
+      "sha256": "e07f7dae1c3ac9919adaf34075efb37e55b0170fead576d47c11c2f97b4fdf7c"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step0_w2_probe/w2_probe_summary.json",
+      "local_rel": "track4_day2/step0_w2_probe/w2_probe_summary.json",
+      "size_bytes": 44186,
+      "sha256": "61730a97654398c8d21d97e54d0c25ad52526a0f8c6106bc752480d9fb291db1"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step0_w2_probe.log",
+      "local_rel": "track4_day2/step0_w2_probe.log",
+      "size_bytes": 2708,
+      "sha256": "bcff7020b28940e9b7b2bfde3f18d1e6ad1ce1f0d11faf4db2e289c1f96d07d8"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step1_stage_a1.log",
+      "local_rel": "track4_day2/step1_stage_a1.log",
+      "size_bytes": 159099,
+      "sha256": "e60e6827eb77229936c9983cd596fd1322b456e3e9a3ecf01acc60cfdd4aa3bf"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step2_placement/place_vs_1000M.json",
+      "local_rel": "track4_day2/step2_placement/place_vs_1000M.json",
+      "size_bytes": 5856,
+      "sha256": "9115b377a0b7e87b2e35656d83313012f15bf48bd1cb4dc4f45f48ad2c194a41"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step2_placement/place_vs_2000M.json",
+      "local_rel": "track4_day2/step2_placement/place_vs_2000M.json",
+      "size_bytes": 5853,
+      "sha256": "b40f01951f3b8f23e4876e03c3018fff3c143018413f99a82199ad03f67ebce7"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step2_placement/place_vs_3000M.json",
+      "local_rel": "track4_day2/step2_placement/place_vs_3000M.json",
+      "size_bytes": 5759,
+      "sha256": "2e31063d1259a4bab0f5414bc4492d821a7616bed18a0333714ecf01f7e1aa57"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step2_placement/place_vs_500M.json",
+      "local_rel": "track4_day2/step2_placement/place_vs_500M.json",
+      "size_bytes": 5863,
+      "sha256": "ca5612492e354c8375cc0372a55054b38bc2a2c6360e0a16caae1ceba8e037ae"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step2_placement/vs_1000M.log",
+      "local_rel": "track4_day2/step2_placement/vs_1000M.log",
+      "size_bytes": 736,
+      "sha256": "b746b09ca84fe35edb029abd8e4a4cdf5d492d7a4acdf6c26d104f0085f62e0a"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step2_placement/vs_2000M.log",
+      "local_rel": "track4_day2/step2_placement/vs_2000M.log",
+      "size_bytes": 731,
+      "sha256": "d9accebc7d4ae317e3376be90dbe82e942744d8c176f8c030c11640955389e67"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step2_placement/vs_3000M.log",
+      "local_rel": "track4_day2/step2_placement/vs_3000M.log",
+      "size_bytes": 669,
+      "sha256": "c72e3b7ae0b4765035efb4493b214bbd638f56205b7c405f7a24ce57b5464fb4"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step2_placement/vs_500M.log",
+      "local_rel": "track4_day2/step2_placement/vs_500M.log",
+      "size_bytes": 736,
+      "sha256": "0915ad682571b7cbdde84d7fcc873bf5122d9faf26b3b0fd0ce3cc790d1490bc"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step3_exit_telemetry/exit_masked.log",
+      "local_rel": "track4_day2/step3_exit_telemetry/exit_masked.log",
+      "size_bytes": 667,
+      "sha256": "2ff921442bedc7850b62dddc24911471a9d2c0b9c1570e923221b7e62a80cc45"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step3_exit_telemetry/exit_masked_vs_3b.json",
+      "local_rel": "track4_day2/step3_exit_telemetry/exit_masked_vs_3b.json",
+      "size_bytes": 5808,
+      "sha256": "61a66fee9b4044484df58f945167117c3f21c9c82f7d1b803750aeda4d36f33d"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step3_exit_telemetry/exit_unmasked.log",
+      "local_rel": "track4_day2/step3_exit_telemetry/exit_unmasked.log",
+      "size_bytes": 670,
+      "sha256": "183c42f6de0fe5d552c807cf50871919dc6656d9268eb1706b5d54222288d22f"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step3_exit_telemetry/exit_unmasked_vs_3b.json",
+      "local_rel": "track4_day2/step3_exit_telemetry/exit_unmasked_vs_3b.json",
+      "size_bytes": 5806,
+      "sha256": "319ce2ae2eba9afe4a8e44555e0c41522cabff3c47defc7f046287196520d16f"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step3_stage_a2_try1.log",
+      "local_rel": "track4_day2/step3_stage_a2_try1.log",
+      "size_bytes": 239368,
+      "sha256": "4fdadfacce786b86fdb6d1bea56933c4d060dcddaa9b702f7f37052588bca576"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step4_oracle_gate/oracle_gate_summary.json",
+      "local_rel": "track4_day2/step4_oracle_gate/oracle_gate_summary.json",
+      "size_bytes": 8875,
+      "sha256": "011e3c3969a1c62f3c83bff378af8d4e778bd5bb3c0c5596c8681c1756cee23a"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/track4_4map_pilot/step4_oracle_gate.log",
+      "local_rel": "track4_day2/step4_oracle_gate.log",
+      "size_bytes": 651,
+      "sha256": "b691d66557737e41168bc5e3119b17ccbf5a6483a4135baabd7bd93393043a67"
+    }
+  ]
+}

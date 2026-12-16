@@ -1,0 +1,8 @@
+
+================ GATE U3: TRACK #4 (M4-SponII & ORACLE GATE) UNIT SUITE ================
+
+[CMD] Gate U3 (Track #4 M4-SponII & Oracle Gate unit suite):
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/bench_t34/verify_track3_4_unit.py --_internal-u3 --ckpt /ema_3000M.pt --threads 6 --u3-upg-rows 2000 --_internal-out /content/opt_pipeline_runs/step0/unit_gate_t34/gate_u3.json
+[OK] Gate U3 (Track #4 M4-SponII & Oracle Gate unit suite) (31.5s)
+
+[VERIFY TRACK 3+4 UNIT ALL PASS] saved /content/opt_pipeline_runs/step0/unit_gate_t34/verify_track3_4_unit_summary.json (31.6s)

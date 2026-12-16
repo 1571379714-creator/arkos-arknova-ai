@@ -1,0 +1,60 @@
+[TRACK4 RESUME] Loaded /content/opt_pipeline_runs/track4_4map_pilot/pipeline_state.json (elapsed=4.35h)
+
+[TRACK4 PPO] Step 1: Stage A1 4-Map Mirror (350M, forbid=build, pool=0.0):
+  /usr/bin/python3 /content/opt_pipeline/python/ppo/train_ppo.py --run-dir /content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror --seed 20400001 --threads 6 --map-pool plan3a,plan5a,plan6a,plan8a --num-pools 2 --envs-per-pool 2048 --horizon 32 --minibatch-size 2048 --epochs 1 --total-decisions 350000000 --schedule-decisions 350000000 --lr 0.0001 --lr-min 3e-05 --lr-warmup-updates 96 --ent-start 0.0085 --ent-end 0.0055 --ema-decay 0.994 --ema-init-updates 500 --pool-fraction 0.0 --use-obs-value --obs-val-coef 0.25 --obs-distill-weight 0.50 --obs-val-dropout 0.10 --save-milestones-m 100,200,300,350 --dev-seed-base 20261300 --fused-adam --compile-set-blocks --compile-hex-gnn --compile-trunks --compile-score-opts --pack-len-align 16 --init-from /ema_3000M.pt --forbid-upgrade-actions build --use-inc-aux --inc-aux-world-coef 0.15 --inc-aux-obs-coef 0.15 --inc-aux-pol-coef 0.0 --inc-aux-boot-weight 0.25 --inc-aux-boot-warmup-m 2.0
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=16 | total=967.63 MB | elapsed=4.85h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=24 | total=1937.70 MB | elapsed=5.35h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=31 | total=2786.54 MB | elapsed=5.85h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=38 | total=3635.37 MB | elapsed=6.35h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=45 | total=4484.20 MB | elapsed=6.86h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=53 | total=5454.28 MB | elapsed=7.36h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=57 | total=6057.99 MB | elapsed=7.54h
+
+[TRACK4 CMD] Step 2: Placement eval E_S_A1 vs M4 500M:
+  /usr/bin/python3 /content/opt_pipeline/python/ppo/eval_ladder.py --ckpt /content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_350M.pt --rungs /content/opt_pipeline_runs/ckpts/ema_500M.pt --deals 40 --seed-base 20261300 --map-pool plan3a,plan5a,plan6a,plan8a --threads 6 --out-json /content/opt_pipeline_runs/track4_4map_pilot/step2_placement/place_vs_500M.json
+[TRACK4 OK] Step 2: Placement eval E_S_A1 vs M4 500M (19.4s)
+[PLACEMENT] E_S_A1 vs M4 500M: WR=78.8% | paired_VP=+19.74
+
+[TRACK4 CMD] Step 2: Placement eval E_S_A1 vs M4 1000M:
+  /usr/bin/python3 /content/opt_pipeline/python/ppo/eval_ladder.py --ckpt /content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_350M.pt --rungs /content/opt_pipeline_runs/ckpts/ema_1000M.pt --deals 40 --seed-base 20261300 --map-pool plan3a,plan5a,plan6a,plan8a --threads 6 --out-json /content/opt_pipeline_runs/track4_4map_pilot/step2_placement/place_vs_1000M.json
+[TRACK4 OK] Step 2: Placement eval E_S_A1 vs M4 1000M (18.7s)
+[PLACEMENT] E_S_A1 vs M4 1000M: WR=60.0% | paired_VP=+10.51
+
+[TRACK4 CMD] Step 2: Placement eval E_S_A1 vs M4 2000M:
+  /usr/bin/python3 /content/opt_pipeline/python/ppo/eval_ladder.py --ckpt /content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_350M.pt --rungs /content/opt_pipeline_runs/ckpts/ema_2000M.pt --deals 40 --seed-base 20261300 --map-pool plan3a,plan5a,plan6a,plan8a --threads 6 --out-json /content/opt_pipeline_runs/track4_4map_pilot/step2_placement/place_vs_2000M.json
+[TRACK4 OK] Step 2: Placement eval E_S_A1 vs M4 2000M (18.4s)
+[PLACEMENT] E_S_A1 vs M4 2000M: WR=57.5% | paired_VP=+1.44
+
+[TRACK4 CMD] Step 2: Placement eval E_S_A1 vs M4 3000M:
+  /usr/bin/python3 /content/opt_pipeline/python/ppo/eval_ladder.py --ckpt /content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_350M.pt --rungs /ema_3000M.pt --deals 40 --seed-base 20261300 --map-pool plan3a,plan5a,plan6a,plan8a --threads 6 --out-json /content/opt_pipeline_runs/track4_4map_pilot/step2_placement/place_vs_3000M.json
+[TRACK4 OK] Step 2: Placement eval E_S_A1 vs M4 3000M (17.8s)
+[PLACEMENT] E_S_A1 vs M4 3000M: WR=45.0% | paired_VP=-1.89
+[PLACEMENT SELECTED] Stage A2 ladder = ['3000M'] (highest rung with WR >= 40%)
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=65 | total=6058.02 MB | elapsed=7.57h
+
+[TRACK4 PPO] Step 3 (try 1): Stage A2 4-Map Ladder (350M, rungs=['ema_3000M']):
+  /usr/bin/python3 /content/opt_pipeline/python/ppo/train_ppo.py --run-dir /content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder --seed 20410001 --threads 6 --map-pool plan3a,plan5a,plan6a,plan8a --num-pools 2 --envs-per-pool 2048 --horizon 32 --minibatch-size 2048 --epochs 1 --total-decisions 350000000 --schedule-decisions 350000000 --lr 6e-05 --lr-min 1.5e-05 --lr-warmup-updates 64 --ent-start 0.0055 --ent-end 0.004 --ema-decay 0.995 --ema-init-updates 1000 --pool-fraction 0.5 --use-obs-value --obs-val-coef 0.25 --obs-distill-weight 0.50 --obs-val-dropout 0.10 --save-milestones-m 100,200,300,350 --dev-seed-base 20261300 --fused-adam --compile-set-blocks --compile-hex-gnn --compile-trunks --compile-score-opts --pack-len-align 16 --init-from /content/opt_pipeline_runs/track4_4map_pilot/stage_a1_mirror/ema_350M.pt --forbid-upgrade-actions build --use-inc-aux --inc-aux-world-coef 0.15 --inc-aux-obs-coef 0.15 --inc-aux-pol-coef 0.0 --inc-aux-boot-weight 0.25 --inc-aux-boot-warmup-m 2.0 --opp-ladder-ckpts /ema_3000M.pt --opp-ladder-promote-wr 0.50 --opp-ladder-eval-every-m 50 --opp-ladder-eval-deals 50 --compile-opp --opp-ladder-demote-wr 0.32 --opp-ladder-demote-updates 40 --opp-ladder-demote-min-games 60
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=74 | total=6904.34 MB | elapsed=8.07h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=80 | total=7631.94 MB | elapsed=8.57h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=86 | total=8359.55 MB | elapsed=9.07h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=92 | total=9087.16 MB | elapsed=9.57h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=98 | total=9814.78 MB | elapsed=10.08h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=103 | total=10421.15 MB | elapsed=10.58h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=110 | total=11270.01 MB | elapsed=11.09h
+
+[TRACK4 CMD] Step 3 Exit Telemetry (masked E_S_A2 vs M4 3B):
+  /usr/bin/python3 /content/opt_pipeline/python/ppo/eval_ladder.py --ckpt /content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt --rungs /ema_3000M.pt --deals 50 --seed-base 20261300 --map-pool plan3a,plan5a,plan6a,plan8a --threads 6 --out-json /content/opt_pipeline_runs/track4_4map_pilot/step3_exit_telemetry/exit_masked_vs_3b.json
+[TRACK4 OK] Step 3 Exit Telemetry (masked E_S_A2 vs M4 3B) (18.0s)
+
+[TRACK4 CMD] Step 3 Exit Telemetry (unmasked E_S_A2 vs M4 3B):
+  /usr/bin/python3 /content/opt_pipeline/python/ppo/eval_ladder.py --ckpt /content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt --rungs /ema_3000M.pt --deals 50 --seed-base 20261300 --map-pool plan3a,plan5a,plan6a,plan8a --threads 6 --out-json /content/opt_pipeline_runs/track4_4map_pilot/step3_exit_telemetry/exit_unmasked_vs_3b.json --a-override-forbid-upgrades none
+[TRACK4 OK] Step 3 Exit Telemetry (unmasked E_S_A2 vs M4 3B) (17.2s)
+[STAGE A2 EXIT] masked vs 3B: WR=57.0% (+1.46 VP) | unmasked vs 3B: WR=27.0% (-14.45 VP), unmasked up_sponsors=0.0%
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=120 | total=12116.28 MB | elapsed=11.46h
+
+[TRACK4 CMD] Step 4: Hard Dev 20261300 Split-Det Oracle Gate:
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/track4_multi/eval_oracle_gate.py --ckpt-b /ema_3000M.pt --ckpt-s /content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt --maps plan3a,plan5a,plan6a,plan8a --n-deals 100 --seed-base 20261300 --k-sel 8 --k-eval 8 --threads 6 --terminal-anchor-mode 1 --out-json /content/opt_pipeline_runs/track4_4map_pilot/step4_oracle_gate/oracle_gate_summary.json --out-dir /content/opt_pipeline_runs/track4_4map_pilot/step4_oracle_gate --run-search-crosscheck --cuda-graph-policy
+[TRACK4 OK] Step 4: Hard Dev 20261300 Split-Det Oracle Gate (3514.3s)
+[BACKUP MANIFEST] /content/opt_pipeline_runs/track4_4map_pilot/backup_manifest.json | artifacts=122 | total=12116.29 MB | elapsed=12.44h
+
+[TRACK4 DAY 2 ORACLE GATE COMPLETE] VERDICT=HARD_STOP | delta_VP_port=+0.10 (p=0.8379) | true_deal=3.01 | standalone_WR=55.8% | unmasked_SponII=0.0%

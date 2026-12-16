@@ -1,0 +1,24 @@
+[ARKOS20 BACKUP MANIFEST] /content/opt_pipeline_runs/arkos20_proposal_b/backup_manifest.json | artifacts=1 | total=0.00 MB | elapsed=0.00h
+
+[ARKOS20 RUN] Step U-B0: Style-FiLM Pre-Flight Unit Gate:
+  /usr/bin/python3 -B /content/opt_pipeline/bench_free5/run_arkos20_style_proto.py --_internal-ub0 --rs-root /content/opt_pipeline --oracle-root /content/opt_pipeline_oracle --ckpt-pro5a /content/opt_pipeline_runs/arkos18_pro/arkos_1.8_map5a_pro_1b.pt --ckpt-es /content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt --map plan5a --style-cond-dim 64 --threads 10 --_internal-out /content/opt_pipeline_runs/arkos20_proposal_b/ub0_unit_report.json
+[ARKOS20 OK] Step U-B0: Style-FiLM Pre-Flight Unit Gate (6.4s)
+[ARKOS20 BACKUP MANIFEST] /content/opt_pipeline_runs/arkos20_proposal_b/backup_manifest.json | artifacts=2 | total=0.00 MB | elapsed=0.00h
+
+[ARKOS20 RUN] Step B0: Styled Dual-Teacher KL Warm-Start (z=1 Pro5A, z=2 E_S_A2):
+  /usr/bin/python3 -B /content/opt_pipeline/track4_free5/warmstart_w3_blend.py --ckpt-b /content/opt_pipeline_runs/arkos18_pro/arkos_1.8_map5a_pro_1b.pt --ckpt-s /content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt --maps plan5a --seed-base 20480000 --dev-seed-base 20261300 --dev-deals 25 --threads 10 --minibatch-size 2048 --style-cond-dim 64 --style-lr-mult 5 --out-ckpt /content/opt_pipeline_runs/arkos20_proposal_b/step0_b0_warmstart/arkos20_style_init.pt --out-json /content/opt_pipeline_runs/arkos20_proposal_b/step0_b0_warmstart/b0_summary.json
+[ARKOS20 OK] Step B0: Styled Dual-Teacher KL Warm-Start (z=1 Pro5A, z=2 E_S_A2) (234.4s)
+[ARKOS20 BACKUP MANIFEST] /content/opt_pipeline_runs/arkos20_proposal_b/backup_manifest.json | artifacts=4 | total=122.28 MB | elapsed=0.07h
+
+[ARKOS20 PPO] Step B1: Arkos 2.0 Style-FiLM PPO (80M, plan5a):
+  /usr/bin/python3 -B /content/opt_pipeline/python/ppo/train_ppo.py --init-from /content/opt_pipeline_runs/arkos20_proposal_b/step0_b0_warmstart/arkos20_style_init.pt --run-dir /content/opt_pipeline_runs/arkos20_proposal_b/step1_b1_ppo --map-pool plan5a --total-decisions 80000000 --schedule-decisions 80000000 --num-pools 2 --envs-per-pool 2048 --horizon 32 --minibatch-size 2048 --epochs 1 --lr 4e-05 --lr-min 1.2e-05 --lr-warmup-updates 48 --ent-start 0.0055 --ent-end 0.0040 --logit-z-coef 0.0015 --ema-decay 0.995 --ema-init-updates 600 --pool-fraction 0.50 --pool-start-decisions 0 --fixed-opp-ckpts /content/opt_pipeline_runs/arkos18_pro/arkos_1.8_map5a_pro_1b.pt,/content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt --fixed-opp-weights 50,50 --use-obs-value --obs-val-coef 0.25 --obs-distill-weight 0.50 --obs-val-dropout 0.10 --use-inc-aux --inc-aux-world-coef 0.15 --inc-aux-obs-coef 0.15 --inc-aux-pol-coef 0.0 --inc-aux-boot-weight 0.25 --free5-p-drop1-start 0,0.5,0,0,0 --free5-p-drop1-end 0,0.5,0,0,0 --free5-p-first-start 0,0,0,0,0 --free5-p-first-end 0,0,0,0,0 --free5-p-w2-start 0.0 --free5-p-w2-end 0.0 --free5-anneal-start-m 80.0 --free5-anneal-m 80.0 --free5-curr-cond-dim 0 --style-from-forbid-build --style-lr-mult 3 --save-every-m 25.0 --threads 10 --seed 20490001 --pack-len-align 16 --fused-adam --compile-set-blocks --compile-hex-gnn --compile-trunks --compile-score-opts --compile-opp --style-cond-dim 64 --upg-rkl-coef 0.0 --log-plasticity
+[ARKOS20 BACKUP MANIFEST] /content/opt_pipeline_runs/arkos20_proposal_b/backup_manifest.json | artifacts=11 | total=972.81 MB | elapsed=0.92h
+[ARKOS20 PPO OK] Step B1: Arkos 2.0 Style-FiLM PPO (80M, plan5a) (upd=810, dec=79,719,134, last_wr=0.46740331491712706, 3080.1s)
+[ARKOS20 BACKUP MANIFEST] /content/opt_pipeline_runs/arkos20_proposal_b/backup_manifest.json | artifacts=11 | total=972.81 MB | elapsed=0.93h
+
+[ARKOS20 RUN] Step B2: Pre-Committed Falsification Gates B-1/B-2/B-3:
+  /usr/bin/python3 -B /content/opt_pipeline/bench_free5/run_arkos20_style_proto.py --_internal-b2 --rs-root /content/opt_pipeline --oracle-root /content/opt_pipeline_oracle --_internal-cand-ckpt /content/opt_pipeline_runs/arkos20_proposal_b/step1_b1_ppo/final.pt --ckpt-pro5a /content/opt_pipeline_runs/arkos18_pro/arkos_1.8_map5a_pro_1b.pt --ckpt-omni /content/opt_pipeline_runs/arkos18_pro/arkos_1.8_omni_3b.pt --ckpt-es /content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt --map plan5a --dev-seed 20261300 --b2-deals 50 --threads 10 --_internal-out /content/opt_pipeline_runs/arkos20_proposal_b/b2_falsification_summary.json
+[ARKOS20 OK] Step B2: Pre-Committed Falsification Gates B-1/B-2/B-3 (47.6s)
+[ARKOS20 BACKUP MANIFEST] /content/opt_pipeline_runs/arkos20_proposal_b/backup_manifest.json | artifacts=12 | total=972.82 MB | elapsed=0.94h
+
+[ARKOS20 PROPOSAL B COMPLETE] verdict=FAIL_NO_SUFFICIENT_SEPARATION_NEEDS_DEEPER_ARCH | summary=/content/opt_pipeline_runs/arkos20_proposal_b/b2_falsification_summary.json

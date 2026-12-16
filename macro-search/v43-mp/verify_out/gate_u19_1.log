@@ -1,0 +1,7 @@
+  [U19-1 PASS] 2P_marine_draft_plan11: batches=16 cands=4 best=0.6701
+  [U19-1 PASS] 2P_base_nodraft_map0: batches=8 cands=4 best=0.6282
+  [U19-1 PASS] 3P_marine_draft_plan11: batches=9 cands=4 best=0.8104
+  [U19-1 PASS] 3P_base_nodraft_plan1a: batches=8 cands=4 best=0.7609
+  [U19-1 PASS] 4P_marine_draft_plan11: batches=10 cands=4 best=0.8733
+  [U19-1 PASS] 4P_marine_nodraft_plana: batches=10 cands=4 best=0.8998
+[GATE U19-1 ALL PASS]

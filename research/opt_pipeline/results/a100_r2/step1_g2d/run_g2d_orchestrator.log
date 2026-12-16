@@ -1,0 +1,7 @@
+
+[TRACK3 CMD] Step 0: G2d (mode=0 + pub_v2 + packed vs v4.1, Dev 20261300):
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/bench_t34/run_track3_pipeline.py --_internal-g2d --ckpt /ema_3000M.pt --g2d-deals 50 --dev-seed 20261300 --threads 6 --shared-a100 --cuda-graph-policy --_internal-out /content/opt_pipeline_runs/step1_g2d/g2d_summary.json
+[TRACK3 OK] Step 0: G2d (mode=0 + pub_v2 + packed vs v4.1, Dev 20261300) (4625.4s)
+[BACKUP MANIFEST] /content/opt_pipeline_runs/step1_g2d/backup_manifest.json | artifacts=5 | total=0.02 MB | elapsed=1.28h
+[BACKUP MANIFEST] /content/opt_pipeline_runs/step1_g2d/backup_manifest.json | artifacts=5 | total=0.02 MB | elapsed=1.28h
+[TRACK3 PIPELINE COMPLETE] state saved to /content/opt_pipeline_runs/step1_g2d/pipeline_state.json

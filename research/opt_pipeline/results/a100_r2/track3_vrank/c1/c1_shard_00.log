@@ -1,0 +1,2 @@
+[SHARD 0000] games=250 pairs=17042 (t8=9379, leaf=7663) decisive=18.7% trunc=0/11092 sub_mis=0 size=9.1MB elapsed=1104.72s
+[COLLECT DONE] stage=c1 games=250 pairs=17042 (9.12 MB) trunc_rate=0.000% sub_mis=0 peak_vram=0.989GiB elapsed=1108.14s

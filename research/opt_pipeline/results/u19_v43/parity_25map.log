@@ -1,0 +1,27 @@
+[25-MAP PARITY] Starting 25 maps x 2 games = 50 games (workers=8)...
+  [PASS] plan6   | games= 2/ 2 | steps=  1092 | obs_chk=  471 max_diff=0.0e+00 | bid=[32] | bldg= 109 ani= 40 sp= 11 brk= 26 harb=0/0 sell=0 out=0 pre=0 | 1.1s
+  [PASS] plan5   | games= 2/ 2 | steps=  1078 | obs_chk=  606 max_diff=0.0e+00 | bid=[31] | bldg= 114 ani= 32 sp= 16 brk= 26 harb=0/0 sell=0 out=0 pre=0 | 1.1s
+  [PASS] plan2   | games= 2/ 2 | steps=  1244 | obs_chk=  674 max_diff=0.0e+00 | bid=[28] | bldg= 109 ani= 39 sp= 23 brk= 30 harb=0/0 sell=0 out=6 pre=0 | 1.3s
+  [PASS] map0    | games= 2/ 2 | steps=  1157 | obs_chk=  738 max_diff=0.0e+00 | bid=[26] | bldg= 107 ani= 33 sp= 11 brk= 30 harb=0/0 sell=0 out=0 pre=0 | 1.3s
+  [PASS] plan7   | games= 2/ 2 | steps=  1248 | obs_chk=  771 max_diff=0.0e+00 | bid=[33] | bldg= 119 ani= 35 sp=  6 brk= 35 harb=0/0 sell=0 out=0 pre=0 | 1.3s
+  [PASS] plan1   | games= 2/ 2 | steps=  1394 | obs_chk=  729 max_diff=0.0e+00 | bid=[27] | bldg= 117 ani= 32 sp= 18 brk= 36 harb=0/0 sell=0 out=0 pre=0 | 1.4s
+  [PASS] plan3   | games= 2/ 2 | steps=  1303 | obs_chk=  747 max_diff=0.0e+00 | bid=[29] | bldg= 118 ani= 38 sp= 10 brk= 35 harb=0/0 sell=0 out=0 pre=0 | 1.4s
+  [PASS] plan4   | games= 2/ 2 | steps=  1617 | obs_chk=  994 max_diff=0.0e+00 | bid=[30] | bldg= 126 ani= 25 sp= 18 brk= 47 harb=68/129 sell=34 out=0 pre=0 | 1.8s
+  [PASS] plana   | games= 2/ 2 | steps=  1241 | obs_chk=  692 max_diff=0.0e+00 | bid=[35] | bldg= 124 ani= 44 sp= 20 brk= 35 harb=0/0 sell=0 out=0 pre=2 | 1.3s
+  [PASS] plan8   | games= 2/ 2 | steps=  1192 | obs_chk=  602 max_diff=0.0e+00 | bid=[34] | bldg= 133 ani= 25 sp= 22 brk= 33 harb=0/0 sell=0 out=0 pre=0 | 1.4s
+  [PASS] plan2a  | games= 2/ 2 | steps=  1311 | obs_chk=  668 max_diff=0.0e+00 | bid=[37] | bldg= 122 ani= 33 sp= 11 brk= 35 harb=0/0 sell=0 out=3 pre=0 | 1.3s
+  [PASS] plan5a  | games= 2/ 2 | steps=  1261 | obs_chk=  625 max_diff=0.0e+00 | bid=[40] | bldg= 117 ani= 24 sp= 20 brk= 30 harb=0/0 sell=0 out=0 pre=0 | 1.4s
+  [PASS] plan1a  | games= 2/ 2 | steps=  1422 | obs_chk=  807 max_diff=0.0e+00 | bid=[36] | bldg= 101 ani= 38 sp= 30 brk= 33 harb=0/0 sell=0 out=0 pre=0 | 1.5s
+  [PASS] plan3a  | games= 2/ 2 | steps=  1298 | obs_chk=  636 max_diff=0.0e+00 | bid=[38] | bldg= 129 ani= 27 sp= 21 brk= 36 harb=0/0 sell=0 out=0 pre=0 | 1.6s
+  [PASS] plan4a  | games= 2/ 2 | steps=  1751 | obs_chk=  898 max_diff=0.0e+00 | bid=[39] | bldg= 117 ani= 43 sp= 26 brk= 43 harb=96/170 sell=46 out=0 pre=0 | 1.9s
+  [PASS] plan6a  | games= 2/ 2 | steps=  1329 | obs_chk=  712 max_diff=0.0e+00 | bid=[41] | bldg= 131 ani= 36 sp= 16 brk= 32 harb=0/0 sell=0 out=0 pre=0 | 1.6s
+  [PASS] plan8a  | games= 2/ 2 | steps=  1193 | obs_chk=  694 max_diff=0.0e+00 | bid=[43] | bldg= 115 ani= 46 sp= 15 brk= 25 harb=0/0 sell=0 out=0 pre=0 | 1.2s
+  [PASS] plan7a  | games= 2/ 2 | steps=  1376 | obs_chk=  742 max_diff=0.0e+00 | bid=[42] | bldg= 121 ani= 39 sp= 13 brk= 38 harb=0/0 sell=0 out=0 pre=0 | 1.4s
+  [PASS] plant1  | games= 2/ 2 | steps=  1179 | obs_chk=  664 max_diff=0.0e+00 | bid=[44] | bldg= 119 ani= 39 sp= 10 brk= 31 harb=0/0 sell=0 out=0 pre=0 | 1.3s
+  [PASS] plan9   | games= 2/ 2 | steps=  1167 | obs_chk=  590 max_diff=0.0e+00 | bid=[45] | bldg= 125 ani= 44 sp= 20 brk= 29 harb=0/0 sell=0 out=0 pre=0 | 0.3s
+  [PASS] plan10  | games= 2/ 2 | steps=  1202 | obs_chk=  666 max_diff=0.0e+00 | bid=[46] | bldg= 138 ani= 43 sp= 25 brk= 28 harb=0/0 sell=0 out=0 pre=0 | 0.3s
+  [PASS] plan12  | games= 2/ 2 | steps=  1125 | obs_chk=  656 max_diff=0.0e+00 | bid=[48] | bldg= 100 ani= 40 sp= 12 brk= 31 harb=0/0 sell=0 out=0 pre=0 | 0.1s
+  [PASS] plan11  | games= 2/ 2 | steps=  1494 | obs_chk=  862 max_diff=0.0e+00 | bid=[47] | bldg= 128 ani= 40 sp= 15 brk= 44 harb=0/0 sell=0 out=0 pre=0 | 0.7s
+  [PASS] plan13  | games= 2/ 2 | steps=  1548 | obs_chk=  961 max_diff=0.0e+00 | bid=[49] | bldg= 103 ani= 43 sp= 10 brk= 31 harb=0/0 sell=0 out=0 pre=2 | 0.5s
+  [PASS] plan14  | games= 2/ 2 | steps=  1290 | obs_chk=  800 max_diff=0.0e+00 | bid=[50] | bldg= 113 ani= 38 sp= 20 brk= 34 harb=0/0 sell=0 out=0 pre=0 | 0.3s
+  [EXP AUDIT] plant1: db_unlock=0 db_used=0 dev_claims=8

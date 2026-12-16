@@ -1,0 +1,17 @@
+[25-MAP PARITY] Starting 7 maps x 8 games = 56 games (workers=8)...
+  [PASS] plant1  | games= 8/ 8 | steps=  4895 | obs_chk= 1009 max_diff=0.0e+00 | bid=[44] | bldg= 465 ani=162 sp= 66 brk=126 harb=0/0 sell=0 out=0 pre=0 | 4.4s
+  [PASS] plan14  | games= 8/ 8 | steps=  4824 | obs_chk=  990 max_diff=0.0e+00 | bid=[50] | bldg= 457 ani=155 sp= 81 brk=111 harb=0/0 sell=0 out=0 pre=0 | 4.5s
+  [PASS] plan12  | games= 8/ 8 | steps=  4919 | obs_chk=  959 max_diff=0.0e+00 | bid=[48] | bldg= 465 ani=163 sp= 73 brk=129 harb=0/0 sell=0 out=0 pre=0 | 4.5s
+  [PASS] plan10  | games= 8/ 8 | steps=  5361 | obs_chk= 1042 max_diff=0.0e+00 | bid=[46] | bldg= 447 ani=175 sp= 88 brk=130 harb=0/0 sell=0 out=0 pre=0 | 5.0s
+  [PASS] plan9   | games= 8/ 8 | steps=  5392 | obs_chk= 1127 max_diff=0.0e+00 | bid=[45] | bldg= 474 ani=141 sp= 69 brk=136 harb=0/0 sell=0 out=0 pre=0 | 5.2s
+  [PASS] plan11  | games= 8/ 8 | steps=  5784 | obs_chk= 1064 max_diff=0.0e+00 | bid=[47] | bldg= 486 ani=147 sp= 71 brk=148 harb=0/0 sell=0 out=0 pre=0 | 5.5s
+  [PASS] plan13  | games= 8/ 8 | steps=  6523 | obs_chk= 1118 max_diff=0.0e+00 | bid=[49] | bldg= 463 ani=144 sp= 65 brk=128 harb=0/0 sell=0 out=0 pre=8 | 6.0s
+  [EXP AUDIT] plant1: db_unlock=2 db_used=27 dev_claims=32
+  [EXP AUDIT] plan9 : cont_frames=22 claimed=22 dev_claims=0
+  [EXP AUDIT] plan10: dig_frames=45 ani_frames=26 rescued=25
+  [EXP AUDIT] plan11: store_frames=48 max_stored=1 ret_taken=44 5upg=1
+  [EXP AUDIT] plan12: ai_power_boosted=7391 dev_claims=32
+  [EXP AUDIT] plan13: prebuilt=8 region_opts=1690 dev_claims=0
+  [EXP AUDIT] plan14: setup_pub=8 free_people=20 shark=29
+
+[25-MAP PARITY ALL PASS!] maps=7/7 | games=56 | decisions=37,698 | obs_checks=7,309 | max_obs_diff=0.00e+00 | elapsed=6.0s

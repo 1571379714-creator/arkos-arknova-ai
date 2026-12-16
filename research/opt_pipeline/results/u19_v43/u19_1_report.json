@@ -1,0 +1,110 @@
+{
+  "status": "PASS",
+  "arknova_rs_file": "/root/arknova-rs-u19-v43/pylibs/arknova_rs/__init__.py",
+  "cases_verified": 6,
+  "cases": [
+    {
+      "case": "2P_marine_draft_plan11",
+      "n_players": 2,
+      "ruleset": "marine",
+      "marine_draft": true,
+      "seat_maps": [
+        "plan11",
+        "plan5a"
+      ],
+      "steps_to_turn": 28,
+      "batches": 16,
+      "saw_priv": true,
+      "frame_kind": "turn",
+      "n_cands": 4,
+      "best_score": 0.67015
+    },
+    {
+      "case": "2P_base_nodraft_map0",
+      "n_players": 2,
+      "ruleset": "base",
+      "marine_draft": false,
+      "seat_maps": [
+        "map0",
+        "map0"
+      ],
+      "steps_to_turn": 29,
+      "batches": 8,
+      "saw_priv": true,
+      "frame_kind": "turn",
+      "n_cands": 4,
+      "best_score": 0.62824
+    },
+    {
+      "case": "3P_marine_draft_plan11",
+      "n_players": 3,
+      "ruleset": "marine",
+      "marine_draft": true,
+      "seat_maps": [
+        "plan11",
+        "plan5a",
+        "map0"
+      ],
+      "steps_to_turn": 29,
+      "batches": 9,
+      "saw_priv": true,
+      "frame_kind": "turn",
+      "n_cands": 4,
+      "best_score": 0.8104
+    },
+    {
+      "case": "3P_base_nodraft_plan1a",
+      "n_players": 3,
+      "ruleset": "base",
+      "marine_draft": false,
+      "seat_maps": [
+        "plan1a",
+        "plan1a",
+        "plan1a"
+      ],
+      "steps_to_turn": 28,
+      "batches": 8,
+      "saw_priv": true,
+      "frame_kind": "turn",
+      "n_cands": 4,
+      "best_score": 0.76088
+    },
+    {
+      "case": "4P_marine_draft_plan11",
+      "n_players": 4,
+      "ruleset": "marine",
+      "marine_draft": true,
+      "seat_maps": [
+        "plan11",
+        "plan3a",
+        "plan6a",
+        "plan8a"
+      ],
+      "steps_to_turn": 28,
+      "batches": 10,
+      "saw_priv": true,
+      "frame_kind": "turn",
+      "n_cands": 4,
+      "best_score": 0.87328
+    },
+    {
+      "case": "4P_marine_nodraft_plana",
+      "n_players": 4,
+      "ruleset": "marine",
+      "marine_draft": false,
+      "seat_maps": [
+        "plana",
+        "plana",
+        "plana",
+        "plana"
+      ],
+      "steps_to_turn": 28,
+      "batches": 10,
+      "saw_priv": true,
+      "frame_kind": "turn",
+      "n_cands": 4,
+      "best_score": 0.89985
+    }
+  ],
+  "elapsed_s": 0.14
+}

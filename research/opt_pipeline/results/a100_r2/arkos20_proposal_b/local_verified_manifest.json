@@ -1,0 +1,71 @@
+{
+  "verified_at_utc": "2026-12-14T20:16:54Z",
+  "f_free_gib": 12.222,
+  "artifacts": [
+    {
+      "rel_path": "ub0_unit_report.json",
+      "bytes": 1055,
+      "sha256": "56aa9eb43d3975493e7485aa55f2da741c137c67653f508044ff966512f07c76"
+    },
+    {
+      "rel_path": "step_ub0.log",
+      "bytes": 919,
+      "sha256": "858821396f4538430c871b346fe3bd891ad529face6f9074db372c440bc95301"
+    },
+    {
+      "rel_path": "step0_b0_warmstart/b0_summary.json",
+      "bytes": 4336,
+      "sha256": "7efb8174834c51cff0d281185e3045d8694131e2eafc649c79e723b9987faab9"
+    },
+    {
+      "rel_path": "step0_b0.log",
+      "bytes": 1077,
+      "sha256": "055b8381938582b65dbfc2be0f392e5cc73a87f63a1c964841d6605086c4431d"
+    },
+    {
+      "rel_path": "step1_b1_ppo/config.json",
+      "bytes": 4674,
+      "sha256": "029697d5dfb7b9323f4960d1952d676b61ed86561705af551ff6c3ad3c18141e"
+    },
+    {
+      "rel_path": "step1_b1_ppo/metrics.jsonl",
+      "bytes": 290470,
+      "sha256": "0e682654253c1e4400584d2765581e0b1852f692d808d2db1ecfe2e3fea861b9"
+    },
+    {
+      "rel_path": "step1_b1_ppo/final.pt",
+      "bytes": 253471806,
+      "sha256": "b2f60d143e1102d3fea04188ae2212c5a9ce0abace03232b7d76e39fac8a2a41"
+    },
+    {
+      "rel_path": "step1_b1_ppo.log",
+      "bytes": 61255,
+      "sha256": "ee2d0da787210ededf1f75bdf3b3ed44756f6506d439c129d9373d820d398126"
+    },
+    {
+      "rel_path": "b2_falsification_summary.json",
+      "bytes": 12559,
+      "sha256": "e835e021bb3065a10096c9671c28d01e7cfddb5a5a907beb41486d11dbba3eed"
+    },
+    {
+      "rel_path": "step2_b2_falsification.log",
+      "bytes": 440,
+      "sha256": "a202d16f5dc331b5c423db5ed022e08a0800fbcb8a26a89001dd4655ab31c97d"
+    },
+    {
+      "rel_path": "pipeline_state.json",
+      "bytes": 5543,
+      "sha256": "4e890595694eee7a8cd5613cbff80f0bedcf7b85dcea476ba7db75403556771c"
+    },
+    {
+      "rel_path": "backup_manifest.json",
+      "bytes": 3903,
+      "sha256": "45cfbfd1cebb0d796c5ad7f053abcb7466489e32389629e6d948b6d4a7826c8d"
+    },
+    {
+      "rel_path": "run_arkos20_style_proto.log",
+      "bytes": 4825,
+      "sha256": "52356260ccfcd157245c3011a5f79c6c2630d595007161784e91c37ae7b272b2"
+    }
+  ]
+}

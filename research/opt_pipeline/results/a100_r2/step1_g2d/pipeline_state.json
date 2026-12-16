@@ -1,0 +1,30 @@
+{
+  "pipeline": "track3_day1_vrank_m4",
+  "runtime_start_epoch": 1797202430.1887317,
+  "ckpt": "/ema_3000M.pt",
+  "vobs_ckpt": "/content/research_opt_runs/ckpts/ema_3000M_vobs_dev.pt",
+  "dev_seed": 20261300,
+  "collect_seed_base": 20310000,
+  "threads": 6,
+  "shared_a100": true,
+  "locked_terminal_anchor_mode": 1,
+  "completed_shards": [],
+  "steps": {
+    "g2d": {
+      "status": "PASS",
+      "wr": 0.515,
+      "wr_ci95": [
+        0.4217,
+        0.6083
+      ],
+      "paired_vp": 0.57,
+      "paired_se": 1.4775,
+      "paired_p": 0.699658,
+      "locked_terminal_anchor_mode": 1,
+      "summary_path": "/content/opt_pipeline_runs/step1_g2d/g2d_summary.json"
+    }
+  },
+  "status": "COMPLETE",
+  "updated_at_utc": "2026-12-14T00:10:55Z",
+  "runtime_elapsed_h": 1.285
+}

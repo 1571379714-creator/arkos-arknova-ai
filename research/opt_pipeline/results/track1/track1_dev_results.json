@@ -1,0 +1,1913 @@
+{
+  "G1_M4_3B_10map_v41_Titan_vs_Greedy": {
+    "n_deals": 30,
+    "n_games": 60,
+    "wins": 54,
+    "losses": 6,
+    "ties": 0,
+    "failed": 0,
+    "truncated": 0,
+    "win_rate": 0.9,
+    "wr_ci95_lo": 0.8272074274345957,
+    "wr_ci95_hi": 0.9727925725654043,
+    "p_wr": 4.752965381962586e-27,
+    "paired_vp": 25.016666666666666,
+    "se_vp": 1.9218171676966673,
+    "vp_ci95_lo": 21.2499050179812,
+    "vp_ci95_hi": 28.783428315352133,
+    "t_vp": 13.017193876277831,
+    "p_vp": 9.769556556206524e-39,
+    "audit": {
+      "avg_vp": 20.32,
+      "avg_turns": 30.85,
+      "enc_sizes_avg": [
+        1.67,
+        3.88,
+        1.23,
+        0.63,
+        0.0
+      ],
+      "pavilion_avg": 7.4,
+      "pavilion_share": 0.348,
+      "kiosk_avg": 4.28,
+      "special_avg": 2.17,
+      "upgrade_rates": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0
+      ],
+      "up_sponsors": 0.0,
+      "animals_avg": 9.23,
+      "sponsors_avg": 5.07,
+      "projects_avg": 2.9,
+      "greedy_share_cards": null,
+      "rhythm": {
+        "t10_appeal": 9.77,
+        "t10_cons": 0.37,
+        "bk2_turn": 12.75,
+        "bk2_appeal": 14.23,
+        "bk2_cons": 1.07,
+        "first_proj_turn": 15.43,
+        "first_upg_turn": 6.17
+      }
+    },
+    "by_map": {
+      "map0": {
+        "games": 6,
+        "wins": 5,
+        "losses": 1,
+        "ties": 0,
+        "win_rate": 0.8333,
+        "vp_margin": 19.83
+      },
+      "plan1a": {
+        "games": 6,
+        "wins": 5,
+        "losses": 1,
+        "ties": 0,
+        "win_rate": 0.8333,
+        "vp_margin": 18.33
+      },
+      "plan2a": {
+        "games": 6,
+        "wins": 5,
+        "losses": 1,
+        "ties": 0,
+        "win_rate": 0.8333,
+        "vp_margin": 30.83
+      },
+      "plan3a": {
+        "games": 6,
+        "wins": 6,
+        "losses": 0,
+        "ties": 0,
+        "win_rate": 1.0,
+        "vp_margin": 29.33
+      },
+      "plan4a": {
+        "games": 6,
+        "wins": 6,
+        "losses": 0,
+        "ties": 0,
+        "win_rate": 1.0,
+        "vp_margin": 25.83
+      },
+      "plan5a": {
+        "games": 6,
+        "wins": 6,
+        "losses": 0,
+        "ties": 0,
+        "win_rate": 1.0,
+        "vp_margin": 37.5
+      },
+      "plan6a": {
+        "games": 6,
+        "wins": 5,
+        "losses": 1,
+        "ties": 0,
+        "win_rate": 0.8333,
+        "vp_margin": 16.33
+      },
+      "plan7a": {
+        "games": 6,
+        "wins": 5,
+        "losses": 1,
+        "ties": 0,
+        "win_rate": 0.8333,
+        "vp_margin": 21.83
+      },
+      "plan8a": {
+        "games": 6,
+        "wins": 6,
+        "losses": 0,
+        "ties": 0,
+        "win_rate": 1.0,
+        "vp_margin": 27.33
+      },
+      "plana": {
+        "games": 6,
+        "wins": 5,
+        "losses": 1,
+        "ties": 0,
+        "win_rate": 0.8333,
+        "vp_margin": 23.0
+      }
+    },
+    "elapsed_s": 1868.92,
+    "s_per_game": 31.1487,
+    "a_ms_per_dec": 173.223,
+    "a_nn_fwd_per_dec": 9086.29,
+    "a_pol_states": 95719788,
+    "a_val_states": 1757913,
+    "a_pv_states": 0,
+    "a_avg_bs": 1213.8,
+    "a_gpu_s": 1193.08,
+    "b_gpu_s": 8.47,
+    "rust_s": 665.33,
+    "use_packed_obs": false,
+    "terminal_anchor_mode_a": 0,
+    "use_public_info_v2_a": false,
+    "telemetry": {
+      "decisions_a": 10728,
+      "searches_a": 4582,
+      "verified_a": 2793,
+      "overrides_a": 1092,
+      "terminal_leaf_pct": 31.6,
+      "avg_rollout_steps": 83.4,
+      "by_frame_a": {
+        "ab_hunter": [
+          21,
+          19,
+          2
+        ],
+        "marine_trade": [
+          14,
+          5,
+          0
+        ],
+        "marine_take_in_range": [
+          58,
+          39,
+          7
+        ],
+        "sponsors_extra_before": [
+          103,
+          56,
+          10
+        ],
+        "cards_variant_clever": [
+          69,
+          23,
+          5
+        ],
+        "extra_action": [
+          37,
+          11,
+          3
+        ],
+        "discard_hand": [
+          537,
+          452,
+          103
+        ],
+        "ab_sun": [
+          114,
+          96,
+          16
+        ],
+        "marine_digging": [
+          96,
+          73,
+          16
+        ],
+        "ab_pouch": [
+          10,
+          8,
+          2
+        ],
+        "marine_university_search": [
+          37,
+          8,
+          0
+        ],
+        "ab_pilfer_pick": [
+          2,
+          0,
+          0
+        ],
+        "act_build": [
+          919,
+          706,
+          156
+        ],
+        "act_association": [
+          691,
+          293,
+          88
+        ],
+        "ab_pick": [
+          28,
+          24,
+          3
+        ],
+        "marine_project_reward_order": [
+          243,
+          0,
+          0
+        ],
+        "token": [
+          526,
+          0,
+          0
+        ],
+        "marine_sponsor_expand": [
+          2,
+          1,
+          0
+        ],
+        "multiplier_repeat": [
+          13,
+          1,
+          0
+        ],
+        "archaeologist_bonus": [
+          5,
+          3,
+          1
+        ],
+        "conservation_tile": [
+          159,
+          93,
+          15
+        ],
+        "marine_shark_attack": [
+          10,
+          9,
+          2
+        ],
+        "marine_mark": [
+          71,
+          64,
+          16
+        ],
+        "free_build": [
+          383,
+          330,
+          107
+        ],
+        "marine_sawing": [
+          10,
+          9,
+          3
+        ],
+        "marine_sponsor_donate": [
+          8,
+          0,
+          0
+        ],
+        "marine_sponsor_pets": [
+          1,
+          1,
+          0
+        ],
+        "marine_sponsor_expedition": [
+          20,
+          7,
+          1
+        ],
+        "turn": [
+          1851,
+          563,
+          172
+        ],
+        "take_card": [
+          274,
+          173,
+          44
+        ],
+        "paid_sponsor": [
+          44,
+          18,
+          1
+        ],
+        "marine_glide_reward": [
+          11,
+          7,
+          2
+        ],
+        "sponsors_extra_after": [
+          63,
+          34,
+          10
+        ],
+        "ab_pilfer": [
+          17,
+          6,
+          1
+        ],
+        "marine_sponsor_waza": [
+          1,
+          1,
+          0
+        ],
+        "ab_project": [
+          5,
+          2,
+          0
+        ],
+        "act_animals": [
+          560,
+          425,
+          105
+        ],
+        "discard_final": [
+          60,
+          22,
+          2
+        ],
+        "setup_keep": [
+          60,
+          49,
+          14
+        ],
+        "marine_pouch": [
+          32,
+          22,
+          5
+        ],
+        "marine_reconstruct_lift": [
+          17,
+          17,
+          12
+        ],
+        "clever": [
+          99,
+          55,
+          11
+        ],
+        "marine_glide": [
+          20,
+          4,
+          1
+        ],
+        "marine_adapt": [
+          19,
+          13,
+          0
+        ],
+        "marine_scuba": [
+          8,
+          5,
+          1
+        ],
+        "ab_snap": [
+          28,
+          13,
+          3
+        ],
+        "sell": [
+          78,
+          52,
+          11
+        ],
+        "marine_reef_order": [
+          1267,
+          0,
+          0
+        ],
+        "marine_animals_reputation": [
+          264,
+          0,
+          0
+        ],
+        "gain_university": [
+          18,
+          14,
+          11
+        ],
+        "ab_boost": [
+          33,
+          16,
+          0
+        ],
+        "marine_hunter_proof": [
+          1,
+          0,
+          0
+        ],
+        "gain_partner_zoo": [
+          15,
+          6,
+          2
+        ],
+        "marine_symbiosis": [
+          5,
+          5,
+          2
+        ],
+        "upgrade": [
+          180,
+          28,
+          4
+        ],
+        "sponsor_building": [
+          67,
+          49,
+          15
+        ],
+        "upgrade_or_worker": [
+          61,
+          16,
+          5
+        ],
+        "act_sponsors": [
+          316,
+          113,
+          27
+        ],
+        "action_draft": [
+          180,
+          115,
+          14
+        ],
+        "marine_reconstruct_place": [
+          9,
+          9,
+          2
+        ],
+        "marine_return_worker": [
+          18,
+          8,
+          1
+        ],
+        "act_cards": [
+          848,
+          386,
+          56
+        ],
+        "place_multiplier": [
+          12,
+          5,
+          2
+        ]
+      }
+    },
+    "backend": "G1_M4_3B_10map_v41_Titan_vs_Greedy",
+    "peak_vram_gb": 1.139,
+    "arknova_rs_file": "/content/research_opt/pylibs/arknova_rs/__init__.py"
+  },
+  "G2a_M4_3B_10map_v42_m1_Titan_vs_Greedy": {
+    "n_deals": 30,
+    "n_games": 60,
+    "wins": 53,
+    "losses": 7,
+    "ties": 0,
+    "failed": 0,
+    "truncated": 0,
+    "win_rate": 0.8833333333333333,
+    "wr_ci95_lo": 0.8063638165529223,
+    "wr_ci95_hi": 0.9603028501137443,
+    "p_wr": 1.647981029772155e-22,
+    "paired_vp": 21.816666666666666,
+    "se_vp": 2.400369144663242,
+    "vp_ci95_lo": 17.111943143126712,
+    "vp_ci95_hi": 26.52139019020662,
+    "t_vp": 9.088879814661766,
+    "p_vp": 1.0006465902831591e-19,
+    "audit": {
+      "avg_vp": 20.63,
+      "avg_turns": 31.33,
+      "enc_sizes_avg": [
+        1.57,
+        3.85,
+        1.33,
+        0.55,
+        0.0
+      ],
+      "pavilion_avg": 7.35,
+      "pavilion_share": 0.345,
+      "kiosk_avg": 4.57,
+      "special_avg": 2.08,
+      "upgrade_rates": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0
+      ],
+      "up_sponsors": 0.0,
+      "animals_avg": 9.18,
+      "sponsors_avg": 5.28,
+      "projects_avg": 3.03,
+      "greedy_share_cards": null,
+      "rhythm": {
+        "t10_appeal": 10.0,
+        "t10_cons": 0.42,
+        "bk2_turn": 13.35,
+        "bk2_appeal": 14.28,
+        "bk2_cons": 1.28,
+        "first_proj_turn": 15.63,
+        "first_upg_turn": 6.22
+      }
+    },
+    "by_map": {
+      "map0": {
+        "games": 6,
+        "wins": 5,
+        "losses": 1,
+        "ties": 0,
+        "win_rate": 0.8333,
+        "vp_margin": 16.67
+      },
+      "plan1a": {
+        "games": 6,
+        "wins": 4,
+        "losses": 2,
+        "ties": 0,
+        "win_rate": 0.6667,
+        "vp_margin": 27.0
+      },
+      "plan2a": {
+        "games": 6,
+        "wins": 6,
+        "losses": 0,
+        "ties": 0,
+        "win_rate": 1.0,
+        "vp_margin": 16.83
+      },
+      "plan3a": {
+        "games": 6,
+        "wins": 6,
+        "losses": 0,
+        "ties": 0,
+        "win_rate": 1.0,
+        "vp_margin": 23.33
+      },
+      "plan4a": {
+        "games": 6,
+        "wins": 6,
+        "losses": 0,
+        "ties": 0,
+        "win_rate": 1.0,
+        "vp_margin": 23.83
+      },
+      "plan5a": {
+        "games": 6,
+        "wins": 4,
+        "losses": 2,
+        "ties": 0,
+        "win_rate": 0.6667,
+        "vp_margin": 10.83
+      },
+      "plan6a": {
+        "games": 6,
+        "wins": 6,
+        "losses": 0,
+        "ties": 0,
+        "win_rate": 1.0,
+        "vp_margin": 35.33
+      },
+      "plan7a": {
+        "games": 6,
+        "wins": 5,
+        "losses": 1,
+        "ties": 0,
+        "win_rate": 0.8333,
+        "vp_margin": 12.67
+      },
+      "plan8a": {
+        "games": 6,
+        "wins": 5,
+        "losses": 1,
+        "ties": 0,
+        "win_rate": 0.8333,
+        "vp_margin": 24.83
+      },
+      "plana": {
+        "games": 6,
+        "wins": 6,
+        "losses": 0,
+        "ties": 0,
+        "win_rate": 1.0,
+        "vp_margin": 26.83
+      }
+    },
+    "elapsed_s": 1374.68,
+    "s_per_game": 22.9113,
+    "a_ms_per_dec": 125.226,
+    "a_nn_fwd_per_dec": 8773.63,
+    "a_pol_states": 94233246,
+    "a_val_states": 1732758,
+    "a_pv_states": 0,
+    "a_avg_bs": 1334.6,
+    "a_gpu_s": 847.54,
+    "b_gpu_s": 4.61,
+    "rust_s": 522.24,
+    "use_packed_obs": true,
+    "terminal_anchor_mode_a": 1,
+    "use_public_info_v2_a": true,
+    "telemetry": {
+      "decisions_a": 10938,
+      "searches_a": 4644,
+      "verified_a": 2857,
+      "overrides_a": 1127,
+      "terminal_leaf_pct": 33.8,
+      "avg_rollout_steps": 81.0,
+      "by_frame_a": {
+        "sponsors_extra_after": [
+          51,
+          26,
+          3
+        ],
+        "gain_partner_zoo": [
+          17,
+          13,
+          6
+        ],
+        "ab_pick": [
+          18,
+          14,
+          4
+        ],
+        "free_build": [
+          413,
+          344,
+          96
+        ],
+        "ab_hunter": [
+          19,
+          14,
+          2
+        ],
+        "sell": [
+          89,
+          53,
+          11
+        ],
+        "marine_shark_attack": [
+          17,
+          11,
+          1
+        ],
+        "act_sponsors": [
+          330,
+          110,
+          24
+        ],
+        "act_association": [
+          706,
+          296,
+          84
+        ],
+        "marine_pouch": [
+          35,
+          26,
+          4
+        ],
+        "marine_reconstruct_place": [
+          12,
+          12,
+          5
+        ],
+        "marine_project_reward_order": [
+          277,
+          0,
+          0
+        ],
+        "paid_sponsor": [
+          43,
+          15,
+          3
+        ],
+        "ab_pilfer_pick": [
+          3,
+          1,
+          0
+        ],
+        "marine_sponsor_expedition": [
+          20,
+          5,
+          1
+        ],
+        "marine_mark": [
+          81,
+          75,
+          13
+        ],
+        "marine_adapt": [
+          11,
+          8,
+          2
+        ],
+        "marine_reef_order": [
+          1311,
+          0,
+          0
+        ],
+        "act_cards": [
+          879,
+          395,
+          72
+        ],
+        "ab_boost": [
+          41,
+          27,
+          2
+        ],
+        "ab_project": [
+          6,
+          1,
+          0
+        ],
+        "marine_digging": [
+          104,
+          89,
+          28
+        ],
+        "marine_animals_reputation": [
+          253,
+          0,
+          0
+        ],
+        "setup_keep": [
+          60,
+          49,
+          13
+        ],
+        "take_card": [
+          279,
+          158,
+          46
+        ],
+        "gain_university": [
+          19,
+          15,
+          12
+        ],
+        "upgrade": [
+          180,
+          29,
+          2
+        ],
+        "act_build": [
+          881,
+          651,
+          149
+        ],
+        "marine_glide": [
+          17,
+          5,
+          1
+        ],
+        "sponsors_extra_before": [
+          93,
+          53,
+          10
+        ],
+        "extra_action": [
+          32,
+          13,
+          3
+        ],
+        "upgrade_or_worker": [
+          60,
+          18,
+          3
+        ],
+        "marine_trade": [
+          14,
+          7,
+          1
+        ],
+        "marine_return_worker": [
+          17,
+          8,
+          0
+        ],
+        "ab_pilfer": [
+          11,
+          2,
+          1
+        ],
+        "clever": [
+          99,
+          50,
+          11
+        ],
+        "discard_hand": [
+          544,
+          462,
+          113
+        ],
+        "conservation_tile": [
+          162,
+          89,
+          21
+        ],
+        "marine_glide_reward": [
+          8,
+          2,
+          2
+        ],
+        "marine_take_in_range": [
+          64,
+          33,
+          11
+        ],
+        "multiplier_repeat": [
+          12,
+          2,
+          0
+        ],
+        "sponsor_building": [
+          73,
+          55,
+          20
+        ],
+        "ab_pouch": [
+          6,
+          6,
+          0
+        ],
+        "marine_hunter_proof": [
+          1,
+          0,
+          0
+        ],
+        "place_multiplier": [
+          12,
+          8,
+          1
+        ],
+        "act_animals": [
+          564,
+          452,
+          106
+        ],
+        "marine_university_search": [
+          37,
+          11,
+          1
+        ],
+        "cards_variant_clever": [
+          77,
+          39,
+          5
+        ],
+        "archaeologist_bonus": [
+          9,
+          5,
+          2
+        ],
+        "marine_sponsor_expand": [
+          1,
+          1,
+          1
+        ],
+        "marine_reconstruct_lift": [
+          18,
+          18,
+          7
+        ],
+        "marine_symbiosis": [
+          3,
+          3,
+          1
+        ],
+        "turn": [
+          1880,
+          578,
+          164
+        ],
+        "action_draft": [
+          180,
+          116,
+          14
+        ],
+        "ab_sun": [
+          136,
+          113,
+          25
+        ],
+        "marine_scuba": [
+          9,
+          8,
+          2
+        ],
+        "ab_snap": [
+          36,
+          24,
+          9
+        ],
+        "discard_final": [
+          60,
+          20,
+          8
+        ],
+        "marine_sponsor_donate": [
+          12,
+          0,
+          0
+        ],
+        "marine_sawing": [
+          7,
+          6,
+          1
+        ],
+        "token": [
+          529,
+          0,
+          0
+        ]
+      }
+    },
+    "backend": "G2a_M4_3B_10map_v42_m1_Titan_vs_Greedy",
+    "peak_vram_gb": 1.125,
+    "arknova_rs_file": "/content/research_opt/pylibs/arknova_rs/__init__.py"
+  },
+  "G2b_M4_3B_10map_v42_m1_pubv2_packed_vs_v41": {
+    "n_deals": 50,
+    "n_games": 100,
+    "wins": 51,
+    "losses": 49,
+    "ties": 0,
+    "failed": 0,
+    "truncated": 0,
+    "win_rate": 0.51,
+    "wr_ci95_lo": 0.43336997977293756,
+    "wr_ci95_hi": 0.5866300202270625,
+    "p_wr": 0.7981250166204132,
+    "paired_vp": 2.46,
+    "se_vp": 1.6063547273887175,
+    "vp_ci95_lo": -0.6884552656818865,
+    "vp_ci95_hi": 5.6084552656818865,
+    "t_vp": 1.531417661402201,
+    "p_vp": 0.12566620187382865,
+    "audit": {
+      "avg_vp": 14.29,
+      "avg_turns": 30.84,
+      "enc_sizes_avg": [
+        1.95,
+        3.7,
+        1.21,
+        0.56,
+        0.0
+      ],
+      "pavilion_avg": 6.9,
+      "pavilion_share": 0.333,
+      "kiosk_avg": 4.29,
+      "special_avg": 2.11,
+      "upgrade_rates": [
+        1.0,
+        1.0,
+        1.0,
+        0.98,
+        0.0
+      ],
+      "up_sponsors": 0.0,
+      "animals_avg": 8.93,
+      "sponsors_avg": 5.01,
+      "projects_avg": 2.78,
+      "greedy_share_cards": null,
+      "rhythm": {
+        "t10_appeal": 8.6,
+        "t10_cons": 0.34,
+        "bk2_turn": 13.16,
+        "bk2_appeal": 13.51,
+        "bk2_cons": 0.8,
+        "first_proj_turn": 16.61,
+        "first_upg_turn": 6.42
+      }
+    },
+    "by_map": {
+      "map0": {
+        "games": 10,
+        "wins": 5,
+        "losses": 5,
+        "ties": 0,
+        "win_rate": 0.5,
+        "vp_margin": 5.6
+      },
+      "plan1a": {
+        "games": 10,
+        "wins": 5,
+        "losses": 5,
+        "ties": 0,
+        "win_rate": 0.5,
+        "vp_margin": 0.6
+      },
+      "plan2a": {
+        "games": 10,
+        "wins": 6,
+        "losses": 4,
+        "ties": 0,
+        "win_rate": 0.6,
+        "vp_margin": 3.9
+      },
+      "plan3a": {
+        "games": 10,
+        "wins": 7,
+        "losses": 3,
+        "ties": 0,
+        "win_rate": 0.7,
+        "vp_margin": 8.2
+      },
+      "plan4a": {
+        "games": 10,
+        "wins": 4,
+        "losses": 6,
+        "ties": 0,
+        "win_rate": 0.4,
+        "vp_margin": 3.1
+      },
+      "plan5a": {
+        "games": 10,
+        "wins": 3,
+        "losses": 7,
+        "ties": 0,
+        "win_rate": 0.3,
+        "vp_margin": -7.4
+      },
+      "plan6a": {
+        "games": 10,
+        "wins": 5,
+        "losses": 5,
+        "ties": 0,
+        "win_rate": 0.5,
+        "vp_margin": 3.0
+      },
+      "plan7a": {
+        "games": 10,
+        "wins": 6,
+        "losses": 4,
+        "ties": 0,
+        "win_rate": 0.6,
+        "vp_margin": 2.5
+      },
+      "plan8a": {
+        "games": 10,
+        "wins": 6,
+        "losses": 4,
+        "ties": 0,
+        "win_rate": 0.6,
+        "vp_margin": 9.1
+      },
+      "plana": {
+        "games": 10,
+        "wins": 4,
+        "losses": 6,
+        "ties": 0,
+        "win_rate": 0.4,
+        "vp_margin": -4.0
+      }
+    },
+    "elapsed_s": 4677.59,
+    "s_per_game": 46.7759,
+    "a_ms_per_dec": 134.648,
+    "a_nn_fwd_per_dec": 9172.87,
+    "a_pol_states": 158776357,
+    "a_val_states": 2877125,
+    "a_pv_states": 0,
+    "a_avg_bs": 1325.5,
+    "a_gpu_s": 1423.49,
+    "b_gpu_s": 1359.22,
+    "rust_s": 1893.93,
+    "use_packed_obs": true,
+    "terminal_anchor_mode_a": 1,
+    "use_public_info_v2_a": true,
+    "telemetry": {
+      "decisions_a": 17623,
+      "searches_a": 7319,
+      "verified_a": 4956,
+      "overrides_a": 2098,
+      "terminal_leaf_pct": 35.6,
+      "avg_rollout_steps": 81.6,
+      "by_frame_a": {
+        "take_card": [
+          457,
+          270,
+          86
+        ],
+        "gain_university": [
+          39,
+          34,
+          31
+        ],
+        "discard_hand": [
+          839,
+          707,
+          186
+        ],
+        "act_animals": [
+          929,
+          708,
+          217
+        ],
+        "clever": [
+          170,
+          82,
+          23
+        ],
+        "upgrade": [
+          298,
+          36,
+          6
+        ],
+        "marine_sawing": [
+          15,
+          10,
+          2
+        ],
+        "act_sponsors": [
+          536,
+          161,
+          42
+        ],
+        "marine_scuba": [
+          7,
+          3,
+          1
+        ],
+        "sponsors_extra_after": [
+          119,
+          75,
+          17
+        ],
+        "marine_university_search": [
+          65,
+          19,
+          0
+        ],
+        "marine_sponsor_expedition": [
+          18,
+          6,
+          0
+        ],
+        "gain_partner_zoo": [
+          35,
+          22,
+          8
+        ],
+        "turn": [
+          3085,
+          923,
+          315
+        ],
+        "ab_snap": [
+          52,
+          29,
+          13
+        ],
+        "marine_hunter_proof": [
+          3,
+          0,
+          0
+        ],
+        "sponsor_building": [
+          126,
+          93,
+          41
+        ],
+        "marine_sponsor_pets": [
+          2,
+          1,
+          1
+        ],
+        "marine_glide": [
+          27,
+          7,
+          2
+        ],
+        "sponsors_extra_before": [
+          217,
+          132,
+          17
+        ],
+        "act_association": [
+          1122,
+          472,
+          169
+        ],
+        "cards_variant_clever": [
+          98,
+          47,
+          17
+        ],
+        "ab_sun": [
+          177,
+          156,
+          36
+        ],
+        "sell": [
+          137,
+          76,
+          18
+        ],
+        "ab_hypnosis_pick": [
+          1,
+          0,
+          0
+        ],
+        "multiplier_repeat": [
+          33,
+          8,
+          1
+        ],
+        "ab_hunter": [
+          45,
+          29,
+          4
+        ],
+        "ab_resist": [
+          1,
+          1,
+          0
+        ],
+        "act_cards": [
+          1320,
+          506,
+          104
+        ],
+        "act_build": [
+          1545,
+          1179,
+          310
+        ],
+        "ab_boost": [
+          61,
+          42,
+          6
+        ],
+        "marine_sponsor_waza": [
+          2,
+          0,
+          0
+        ],
+        "marine_symbiosis": [
+          4,
+          3,
+          0
+        ],
+        "marine_return_worker": [
+          20,
+          9,
+          1
+        ],
+        "marine_take_in_range": [
+          104,
+          57,
+          19
+        ],
+        "marine_glide_reward": [
+          12,
+          10,
+          3
+        ],
+        "action_draft": [
+          300,
+          183,
+          26
+        ],
+        "paid_sponsor": [
+          59,
+          20,
+          6
+        ],
+        "marine_animals_reputation": [
+          428,
+          0,
+          0
+        ],
+        "marine_sponsor_donate": [
+          10,
+          0,
+          0
+        ],
+        "place_multiplier": [
+          24,
+          9,
+          3
+        ],
+        "extra_action": [
+          44,
+          15,
+          7
+        ],
+        "ab_project": [
+          6,
+          0,
+          0
+        ],
+        "ab_pick": [
+          27,
+          20,
+          4
+        ],
+        "ab_pouch": [
+          12,
+          9,
+          2
+        ],
+        "marine_pouch": [
+          40,
+          30,
+          7
+        ],
+        "marine_project_reward_order": [
+          405,
+          0,
+          0
+        ],
+        "marine_reconstruct_lift": [
+          18,
+          18,
+          5
+        ],
+        "ab_pilfer": [
+          32,
+          16,
+          6
+        ],
+        "marine_digging": [
+          189,
+          152,
+          52
+        ],
+        "free_build": [
+          556,
+          468,
+          170
+        ],
+        "marine_reconstruct_place": [
+          11,
+          11,
+          2
+        ],
+        "marine_mark": [
+          110,
+          103,
+          33
+        ],
+        "marine_trade": [
+          29,
+          13,
+          4
+        ],
+        "upgrade_or_worker": [
+          100,
+          30,
+          7
+        ],
+        "archaeologist_bonus": [
+          22,
+          14,
+          5
+        ],
+        "marine_reef_order": [
+          2065,
+          0,
+          0
+        ],
+        "marine_adapt": [
+          30,
+          19,
+          5
+        ],
+        "discard_final": [
+          100,
+          33,
+          3
+        ],
+        "setup_keep": [
+          100,
+          82,
+          24
+        ],
+        "token": [
+          893,
+          0,
+          0
+        ],
+        "conservation_tile": [
+          264,
+          143,
+          27
+        ],
+        "marine_shark_attack": [
+          28,
+          18,
+          4
+        ]
+      }
+    },
+    "backend": "G2b_M4_3B_10map_v42_m1_pubv2_packed_vs_v41",
+    "peak_vram_gb": 1.125,
+    "arknova_rs_file": "/content/research_opt/pylibs/arknova_rs/__init__.py"
+  },
+  "G2c_M4_3B_10map_v42_m2_pubv2_packed_vs_v41": {
+    "n_deals": 50,
+    "n_games": 100,
+    "wins": 48,
+    "losses": 51,
+    "ties": 1,
+    "failed": 0,
+    "truncated": 0,
+    "win_rate": 0.485,
+    "wr_ci95_lo": 0.3982338775788615,
+    "wr_ci95_hi": 0.5717661224211386,
+    "p_wr": 0.7347288155296681,
+    "paired_vp": 3.18,
+    "se_vp": 1.6099030266143488,
+    "vp_ci95_lo": 0.02459006783587636,
+    "vp_ci95_hi": 6.335409932164124,
+    "t_vp": 1.9752742540571464,
+    "p_vp": 0.04823703331450587,
+    "audit": {
+      "avg_vp": 15.43,
+      "avg_turns": 31.02,
+      "enc_sizes_avg": [
+        1.87,
+        3.75,
+        1.25,
+        0.56,
+        0.0
+      ],
+      "pavilion_avg": 6.87,
+      "pavilion_share": 0.333,
+      "kiosk_avg": 4.27,
+      "special_avg": 2.08,
+      "upgrade_rates": [
+        1.0,
+        1.0,
+        1.0,
+        0.98,
+        0.0
+      ],
+      "up_sponsors": 0.0,
+      "animals_avg": 8.93,
+      "sponsors_avg": 5.1,
+      "projects_avg": 2.8,
+      "greedy_share_cards": null,
+      "rhythm": {
+        "t10_appeal": 8.6,
+        "t10_cons": 0.34,
+        "bk2_turn": 13.17,
+        "bk2_appeal": 13.52,
+        "bk2_cons": 0.79,
+        "first_proj_turn": 16.56,
+        "first_upg_turn": 6.42
+      }
+    },
+    "by_map": {
+      "map0": {
+        "games": 10,
+        "wins": 4,
+        "losses": 6,
+        "ties": 0,
+        "win_rate": 0.4,
+        "vp_margin": 2.7
+      },
+      "plan1a": {
+        "games": 10,
+        "wins": 5,
+        "losses": 5,
+        "ties": 0,
+        "win_rate": 0.5,
+        "vp_margin": 1.9
+      },
+      "plan2a": {
+        "games": 10,
+        "wins": 4,
+        "losses": 5,
+        "ties": 1,
+        "win_rate": 0.45,
+        "vp_margin": -2.5
+      },
+      "plan3a": {
+        "games": 10,
+        "wins": 7,
+        "losses": 3,
+        "ties": 0,
+        "win_rate": 0.7,
+        "vp_margin": 16.5
+      },
+      "plan4a": {
+        "games": 10,
+        "wins": 5,
+        "losses": 5,
+        "ties": 0,
+        "win_rate": 0.5,
+        "vp_margin": 2.9
+      },
+      "plan5a": {
+        "games": 10,
+        "wins": 2,
+        "losses": 8,
+        "ties": 0,
+        "win_rate": 0.2,
+        "vp_margin": -5.9
+      },
+      "plan6a": {
+        "games": 10,
+        "wins": 4,
+        "losses": 6,
+        "ties": 0,
+        "win_rate": 0.4,
+        "vp_margin": 3.5
+      },
+      "plan7a": {
+        "games": 10,
+        "wins": 7,
+        "losses": 3,
+        "ties": 0,
+        "win_rate": 0.7,
+        "vp_margin": 6.7
+      },
+      "plan8a": {
+        "games": 10,
+        "wins": 7,
+        "losses": 3,
+        "ties": 0,
+        "win_rate": 0.7,
+        "vp_margin": 12.4
+      },
+      "plana": {
+        "games": 10,
+        "wins": 3,
+        "losses": 7,
+        "ties": 0,
+        "win_rate": 0.3,
+        "vp_margin": -6.4
+      }
+    },
+    "elapsed_s": 4816.82,
+    "s_per_game": 48.1682,
+    "a_ms_per_dec": 135.149,
+    "a_nn_fwd_per_dec": 9240.34,
+    "a_pol_states": 161326398,
+    "a_val_states": 2865168,
+    "a_pv_states": 0,
+    "a_avg_bs": 1349.5,
+    "a_gpu_s": 1426.09,
+    "b_gpu_s": 1436.8,
+    "rust_s": 1952.94,
+    "use_packed_obs": true,
+    "terminal_anchor_mode_a": 2,
+    "use_public_info_v2_a": true,
+    "telemetry": {
+      "decisions_a": 17769,
+      "searches_a": 7416,
+      "verified_a": 4972,
+      "overrides_a": 2071,
+      "terminal_leaf_pct": 36.5,
+      "avg_rollout_steps": 81.6,
+      "by_frame_a": {
+        "ab_pouch": [
+          21,
+          16,
+          6
+        ],
+        "gain_partner_zoo": [
+          31,
+          19,
+          7
+        ],
+        "act_build": [
+          1532,
+          1170,
+          303
+        ],
+        "ab_boost": [
+          48,
+          29,
+          2
+        ],
+        "clever": [
+          177,
+          92,
+          18
+        ],
+        "marine_sponsor_waza": [
+          2,
+          0,
+          0
+        ],
+        "free_build": [
+          563,
+          474,
+          172
+        ],
+        "sell": [
+          141,
+          75,
+          17
+        ],
+        "marine_sponsor_pets": [
+          2,
+          2,
+          1
+        ],
+        "marine_mark": [
+          121,
+          113,
+          36
+        ],
+        "marine_sponsor_donate": [
+          9,
+          0,
+          0
+        ],
+        "cards_variant_clever": [
+          97,
+          46,
+          18
+        ],
+        "marine_symbiosis": [
+          5,
+          4,
+          2
+        ],
+        "act_animals": [
+          930,
+          720,
+          209
+        ],
+        "marine_university_search": [
+          64,
+          15,
+          0
+        ],
+        "action_draft": [
+          300,
+          183,
+          26
+        ],
+        "ab_hunter": [
+          44,
+          26,
+          4
+        ],
+        "marine_trade": [
+          29,
+          15,
+          4
+        ],
+        "marine_reef_order": [
+          2117,
+          0,
+          0
+        ],
+        "sponsors_extra_before": [
+          217,
+          132,
+          17
+        ],
+        "act_association": [
+          1119,
+          463,
+          168
+        ],
+        "ab_pick": [
+          24,
+          17,
+          4
+        ],
+        "archaeologist_bonus": [
+          22,
+          14,
+          5
+        ],
+        "upgrade_or_worker": [
+          100,
+          30,
+          6
+        ],
+        "marine_hunter_proof": [
+          2,
+          0,
+          0
+        ],
+        "turn": [
+          3104,
+          940,
+          326
+        ],
+        "marine_return_worker": [
+          16,
+          7,
+          2
+        ],
+        "ab_pilfer_pick": [
+          1,
+          1,
+          0
+        ],
+        "extra_action": [
+          49,
+          13,
+          3
+        ],
+        "marine_project_reward_order": [
+          412,
+          0,
+          0
+        ],
+        "sponsors_extra_after": [
+          114,
+          68,
+          15
+        ],
+        "setup_keep": [
+          100,
+          82,
+          24
+        ],
+        "paid_sponsor": [
+          61,
+          19,
+          6
+        ],
+        "marine_take_in_range": [
+          97,
+          54,
+          9
+        ],
+        "ab_sun": [
+          180,
+          160,
+          31
+        ],
+        "upgrade": [
+          299,
+          38,
+          7
+        ],
+        "act_sponsors": [
+          545,
+          177,
+          45
+        ],
+        "sponsor_building": [
+          128,
+          93,
+          35
+        ],
+        "marine_pouch": [
+          45,
+          34,
+          8
+        ],
+        "take_card": [
+          463,
+          276,
+          85
+        ],
+        "marine_shark_attack": [
+          33,
+          19,
+          4
+        ],
+        "conservation_tile": [
+          257,
+          143,
+          28
+        ],
+        "place_multiplier": [
+          22,
+          8,
+          2
+        ],
+        "marine_scuba": [
+          12,
+          7,
+          0
+        ],
+        "marine_digging": [
+          198,
+          163,
+          59
+        ],
+        "multiplier_repeat": [
+          31,
+          7,
+          0
+        ],
+        "marine_sponsor_expedition": [
+          19,
+          8,
+          1
+        ],
+        "marine_glide_reward": [
+          11,
+          9,
+          3
+        ],
+        "ab_pilfer": [
+          31,
+          13,
+          3
+        ],
+        "marine_adapt": [
+          27,
+          19,
+          5
+        ],
+        "marine_sawing": [
+          13,
+          9,
+          1
+        ],
+        "ab_project": [
+          6,
+          0,
+          0
+        ],
+        "ab_resist": [
+          1,
+          1,
+          0
+        ],
+        "ab_hypnosis_pick": [
+          1,
+          0,
+          0
+        ],
+        "discard_hand": [
+          865,
+          737,
+          185
+        ],
+        "marine_reconstruct_lift": [
+          15,
+          15,
+          7
+        ],
+        "discard_final": [
+          100,
+          34,
+          5
+        ],
+        "marine_animals_reputation": [
+          428,
+          0,
+          0
+        ],
+        "act_cards": [
+          1351,
+          531,
+          111
+        ],
+        "marine_reconstruct_place": [
+          10,
+          10,
+          2
+        ],
+        "marine_glide": [
+          30,
+          7,
+          1
+        ],
+        "ab_snap": [
+          50,
+          30,
+          9
+        ],
+        "gain_university": [
+          34,
+          29,
+          24
+        ],
+        "token": [
+          893,
+          0,
+          0
+        ]
+      }
+    },
+    "backend": "G2c_M4_3B_10map_v42_m2_pubv2_packed_vs_v41",
+    "peak_vram_gb": 1.125,
+    "arknova_rs_file": "/content/research_opt/pylibs/arknova_rs/__init__.py"
+  }
+}

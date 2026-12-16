@@ -1,0 +1,106 @@
+{
+  "pipeline": "track4_m4_free5",
+  "updated_at_utc": "2026-12-14T10:30:53Z",
+  "runtime_elapsed_h": 13.297,
+  "status": "HARD_STOP_W3",
+  "artifact_count": 16,
+  "total_mb": 121.27,
+  "artifacts": [
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/pipeline_state.json",
+      "local_rel": "m4_free5/pipeline_state.json",
+      "size_bytes": 458,
+      "sha256": "54e120229b04bc36a81ccde29647d01da9b31c3c317d884634f44cb18d3a4968"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/run_free5_pipeline.log",
+      "local_rel": "m4_free5/run_free5_pipeline.log",
+      "size_bytes": 735,
+      "sha256": "21c6734579e7efdcdd61170bc83b4840b7069b30fa2ea7234f8d223c602e4fe5"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/step0_w3.log",
+      "local_rel": "m4_free5/step0_w3.log",
+      "size_bytes": 1068,
+      "sha256": "b9391d327936b007e08220b3d868371c2a9fc461c8c6d97eebbb7c2aaaea9d74"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/step0_w3_blend/w3_blend_init.pt",
+      "local_rel": "m4_free5/step0_w3_blend/w3_blend_init.pt",
+      "size_bytes": 127133287,
+      "sha256": "5925c344254200ae1cc309811f95c6aaa079174debbb99db8267c7e600441d7f"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/step0_w3_blend/w3_summary.json",
+      "local_rel": "m4_free5/step0_w3_blend/w3_summary.json",
+      "size_bytes": 4369,
+      "sha256": "324090269a397f88dd8e5c6f28a396636a12fb345a91aaf2997419aebe58d18e"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate/gate_uf5_1a_parity.json",
+      "local_rel": "m4_free5/unit_gate/gate_uf5_1a_parity.json",
+      "size_bytes": 220,
+      "sha256": "b118eb0ca9f6cd7ca33e648f361d043bc428f4a571322db8ffec2d24c16b3572"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate/gate_uf5_1b_env.json",
+      "local_rel": "m4_free5/unit_gate/gate_uf5_1b_env.json",
+      "size_bytes": 676,
+      "sha256": "4402ac16a828bcdcd009948aec5a69eca9a803b6b15c63d84d09e16db30af27f"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate/gate_uf5_2_model.json",
+      "local_rel": "m4_free5/unit_gate/gate_uf5_2_model.json",
+      "size_bytes": 1513,
+      "sha256": "bbd54a940153bd7118d16c7face17b5578dfaa15d1f6daa89d8ce0552d6e6b89"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate/gate_uf5_3_search.json",
+      "local_rel": "m4_free5/unit_gate/gate_uf5_3_search.json",
+      "size_bytes": 715,
+      "sha256": "afd59f75b1825b793aeaaa35bd12e0ad93e011ee38ad55eb35354477dda3bdcf"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate/uf5_3_search.log",
+      "local_rel": "m4_free5/unit_gate/uf5_3_search.log",
+      "size_bytes": 3666,
+      "sha256": "861e125a2dfe7ad7e6a7d4949ff5474fd9dcac369ad2972d237499b4777b7537"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate/verify_free5_unit.log",
+      "local_rel": "m4_free5/unit_gate/verify_free5_unit.log",
+      "size_bytes": 2692,
+      "sha256": "d3236baa982b372ae6b563668e8ffb39b1e3e8f39798b15ce3c01e654d46a780"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate/verify_free5_unit_12.log",
+      "local_rel": "m4_free5/unit_gate/verify_free5_unit_12.log",
+      "size_bytes": 3828,
+      "sha256": "e18cb9a47d18d0f7879c41f565ddb98bd808b6f5b670aaf75d46475f76a3664b"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate/verify_free5_unit_summary.json",
+      "local_rel": "m4_free5/unit_gate/verify_free5_unit_summary.json",
+      "size_bytes": 4237,
+      "sha256": "85f299f6fe0c13a34d275cb5c19802f94483f9fc75188dd3739b06033cf12668"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate_diag2/gate_uf5_1b_env.json",
+      "local_rel": "m4_free5/unit_gate_diag2/gate_uf5_1b_env.json",
+      "size_bytes": 677,
+      "sha256": "d52b1512c18bb9eaca338b0c36e4c649c4230ffe03c233e861865f55c3b7cdc6"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate_diag2/gate_uf5_3_live.json",
+      "local_rel": "m4_free5/unit_gate_diag2/gate_uf5_3_live.json",
+      "size_bytes": 715,
+      "sha256": "afd59f75b1825b793aeaaa35bd12e0ad93e011ee38ad55eb35354477dda3bdcf"
+    },
+    {
+      "remote_path": "content/opt_pipeline_runs/free5/unit_gate_diag2/uf5_3_live.log",
+      "local_rel": "m4_free5/unit_gate_diag2/uf5_3_live.log",
+      "size_bytes": 3666,
+      "sha256": "861e125a2dfe7ad7e6a7d4949ff5474fd9dcac369ad2972d237499b4777b7537"
+    }
+  ]
+}

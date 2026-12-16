@@ -1,0 +1,13 @@
+[FREE5 RESUME] Loaded /content/opt_pipeline_runs/free5/pipeline_state.json (status=RUNNING)
+
+[FREE5 CMD] Step 0: W3 Dual-Teacher Unbiased KL Blend + G-W3 Gate:
+  /usr/bin/python3 /content/opt_pipeline_runs/staging/track4_free5/warmstart_w3_blend.py --ckpt-b /content/opt_pipeline_runs/ckpts/ema_3000M_vobs_dev.pt --ckpt-s /content/opt_pipeline_runs/track4_4map_pilot/stage_a2_ladder/ema_350M.pt --maps plan3a,plan5a,plan6a,plan8a --seed-base 20450000 --dev-seed-base 20261300 --threads 6 --minibatch-size 2048 --out-ckpt /content/opt_pipeline_runs/free5/step0_w3_blend/w3_blend_init.pt --out-json /content/opt_pipeline_runs/free5/step0_w3_blend/w3_summary.json
+[FREE5 OK] Step 0: W3 Dual-Teacher Unbiased KL Blend + G-W3 Gate (271.7s)
+[FREE5 BACKUP MANIFEST] /content/opt_pipeline_runs/free5/backup_manifest.json | artifacts=16 | total=121.27 MB | elapsed=13.30h
+Traceback (most recent call last):
+  File "/content/opt_pipeline_runs/staging/bench_free5/run_free5_pipeline.py", line 1249, in <module>
+    main()
+    ~~~~^^
+  File "/content/opt_pipeline_runs/staging/bench_free5/run_free5_pipeline.py", line 891, in main
+    raise RuntimeError(f"G-W3 HARD STOP: act_build_agree={act_b_agree:.4f} < 0.93!")
+RuntimeError: G-W3 HARD STOP: act_build_agree=0.9020 < 0.93!

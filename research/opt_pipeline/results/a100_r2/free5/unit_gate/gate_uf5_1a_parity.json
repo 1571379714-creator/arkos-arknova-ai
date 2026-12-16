@@ -1,0 +1,9 @@
+{
+  "status": "PASS",
+  "arknova_rs_file": "/content/opt_pipeline/pylibs/arknova_rs/__init__.py",
+  "pairs_verified": 100,
+  "total_steps": 62490,
+  "total_obs_checks": 6797,
+  "max_obs_diff": 0.0,
+  "elapsed_s": 28.88
+}
