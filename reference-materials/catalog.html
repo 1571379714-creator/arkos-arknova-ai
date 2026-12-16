@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>方舟动物园 · 素材库</title>
+<style>
+:root{color-scheme:light;font:15px/1.6 Inter,'Microsoft YaHei',sans-serif;color:#263c35;background:#f2f1e9}*{box-sizing:border-box}body{margin:0}header{padding:32px max(24px,calc((100vw - 1500px)/2));background:#e3e9df;border-bottom:1px solid #cbd4c7}h1{margin:0;font-size:30px;line-height:1.4}header p{margin:8px 0;color:#596b61}a{color:#276c61;text-decoration:none}a:hover{text-decoration:underline}.links{display:flex;gap:24px;flex-wrap:wrap}main{max-width:1500px;margin:auto;padding:24px}.toolbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:18px;position:sticky;top:0;z-index:2;background:#f2f1e9f5;padding:12px 0}input{font:inherit;border:1px solid #adbfae;padding:9px 12px;border-radius:7px;background:white;width:340px;max-width:100%}nav{display:flex;flex-wrap:wrap;gap:7px}button{font:inherit;border:1px solid #bdc9ba;border-radius:6px;padding:6px 13px;background:white;color:#354f43;cursor:pointer}button.active{background:#356651;color:white;border-color:#356651}#count{font-size:13px;color:#657266}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:18px}.tile{padding:14px;background:#fffef8;border:1px solid #dadfd4;border-radius:10px;min-width:0;display:flex;flex-direction:column;gap:10px}.tile h2{font-size:16px;line-height:1.4;margin:0}.preview{display:flex;align-items:center;justify-content:center;height:180px;background:#eaece4;border-radius:6px;overflow:hidden}.preview img{max-width:100%;max-height:100%;object-fit:contain}.tile p{font-size:13px;color:#617064;margin:0}.tile .actions{display:flex;gap:15px;font-size:13px;margin-top:auto}.font-preview{width:100%;padding:12px;color:#243e35;font-size:24px;line-height:1.55;overflow:hidden}.font-preview small{font-family:'Microsoft YaHei',sans-serif;font-size:12px;display:block;color:#6f7469}.file-name{font:11px/1.5 monospace;overflow-wrap:anywhere;color:#788073}.text-panel{background:#fffef8;border:1px solid #dadfd4;border-radius:10px;padding:22px;margin-top:24px}.text-panel h2{margin-top:0}.text-row{padding:14px 0;border-bottom:1px solid #e3e6dc}.text-row h3{font-size:14px;margin:0 0 6px;color:#376d57}.text-row p{white-space:pre-wrap;margin:0;font-size:14px}.text-row small{color:#849084;font:11px/1.5 monospace;overflow-wrap:anywhere}details{font-size:13px;color:#697467}#status{padding:40px;color:#687b6b}[hidden]{display:none!important}
+</style></head><body>
+<header><h1>方舟动物园 · 素材库</h1><p id="intro">正在读取本地素材…</p><div class="links"><a href="/play">返回对局</a><a href="/cards">现有牌库</a><a href="https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards" target="_blank" rel="noreferrer">素材来源 ↗</a></div></header>
+<main><div class="toolbar"><input id="search" type="search" aria-label="搜索素材和描述" placeholder="搜索地图、图标、字体或描述…"><nav aria-label="素材分类"></nav><span id="count"></span></div><p id="status">加载中…</p><section id="grid" class="grid" aria-label="素材预览"></section><section id="texts" class="text-panel" hidden><h2>中文描述</h2><p>使用项目现有术语；数字与图标占位符保留。这里是资料预览，实际结算仍以规则引擎为准。</p><div id="text-list"></div></section></main>
+<script type="module">
+const categories={all:'全部',maps:'地图','boards-components':'版图与组件',bonuses:'奖励板块',fonts:'字体',descriptions:'中文描述',help:'帮助图片',solo:'单人组件',metadata:'卡牌数据','action-notes':'行动说明','sprite-layout':'图集定位'};
+const $=s=>document.querySelector(s);let selected='all',data,query='';
+const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+const link=(text,href)=>{const a=make('a','',text);a.href=href;return a};
+function render(){
+ const items=data.files.filter(f=>(selected==='all'||selected===f.category)&&[f.label,f.path,f.fontFamily].join(' ').toLowerCase().includes(query));
+ $('#grid').replaceChildren();
+ for(const f of items){const tile=make('article','tile');tile.append(make('h2','',f.label));
+  const preview=make('div','preview');
+  if(f.category==='fonts'){const demo=make('div','font-preview');demo.style.fontFamily='"'+f.demoFamily+'",sans-serif';demo.append(make('div','','ARK NOVA · 0123456789'),make('div','','Animals / Sponsors'),make('small','',f.fontStatus==='parsed'?'英文字母与数字已核验；中文使用后备字体':'字形覆盖尚未解析；中文使用后备字体'));preview.append(demo);}
+  else if(/\.(jpg|png|webp)$/i.test(f.path)){const image=make('img');image.src=f.path;image.alt=f.label;image.loading='lazy';preview.append(image);}
+  else preview.append(make('span','',categories[f.category]||'参考资料'));
+  tile.append(preview,make('p','',f.use),make('p','',f.dimensions?f.dimensions+' · '+Math.round(f.bytes/1024)+' KB':Math.round(f.bytes/1024)+' KB'),make('div','file-name',f.path));const links=make('div','actions');const original=link('打开文件',f.path);original.target='_blank';original.rel='noreferrer';links.append(original,link('上游来源',f.sourceUrl));tile.append(links);$('#grid').append(tile);
+ }
+ document.querySelectorAll('nav button').forEach(b=>{b.classList.toggle('active',b.dataset.category===selected);b.setAttribute('aria-pressed',String(b.dataset.category===selected))});
+ const showText=selected==='descriptions';$('#texts').hidden=!showText;
+ if(showText){const rows=data.descriptions.filter(x=>[x.label,x.key,x.text].join(' ').toLowerCase().includes(query));$('#text-list').replaceChildren();for(const r of rows){const row=make('article','text-row');row.append(make('h3','',r.label),make('p','',r.text),make('small','',r.key));if(r.review){const note=make('p','', '待核对：'+r.review);note.style.color='#955c31';row.append(note);}if(r.english){const detail=make('details');detail.append(make('summary','','查看英文原文'),make('p','',r.english));row.append(detail);}$('#text-list').append(row);}$('#count').textContent=rows.length+' 条中文资料';}else $('#count').textContent=items.length+' 个文件';
+}
+try{const r=await fetch('./catalog.json');if(!r.ok)throw Error('素材目录暂不可用');data=await r.json();$('#intro').textContent=data.summary;
+ for(const [key,name] of Object.entries(categories)){const b=make('button','',name);b.dataset.category=key;b.addEventListener('click',()=>{selected=key;render()});$('nav').append(b);}
+ const style=document.createElement('style');style.textContent=data.files.filter(f=>f.category==='fonts'&&f.demoFamily).map(f=>'@font-face{font-family:"'+f.demoFamily+'";src:url("'+f.path+'");font-display:swap}').join('\n');document.head.append(style);
+ $('#search').addEventListener('input',e=>{query=e.target.value.trim().toLowerCase();render()});$('#status').hidden=true;render();
+}catch(e){$('#status').textContent='素材加载失败，请刷新重试。';console.error(e)}
+</script></body></html>
+
