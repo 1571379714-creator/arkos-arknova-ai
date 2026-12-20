@@ -202,9 +202,15 @@ pub fn reveal_until_sponsor(state: &mut GameState, p: u8, data: &GameData) {
             }
             std::mem::swap(&mut state.deck, &mut state.discard);
             state.rng.shuffle(&mut state.deck);
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::DeckReshuffled
+            });
             reshuffled = true;
         }
         let cid = state.deck.pop().unwrap();
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::DeckPopped
+        });
         if data.card(cid).card_type == CardType::Sponsor {
             found = Some(cid);
             break;
@@ -331,16 +337,11 @@ pub fn marine_reef_order_apply(state: &mut GameState, option: &ActionKey, data: 
     };
     let chosen = items.remove(idx);
     if !items.is_empty() {
-        if is_collector_items && items.len() == 1 && state.merge_effect_choices {
-            let rem = items.pop().unwrap();
-            state.push(Frame::MarineEffectItem { player, item: rem });
-        } else {
-            state.push(Frame::MarineReefOrder {
-                player,
-                items,
-                is_collector_items,
-            });
-        }
+        state.push(Frame::MarineReefOrder {
+            player,
+            items,
+            is_collector_items,
+        });
     }
     run_marine_effect_item(state, player, chosen, data);
 }
@@ -499,8 +500,17 @@ pub fn draw_from_deck(state: &mut GameState) -> Option<CardId> {
     if state.deck.is_empty() {
         std::mem::swap(&mut state.deck, &mut state.discard);
         state.rng.shuffle(&mut state.deck);
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::DeckReshuffled
+        });
     }
-    state.deck.pop()
+    let popped = state.deck.pop();
+    if popped.is_some() {
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::DeckPopped
+        });
+    }
+    popped
 }
 
 pub fn to_hand(state: &mut GameState, p: u8, card: CardId, public: bool) {
@@ -508,6 +518,11 @@ pub fn to_hand(state: &mut GameState, p: u8, card: CardId, public: bool) {
     player.hand.push(card);
     if public && !player.public_hand.contains(&card) {
         player.public_hand.push(card);
+    }
+    if public {
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::PublicToHand { player: p, card }
+        });
     }
 }
 
@@ -1644,8 +1659,14 @@ pub fn adapt(state: &mut GameState, p: u8, count: usize) {
         if state.final_deck.is_empty() {
             std::mem::swap(&mut state.final_deck, &mut state.final_discard);
             state.rng.shuffle(&mut state.final_deck);
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::FinalDeckReshuffled
+            });
         }
         if let Some(c) = state.final_deck.pop() {
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::FinalDeckPopped
+            });
             drawn.push(c);
         }
     }
@@ -1682,7 +1703,14 @@ pub fn search_deck<F: Fn(CardId) -> bool>(
         misses.push(card);
     }
     if !misses.is_empty() {
+        let above_count = state.deck.len();
         misses.reverse();
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::SearchDeckMisses {
+                misses_bottom_to_top: misses.clone(),
+                above_count,
+            }
+        });
         misses.append(&mut state.deck);
         state.deck = misses;
     }
@@ -1777,8 +1805,10 @@ pub fn project_reward_options(
             }
         }
     }
-    if token.is_some() {
+    if token.is_some() && !program.is_empty() {
         vec![ActionKey::ProjectOrderProject, ActionKey::ProjectOrderCube]
+    } else if token.is_some() {
+        vec![ActionKey::ProjectOrderCube]
     } else {
         (0..program.len()).map(ActionKey::ProjectOrderIdx).collect()
     }
@@ -1807,13 +1837,7 @@ pub fn project_reward_apply(state: &mut GameState, option: &ActionKey, data: &Ga
             });
         }
         ActionKey::ProjectOrderCube => {
-            if program.len() == 1 {
-                state.push(Frame::MarineProjectRewards {
-                    player,
-                    source,
-                    program,
-                });
-            } else {
+            if !program.is_empty() {
                 state.push(Frame::MarineProjectRewardOrder {
                     player,
                     source,
@@ -1824,9 +1848,11 @@ pub fn project_reward_apply(state: &mut GameState, option: &ActionKey, data: &Ga
             take_map_token(state, player, token.expect("token on cube"), data);
         }
         ActionKey::ProjectOrderProject => {
-            state.push(Frame::MarineProjectCube {
+            state.push(Frame::MarineProjectRewardOrder {
                 player,
-                token: token.expect("token on project"),
+                source,
+                program: Vec::new(),
+                token,
             });
             if program.len() == 1 {
                 state.push(Frame::MarineProjectRewards {
@@ -1846,14 +1872,7 @@ pub fn project_reward_apply(state: &mut GameState, option: &ActionKey, data: &Ga
         ActionKey::ProjectOrderIdx(idx) => {
             let mut rem = program;
             let chosen = rem.remove(idx);
-            if rem.len() == 1 {
-                let last = rem.pop().unwrap();
-                state.push(Frame::MarineProjectEffect {
-                    player,
-                    source,
-                    item: last,
-                });
-            } else if !rem.is_empty() {
+            if !rem.is_empty() {
                 state.push(Frame::MarineProjectRewardOrder {
                     player,
                     source,

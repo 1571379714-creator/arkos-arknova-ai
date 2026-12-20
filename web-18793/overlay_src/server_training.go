@@ -1,12 +1,14 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"arknova.training/internal/game"
@@ -505,20 +507,48 @@ func (s *Server) hint(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		turnNum := state.Turn
+		budget := normalizedBotBudget(r.BotBudget)
+		compute := normalizedBotCompute(r.BotCompute)
+		topK := 3
+		if qBudget := strings.TrimSpace(req.URL.Query().Get("budget")); qBudget != "" {
+			if !isValidBotBudget(qBudget) {
+				r.Unlock()
+				sendError(w, 400, errors.New("无效的提示搜索深度 budget 参数"))
+				return
+			}
+			budget = normalizedBotBudget(qBudget)
+		}
+		if qCompute := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("compute"))); qCompute != "" {
+			if qCompute != "gpu" && qCompute != "cpu" {
+				r.Unlock()
+				sendError(w, 400, errors.New("提示算力 compute 仅支持 gpu 或 cpu"))
+				return
+			}
+			compute = qCompute
+		}
+		if qTopK := strings.TrimSpace(req.URL.Query().Get("topK")); qTopK != "" {
+			var parsedK int
+			if _, perr := fmt.Sscanf(qTopK, "%d", &parsedK); perr == nil && parsedK >= 1 && parsedK <= 5 {
+				topK = parsedK
+			}
+		}
 		r.Unlock()
 		if s.pyWorker == nil {
 			sendError(w, 503, errors.New("Python worker 尚未就绪"))
 			return
 		}
-		advice, err := s.pyWorker.PythonHint(code, who, turnNum, 3)
+		advice, hintMeta, err := s.pyWorker.PythonHint(code, who, turnNum, topK, budget, compute)
 		if err != nil {
 			sendError(w, 422, err)
 			return
 		}
 		send(w, 200, struct {
-			Seq int `json:"seq"`
+			Seq      int             `json:"seq"`
+			Budget   string          `json:"budget"`
+			Compute  string          `json:"compute"`
+			HintMeta json.RawMessage `json:"hintMeta,omitempty"`
 			game.Advice
-		}{seq, advice})
+		}{seq, budget, compute, hintMeta, advice})
 		return
 	}
 	state, seq := r.State, len(r.Events)
@@ -546,16 +576,26 @@ type TrainingEntry struct {
 	Suggested string   `json:"suggested"`
 	Gap       float64  `json:"gap"`
 	Rating    string   `json:"rating"`
+	WinBefore *float64 `json:"winBefore,omitempty"`
+	WinAfter  *float64 `json:"winAfter,omitempty"`
+	WinDelta  *float64 `json:"winDelta,omitempty"`
+	Category  string   `json:"category,omitempty"`
 	Reasons   []string `json:"reasons"`
 }
 type TrainingAnalysis struct {
-	Player    int             `json:"player"`
-	Name      string          `json:"name"`
-	Method    string          `json:"method"`
-	Summary   string          `json:"summary"`
-	Decisions int             `json:"decisions"`
-	Entries   []TrainingEntry `json:"entries"`
-	Unrated   int             `json:"unrated"`
+	Player     int             `json:"player"`
+	Name       string          `json:"name"`
+	Method     string          `json:"method"`
+	Summary    string          `json:"summary"`
+	Decisions  int             `json:"decisions"`
+	Overview   json.RawMessage `json:"overview,omitempty"`
+	Kline      json.RawMessage `json:"kline,omitempty"`
+	Breaks     json.RawMessage `json:"breaks,omitempty"`
+	Phases     json.RawMessage `json:"phases,omitempty"`
+	Insights   json.RawMessage `json:"insights,omitempty"`
+	KeyMoments json.RawMessage `json:"keyMoments,omitempty"`
+	Entries    []TrainingEntry `json:"entries"`
+	Unrated    int             `json:"unrated"`
 }
 
 func (s *Server) analysis(w http.ResponseWriter, req *http.Request) {
@@ -597,6 +637,7 @@ func (s *Server) analysis(w http.ResponseWriter, req *http.Request) {
 		opts := r.Options
 		evs := append([]game.Event{}, r.Events...)
 		merge := r.PythonMergeEffects
+		compute := normalizedBotCompute(r.BotCompute)
 		needRebuild := len(r.History) != len(r.Events)+1
 		r.Unlock()
 		if needRebuild {
@@ -605,7 +646,7 @@ func (s *Server) analysis(w http.ResponseWriter, req *http.Request) {
 				return
 			}
 		}
-		report, aerr := pw.PythonAnalysis(code, who, names)
+		report, aerr := pw.PythonAnalysis(code, who, names, compute)
 		if aerr != nil {
 			sendError(w, 422, aerr)
 			return

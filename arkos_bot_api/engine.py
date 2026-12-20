@@ -1,11 +1,13 @@
-"""Cross-platform Arkos 1.8 / 1.9 Universal inference & MacroSearch v4.3 / v4.3-MP engine.
+"""Cross-platform Arkos 2.0 (4.5B + BeliefNet V1) & Arkos 1.9 Universal inference + MacroSearch engine.
 
 Supports:
-- Arkos 1.9 Universal 600M (max_seats=4, 2P/3P/4P x Base/Marine x Draft/NoDraft x 25 maps)
-- Arkos 1.8 Omni 3B / Map0 3B / Map*-Pro 1B (max_seats=2, 2P Marine Draft 10 maps)
-- Zero-leak public observation projection (`sanitize_observation`) for external bots
-- Both stateful session management and stateless incremental history replay
-- Auto CUDA (NVIDIA / ROCm) or CPU device selection with zero hardcoded local paths
+- Arkos 2.0 v4 (`M5-v4-20M`, `4.5B + CRN-RGSC`, max_seats=2, 2P Marine Draft all 25 maps)
+  with calibrated zero-leak `V_obs` (`ECE=1.43%`) + `MacroSearch v4.3 + Learned BeliefNet V1 (T=0.80)`.
+- Arkos 1.9 Universal 600M (max_seats=4, 2P/3P/4P x Base/Marine x Draft/NoDraft x all 25 maps)
+  with calibrated zero-leak `V_obs` + `MacroSearch v4.3 / v4.3-MP`.
+- Zero-leak public observation projection (`sanitize_observation`) for external bots.
+- Both stateful session management and stateless incremental history replay.
+- Auto CUDA (NVIDIA / ROCm) or CPU device selection with zero hardcoded local paths.
 """
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ import uuid
 import numpy as np
 import torch
 
-from .models import REPO_ROOT, ensure_model
+from .models import REPO_ROOT, ensure_model, resolve_model_path
 
 _OPT_OVERFLOW_RE = re.compile(r"M=(\d+)")
 _INT_KEYS = frozenset({
@@ -239,19 +241,48 @@ def sanitize_observation(snapshot: dict[str, Any], viewer_seat: int) -> dict[str
     return obs
 
 
-def _locate_rs_paths(rs_pkg_dir: Optional[str] = None, rs_repo_dir: Optional[str] = None) -> tuple[Path, Path]:
-    """Locate the compiled arknova_rs PyO3 extension and matching Python PPO module."""
-    candidate_repos = []
+_V20_BELIEF_FLAGS: dict[str, Any] = {
+    "use_learned_belief": True,
+    "belief_final_temp": 0.80,
+    "belief_final_min_turn": 10,
+    "belief_hand_beta": 0.35,
+    "s2_adaptive_worlds": False,
+}
+
+
+def _detect_engine_family(model_or_path: str, ckpt_path: Path) -> str:
+    _, spec = resolve_model_path(model_or_path)
+    if spec is not None:
+        return spec.engine_family
+    low = ckpt_path.name.lower()
+    if any(tok in low for tok in ("2.0", "20_", "45b", "multihead", "1500m", "2400m")):
+        return "v20"
+    return "v19"
+
+
+def _locate_rs_paths(
+    *,
+    engine_family: str = "v20",
+    rs_pkg_dir: Optional[str] = None,
+    rs_repo_dir: Optional[str] = None,
+) -> tuple[Path, Path]:
+    """Locate the compiled arknova_rs PyO3 extension and matching Python PPO/Search module."""
+    candidate_repos: list[Path] = []
     if rs_repo_dir:
         candidate_repos.append(Path(rs_repo_dir))
-    env_repo = os.environ.get("ARKOS_RS_REPO") or os.environ.get("ARKNOVA_RS_U19_V43_ROOT")
-    if env_repo:
-        candidate_repos.append(Path(env_repo))
-    candidate_repos.extend([
-        REPO_ROOT / "macro-search" / "v43-mp",
-        REPO_ROOT / "arknova-rs-u19",
-        REPO_ROOT / "arknova-rs",
-    ])
+    if engine_family == "v20":
+        for env_k in ("ARKOS_RS_V20_REPO", "ARKNOVA_RS_V20_ROOT", "ARKOS_RS_REPO"):
+            if os.environ.get(env_k):
+                candidate_repos.append(Path(os.environ[env_k]))
+        candidate_repos.extend([REPO_ROOT / "arknova-rs"])
+    else:
+        for env_k in ("ARKOS_RS_V19_REPO", "ARKNOVA_RS_U19_V43_ROOT", "ARKOS_RS_REPO"):
+            if os.environ.get(env_k):
+                candidate_repos.append(Path(os.environ[env_k]))
+        candidate_repos.extend([
+            REPO_ROOT / "macro-search" / "v43-mp",
+            REPO_ROOT / "arknova-rs-u19",
+        ])
 
     chosen_repo: Optional[Path] = None
     for r in candidate_repos:
@@ -260,23 +291,38 @@ def _locate_rs_paths(rs_pkg_dir: Optional[str] = None, rs_repo_dir: Optional[str
             break
     if chosen_repo is None:
         raise FileNotFoundError(
-            "Could not locate python/ppo/model_ppo.py. Set ARKOS_RS_REPO to the repository root."
+            f"Could not locate python/ppo/model_ppo.py for engine_family='{engine_family}'. "
+            f"Set ARKOS_RS_V20_REPO (for 2.0) or ARKOS_RS_V19_REPO (for 1.9)."
         )
 
-    candidate_pkgs = []
+    candidate_pkgs: list[Path] = []
     if rs_pkg_dir:
         candidate_pkgs.append(Path(rs_pkg_dir))
-    env_pkg = os.environ.get("ARKOS_RS_PKG") or os.environ.get("ARKNOVA_RS_U19_V43_PKG")
-    if env_pkg:
-        candidate_pkgs.append(Path(env_pkg))
-    candidate_pkgs.extend([
-        chosen_repo / "pylibs",
-        chosen_repo / "py_pkg",
-        chosen_repo / "target" / "release",
-        REPO_ROOT / "macro-search" / "v43-mp" / "pylibs",
-        REPO_ROOT / "macro-search" / "v43-mp" / "py_pkg",
-    ])
-    chosen_pkg = chosen_repo / "py_pkg"
+    if engine_family == "v20":
+        for env_k in ("ARKOS_RS_V20_PKG", "ARKNOVA_RS_V20_PKG", "ARKOS_RS_PKG"):
+            if os.environ.get(env_k):
+                candidate_pkgs.append(Path(os.environ[env_k]))
+        candidate_pkgs.extend([
+            chosen_repo / "py_ext",
+            chosen_repo / "pylibs",
+            chosen_repo / "py_pkg",
+            chosen_repo / "target" / "release",
+        ])
+        default_pkg = chosen_repo / "py_ext"
+    else:
+        for env_k in ("ARKOS_RS_V19_PKG", "ARKNOVA_RS_U19_V43_PKG", "ARKOS_RS_PKG"):
+            if os.environ.get(env_k):
+                candidate_pkgs.append(Path(os.environ[env_k]))
+        candidate_pkgs.extend([
+            chosen_repo / "pylibs",
+            chosen_repo / "py_pkg",
+            chosen_repo / "target" / "release",
+            REPO_ROOT / "macro-search" / "v43-mp" / "pylibs",
+            REPO_ROOT / "macro-search" / "v43-mp" / "py_pkg",
+        ])
+        default_pkg = chosen_repo / "pylibs"
+
+    chosen_pkg = default_pkg
     for p in candidate_pkgs:
         if p.is_dir() and any(p.glob("arknova_rs*")):
             chosen_pkg = p.resolve()
@@ -299,11 +345,11 @@ class GameSession:
 
 
 class ArkosEngine:
-    """Thread-safe cross-platform Arkos 1.8 / 1.9 Universal engine + MacroSearch v4.3 / v4.3-MP."""
+    """Thread-safe cross-platform Arkos 2.0 (4.5B + BeliefNet V1) & Arkos 1.9 Universal engine."""
 
     def __init__(
         self,
-        model: str = "1.9-universal",
+        model: str = "2.0",
         *,
         device: str = "auto",
         threads: int = 4,
@@ -312,6 +358,7 @@ class ArkosEngine:
         rs_pkg_dir: Optional[str] = None,
         rs_repo_dir: Optional[str] = None,
         default_preset: str = "high",
+        disable_belief: bool = False,
     ) -> None:
         self._lock = threading.Lock()
         self.model_name = str(model)
@@ -320,24 +367,52 @@ class ArkosEngine:
 
         ckpt_path = ensure_model(model, models_dir=models_dir, auto_download=auto_download)
         self.checkpoint_path = ckpt_path
+        self.engine_family = _detect_engine_family(model, ckpt_path)
 
-        rs_repo, rs_pkg = _locate_rs_paths(rs_pkg_dir=rs_pkg_dir, rs_repo_dir=rs_repo_dir)
+        rs_repo, rs_pkg = _locate_rs_paths(
+            engine_family=self.engine_family,
+            rs_pkg_dir=rs_pkg_dir,
+            rs_repo_dir=rs_repo_dir,
+        )
         self.rs_repo = rs_repo
         self.rs_pkg = rs_pkg
-        for p in (str(rs_pkg), str(rs_repo)):
-            if p not in sys.path:
-                sys.path.insert(0, p)
+
+        if self.engine_family == "v20":
+            os.environ["ARKOS_RS_V20_PKG"] = str(rs_pkg)
+            os.environ.setdefault("ARKNOVA_RS_ROOT", str(rs_repo))
+        os.environ.setdefault("ARKNOVA_ORACLE_ROOT", str((REPO_ROOT / "oracle" / "python-marine-draft").resolve()))
+
+        # Ensure matching sys.path precedence for this engine family
+        for p in (str(rs_repo), str(rs_pkg)):
+            if p in sys.path:
+                sys.path.remove(p)
+            sys.path.insert(0, p)
+
+        # Check if a conflicting arknova_rs binary from the other family is already imported
+        loaded_mod = sys.modules.get("arknova_rs")
+        if loaded_mod is not None:
+            loaded_file = Path(getattr(loaded_mod, "__file__", "") or "").resolve()
+            if loaded_file.parent != rs_pkg.resolve():
+                raise RuntimeError(
+                    f"Cannot load engine_family='{self.engine_family}' in the same Python process as an "
+                    f"already-loaded `arknova_rs` from {loaded_file.parent} (expected {rs_pkg}). "
+                    f"Use separate processes or `StdioArkosBot` (`python -m arkos_bot_api.server --stdio`) "
+                    f"when running Arkos 2.0 and Arkos 1.9 Universal side by side."
+                )
 
         try:
             import arknova_rs  # type: ignore
         except ImportError as exc:
+            build_dir = REPO_ROOT / ("arknova-rs" if self.engine_family == "v20" else "macro-search/v43-mp")
+            sub = "py_ext" if self.engine_family == "v20" else "pylibs"
+            env_hint = "ARKOS_RS_V20_PKG" if self.engine_family == "v20" else "ARKOS_RS_V19_PKG"
             raise ImportError(
-                f"Failed to import compiled Rust module `arknova_rs` (searched {rs_pkg}).\n"
+                f"Failed to import compiled Rust module `arknova_rs` for '{self.engine_family}' (searched {rs_pkg}).\n"
                 f"Build it once with:\n"
-                f"  cd {REPO_ROOT / 'macro-search' / 'v43-mp'}\n"
+                f"  cd {build_dir}\n"
                 f"  cargo build --release -p arknova-py\n"
-                f"  mkdir -p pylibs && cp target/release/libarknova_rs.so pylibs/arknova_rs.so\n"
-                f"Or set ARKOS_RS_PKG=/path/to/dir-containing-arknova_rs.so"
+                f"  mkdir -p {sub} && cp target/release/libarknova_rs.so {sub}/arknova_rs.so\n"
+                f"Or set {env_hint}=/path/to/dir-containing-arknova_rs.so"
             ) from exc
 
         from python.ppo import model_ppo  # type: ignore
@@ -350,22 +425,35 @@ class ArkosEngine:
             resolved_dev = "cuda" if torch.cuda.is_available() else "cpu"
         else:
             resolved_dev = str(device).lower()
+            if resolved_dev == "cuda" and not torch.cuda.is_available():
+                resolved_dev = "cpu"
         self.device = torch.device(resolved_dev)
         self.is_cuda = self.device.type == "cuda"
         self.use_bf16 = bool(self.is_cuda and torch.cuda.is_bf16_supported())
         if not self.is_cuda:
             torch.set_num_threads(max(1, min(self.threads, os.cpu_count() or 4)))
 
+        if self.is_cuda and hasattr(model_ppo, "configure_rocm_sdpa"):
+            try:
+                model_ppo.configure_rocm_sdpa()
+            except Exception:
+                pass
+
         self.net, self._ckpt_meta = model_ppo.load_ppo_checkpoint(
             str(ckpt_path), self.device, use_ema=True
         )
         self.net.eval()
+        if hasattr(self.net, "fixed_board_id") and getattr(self.net, "fixed_board_id") is not None:
+            self.net.fixed_board_id = None
 
         self.encoder_version = int(getattr(self.net, "encoder_version", 18))
-        self.max_seats = int(getattr(self.net, "max_seats", 4))
+        self.max_seats = int(getattr(self.net, "max_seats", 2 if self.engine_family == "v20" else 4))
         self.assume_full_seats = bool(getattr(self.net, "assume_full_seats", self.max_seats == 2))
         self.has_obs_value = bool(
             getattr(self.net, "use_obs_value", False) and getattr(self.net, "obs_value_trunk", None) is not None
+        )
+        self.has_obs_belief = bool(
+            self.engine_family == "v20" and getattr(self.net, "use_obs_belief", False) and (not disable_belief)
         )
         self.has_macro_search = hasattr(arknova_rs, "MacroSearcher")
         self.use_packed = bool(self.has_macro_search and hasattr(arknova_rs.MacroSearcher, "next_batch_into"))
@@ -383,6 +471,99 @@ class ArkosEngine:
             if self.use_packed
             else None
         )
+
+        # Arkos 2.0 (v20) MacroSearch v4.3 + Learned BeliefNet V1 + optional CUDA/HIP Graph wiring
+        self._cg_runner: Any = None
+        self._v20_presets: dict[str, dict[str, Any]] = {}
+        self._v20_forward_pol: Any = None
+        self._v20_vobs_fn: Any = None
+        self._v20_run_macro: Any = None
+        if self.engine_family == "v20":
+            from python.search.cuda_graph_policy import CudaGraphPolicyRunner  # type: ignore
+            from python.search.run_macro_v5 import (  # type: ignore
+                INTERACTIVE_TIME_BUDGET_MS,
+                TITAN_BUDGET,
+                V43_ALGO_FLAGS,
+                V43_E0_BASE,
+                V5_LIGHT_BASE,
+                _forward_unpacked_policy_only,
+                estimate_root_vobs_winrate,
+                run_single_macro_search,
+            )
+
+            self._v20_forward_pol = _forward_unpacked_policy_only
+            self._v20_vobs_fn = estimate_root_vobs_winrate
+            self._v20_run_macro = run_single_macro_search
+            belief_cfg = (
+                dict(_V20_BELIEF_FLAGS)
+                if self.has_obs_belief
+                else {
+                    "use_learned_belief": False,
+                    "belief_final_temp": 0.0,
+                    "belief_final_min_turn": 6,
+                    "belief_hand_beta": 0.0,
+                    "s2_adaptive_worlds": False,
+                }
+            )
+            self._v20_presets = {
+                "medium": {
+                    **V5_LIGHT_BASE,
+                    **V43_ALGO_FLAGS,
+                    **belief_cfg,
+                    "max_seats": 2,
+                    "v18_housing": True,
+                    "time_budget_ms": 0,
+                },
+                "high": {
+                    **V43_E0_BASE,
+                    **V43_ALGO_FLAGS,
+                    **belief_cfg,
+                    "max_seats": 2,
+                    "v18_housing": True,
+                    "time_budget_ms": INTERACTIVE_TIME_BUDGET_MS if self.is_cuda else 0,
+                },
+                "max": {
+                    **V43_E0_BASE,
+                    **V43_ALGO_FLAGS,
+                    **belief_cfg,
+                    "max_seats": 2,
+                    "v18_housing": True,
+                    "num_worlds": 20,
+                    "horizon_turns": 16,
+                    "max_rollout_steps": 300,
+                    "max_cands": 6,
+                    "opening_worlds": 32,
+                    "opening_horizon_turns": 14,
+                    "opening_max_cands": 10,
+                    "endgame_worlds": 32,
+                    "endgame_horizon_turns": 99,
+                    "halving_first_worlds": 0,
+                    "expand_turn_macros": 3,
+                    "me_next_cands": 1,
+                    "verify_extra_worlds": 24,
+                    "verify_stage3_worlds": 32,
+                    "time_budget_ms": 0,
+                },
+                "ultra": {
+                    **V43_E0_BASE,
+                    **TITAN_BUDGET,
+                    **V43_ALGO_FLAGS,
+                    **belief_cfg,
+                    "max_seats": 2,
+                    "v18_housing": True,
+                    "time_budget_ms": 0,
+                },
+            }
+            if self.is_cuda:
+                try:
+                    self._cg_runner = CudaGraphPolicyRunner(
+                        self.net,
+                        use_bf16=self.use_bf16,
+                        allow_rocm=True,
+                        capture_value_graph=True,
+                    )
+                except Exception:
+                    self._cg_runner = None
 
         self._pol_keys = tuple(model_ppo.UNPACKED_POL_KEYS)
         self._val_world_keys = tuple(
@@ -403,12 +584,14 @@ class ArkosEngine:
         return {
             "ok": True,
             "model": self.model_name,
+            "engine_family": self.engine_family,
             "checkpoint": str(self.checkpoint_path.name),
             "device": str(self.device),
             "encoder_version": self.encoder_version,
             "max_seats": self.max_seats,
             "assume_full_seats": self.assume_full_seats,
             "has_obs_value": self.has_obs_value,
+            "has_learned_belief": self.has_obs_belief,
             "has_macro_search": self.has_macro_search,
             "packed_obs": self.use_packed,
             "default_preset": self.default_preset,
@@ -431,10 +614,34 @@ class ArkosEngine:
                 f"Model '{self.model_name}' supports max_seats={self.max_seats}, got n_players={n_players}. "
                 f"Use model='1.9-universal' for 3P/4P games."
             )
-        promo_spec = ",".join(sorted({str(p).strip().lower() for p in promo_packs if str(p).strip()})) or "none"
         sm = [normalize_map_name(m) for m in seat_maps]
         if len(sm) != n_players:
             sm = [sm[0] if sm else "map0"] * n_players
+        promo_list = sorted({str(p).strip().lower() for p in promo_packs if str(p).strip()})
+
+        if self.engine_family == "v20":
+            if int(n_players) != 2 or str(ruleset).lower() != "marine" or (not bool(marine_draft)) or bool(peaceful):
+                raise ValueError(
+                    f"Arkos 2.0 ('{self.model_name}') is specialized for 2P Marine Worlds Action Draft (non-peaceful, all 25 maps). "
+                    f"For 3P/4P, Base game, non-draft, or peaceful modes, use model='1.9-universal'."
+                )
+            try:
+                return self._arknova_rs.ParityEnv(
+                    seed=int(seed),
+                    use_py_rng=True,
+                    map_name=sm[0],
+                    seat_maps=(sm[0], sm[1]),
+                    promo_packs=promo_list,
+                )
+            except TypeError:
+                return self._arknova_rs.ParityEnv(
+                    seed=int(seed),
+                    use_py_rng=True,
+                    map_name=sm[0],
+                    seat_maps=(sm[0], sm[1]),
+                )
+
+        promo_spec = ",".join(promo_list) or "none"
         return self._arknova_rs.ParityEnv(
             seed=int(seed),
             use_py_rng=True,
@@ -590,7 +797,69 @@ class ArkosEngine:
 
         actor = int(env.to_move())
         ds = int(det_seed if det_seed is not None else 20261216) & 0xFFFFFFFFFFFFFFFF
-        if resolved_preset == "low" or len(legal_keys) == 1:
+        belief_queried = False
+        if self.engine_family == "v20":
+            if resolved_preset == "low" or len(legal_keys) == 1:
+                pb = env.encode_v17(
+                    privileged=False,
+                    max_seats=2,
+                    compact_option_cells=True,
+                    omit_option_effects=True,
+                    v18_housing=True,
+                )
+                ppk = int(pb["pack_len"])
+                logits = self._v20_forward_pol(self.net, pb, ppk, self.device, use_bf16=self.use_bf16)
+                probs = _softmax(logits)
+                if self.has_obs_value:
+                    vo = self._v20_vobs_fn(
+                        self.net,
+                        pb,
+                        self.device,
+                        use_bf16=self.use_bf16,
+                        include_uncertainty=self.has_obs_belief,
+                    )
+                    val = float(vo["v_win_mean"])
+                else:
+                    val = self._root_obs_value(env, det_seed=ds)
+                best_idx = max(range(len(probs)), key=probs.__getitem__) if probs else 0
+                chosen_key = legal_keys[best_idx]
+                searched = False
+                verified = False
+            else:
+                spec = self._v20_presets[resolved_preset]
+                res, _stats = self._v20_run_macro(
+                    env,
+                    self.net,
+                    spec,
+                    self.device,
+                    det_seed=ds,
+                    num_threads=self.threads,
+                    max_batch_size=self.max_batch_size,
+                    obs_value=False,
+                    use_bf16=self.use_bf16,
+                    use_packed_obs=True,
+                    cg_runner=self._cg_runner,
+                    buf=self._staging_buf,
+                )
+                probs = [float(x) for x in res["root_probs"]]
+                chosen_key = normalize_action_key(str(res["chosen_key_json"]))
+                best_idx = legal_keys.index(chosen_key)
+                if self.has_obs_value:
+                    vo = self._v20_vobs_fn(
+                        self.net,
+                        env,
+                        self.device,
+                        use_bf16=self.use_bf16,
+                        include_uncertainty=self.has_obs_belief,
+                    )
+                    val = float(vo["v_win_mean"])
+                else:
+                    best_sc = res.get("best_score")
+                    val = float(best_sc) if best_sc is not None else 0.0
+                searched = bool(res.get("searched", False))
+                verified = bool(res.get("verified", False))
+                belief_queried = bool(res.get("root_belief_queried", False))
+        elif resolved_preset == "low" or len(legal_keys) == 1:
             pb = env.encode_v17(
                 privileged=False,
                 max_seats=self.max_seats,
@@ -686,6 +955,7 @@ class ArkosEngine:
             "val": round(val, 5),
             "searched": searched,
             "verified": verified,
+            "belief_queried": belief_queried,
             "top_candidates": top_candidates,
             "num_legal": len(legal_keys),
         }
@@ -862,6 +1132,18 @@ class ArkosEngine:
                 )
                 synced = []
             for k in norm_hist[len(synced) :]:
+                # Cross-version parity bridge between Arkos 2.0 (v6 explicit 1-option marine_project_reward_order)
+                # and Arkos 1.9 (v43-mp auto-collapsed single-option marine_project_reward_order).
+                if not env.is_over():
+                    top_fk = str(env.top_frame_kind() or "")
+                    if k in ('["cube"]', '["project",0]') and top_fk != "marine_project_reward_order":
+                        continue
+                    while not env.is_over() and str(env.top_frame_kind() or "") == "marine_project_reward_order":
+                        lks = [normalize_action_key(x) for x in env.legal_keys_json()]
+                        if len(lks) == 1 and lks[0] != k:
+                            env.step_by_key_json(lks[0])
+                        else:
+                            break
                 env.step_by_key_json(k)
             self._history_cache[game_id] = (cfg_key, norm_hist, env)
             self._history_cache.move_to_end(game_id)

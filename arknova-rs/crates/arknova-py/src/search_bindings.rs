@@ -4,14 +4,28 @@
 //! - `ReplayBuffer` (compact Rust ring buffer + zero-copy `push_from_pool` + parallel `sample_batch`)
 //! - `HeadToHeadRunner` (`N=100` symmetric paired deals + full behavioral health audit)
 
-use crate::encoded_batch_to_pydict;
-use arknova_core::data::game_data;
-use arknova_search::{
-    AgentSpec, BatchKind, EndgameConfig, EndgameMatchRunner as RustEndgameRunner,
-    GumbelBatchPool as RustPool, GumbelConfig, HeadToHeadRunner as RustH2HRunner,
-    ReplayBuffer as RustReplayBuffer, SampledBatch,
+use crate::ppo_bindings::{
+    extract_opt_bufs, extract_state_bufs, map_ppo_err, verify_disjoint,
 };
-use numpy::{PyArray1, PyReadonlyArray1};
+use crate::{encoded_batch_to_pydict, ParityEnv};
+use arknova_core::data::game_data;
+use arknova_core::determinize;
+use arknova_core::engine;
+use arknova_core::ids::N_PLAYERS;
+use arknova_core::public_history::PUB_HISTORY_DIM;
+use arknova_core::rng::GameRng;
+use arknova_core::state::{ActionKey, GameState};
+use arknova_encode::v17::{encode_batch, EncodeConfig};
+use arknova_encode::vocab as EV;
+use arknova_search::{
+    AgentSpec, BatchKind, EndgameConfig, EndgameMatchRunner as RustEndgameRunner, ExitDrainBatch,
+    GumbelBatchPool as RustPool, GumbelConfig, HeadToHeadRunner as RustH2HRunner, MacroBatchKind,
+    MacroConfig, MacroExportConfig, MacroGameResult, MacroH2HRunner as RustMacroH2HRunner,
+    ReplayBuffer as RustReplayBuffer, SampledBatch, SiblingDrainBatch,
+    SingleMacroRunner as RustSingleMacroRunner, UnifiedAgentSpec, VSearchDrainBatch,
+};
+use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArrayDyn, PyUntypedArrayMethods};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -681,5 +695,1430 @@ impl PyHeadToHeadRunner {
             out.push(d);
         }
         Ok(out)
+    }
+}
+
+
+// ============================================================================
+// MacroSearch v5.0 PyO3 Bindings (`MacroH2HRunner`, `MacroSearcher`, `encode_root_determinizations`)
+// ============================================================================
+
+fn macro_batch_kind_str(kind: MacroBatchKind) -> &'static str {
+    match kind {
+        MacroBatchKind::PolicyOnly => "policy",
+        MacroBatchKind::ValueOnly => "value",
+        MacroBatchKind::PolicyAndValue => "policy_value",
+        MacroBatchKind::RootBelief => "root_belief",
+    }
+}
+
+fn write_opt_pub_history_buf(
+    target_buf: &Bound<'_, PyDict>,
+    hist: &[f32],
+) -> PyResult<()> {
+    let Some(item) = target_buf.get_item("pub_history")? else {
+        return Ok(());
+    };
+    let mut arr: PyReadwriteArrayDyn<'_, f32> = item.extract().map_err(|e| {
+        PyValueError::new_err(format!(
+            "buffer key 'pub_history' must be a writable float32 numpy ndarray: {e}"
+        ))
+    })?;
+    let sl = arr.as_slice_mut().map_err(|e| {
+        PyValueError::new_err(format!(
+            "buffer key 'pub_history' must be C-contiguous and writable: {e}"
+        ))
+    })?;
+    if sl.len() < hist.len() {
+        return Err(pyo3::exceptions::PyBufferError::new_err(format!(
+            "buffer 'pub_history' too small: len={} < needed={}",
+            sl.len(),
+            hist.len()
+        )));
+    }
+    sl[..hist.len()].copy_from_slice(hist);
+    Ok(())
+}
+
+fn hist_to_pyarray2<'py>(py: Python<'py>, hist: &[f32]) -> PyResult<Bound<'py, PyArray2<f32>>> {
+    let b = hist.len() / PUB_HISTORY_DIM;
+    PyArray1::from_slice(py, hist)
+        .reshape([b, PUB_HISTORY_DIM])
+        .map_err(|e| PyValueError::new_err(format!("failed to reshape pub_history: {e}")))
+}
+
+fn exit_drain_to_pydict<'py>(py: Python<'py>, eb: ExitDrainBatch) -> PyResult<Bound<'py, PyDict>> {
+    let b = eb.batch_size;
+    let m = eb.total_options;
+    let pl = eb.pack_len;
+    let cfg = eb.enc_cfg;
+    let n_sc = cfg.total_scalars();
+    let se = cfg.set_extra_stride();
+    let ms = cfg.max_seats;
+    let cf = cfg.cell_feature_stride();
+    let oc = cfg.option_cell_stride();
+    let d = PyDict::new(py);
+    d.set_item("batch_size", b)?;
+    d.set_item("total_options", m)?;
+    d.set_item("pack_len", pl)?;
+    d.set_item("scalars", PyArray1::from_vec(py, eb.scalars).reshape([b, n_sc])?)?;
+    d.set_item("context", PyArray1::from_vec(py, eb.context).reshape([b, 2])?)?;
+    d.set_item(
+        "packed_card_ids",
+        PyArray1::from_vec(py, eb.packed_card_ids).reshape([b, pl])?,
+    )?;
+    d.set_item(
+        "packed_set_extras",
+        PyArray1::from_vec(py, eb.packed_set_extras).reshape([b, pl, se])?,
+    )?;
+    d.set_item(
+        "packed_slot_kind",
+        PyArray1::from_vec(py, eb.packed_slot_kind).reshape([b, pl])?,
+    )?;
+    d.set_item(
+        "maps_dyn",
+        PyArray1::from_vec(py, eb.maps_dyn).reshape([b, ms, EV::N_CELLS, cf])?,
+    )?;
+    d.set_item("maps_bid", PyArray1::from_vec(py, eb.maps_bid).reshape([b, ms])?)?;
+    d.set_item("option_words", PyArray1::from_vec(py, eb.option_words).reshape([m, 3])?)?;
+    d.set_item(
+        "option_cards",
+        PyArray1::from_vec(py, eb.option_cards).reshape([m, EV::OPTION_CARDS])?,
+    )?;
+    d.set_item(
+        "option_numbers",
+        PyArray1::from_vec(py, eb.option_numbers).reshape([m, EV::OPTION_NUMBERS])?,
+    )?;
+    d.set_item(
+        "option_cell_ids",
+        PyArray1::from_vec(py, eb.option_cell_ids).reshape([m, oc])?,
+    )?;
+    d.set_item(
+        "option_packed_slots",
+        PyArray1::from_vec(py, eb.option_packed_slots).reshape([m, EV::OPTION_CARDS])?,
+    )?;
+    d.set_item("option_build_cat", PyArray1::from_vec(py, eb.option_build_cat))?;
+    d.set_item("counts", PyArray1::from_vec(py, eb.counts))?;
+    d.set_item("owner", PyArray1::from_vec(py, eb.owner))?;
+    d.set_item("cand_q", PyArray1::from_vec(py, eb.cand_q))?;
+    d.set_item("cand_mask", PyArray1::from_vec(py, eb.cand_mask))?;
+    d.set_item("prior_prob", PyArray1::from_vec(py, eb.prior_prob))?;
+    d.set_item("chosen_idx", PyArray1::from_vec(py, eb.chosen_idx))?;
+    d.set_item("greedy_idx", PyArray1::from_vec(py, eb.greedy_idx))?;
+    d.set_item("was_searched", PyArray1::from_vec(py, eb.was_searched))?;
+    d.set_item("was_override", PyArray1::from_vec(py, eb.was_override))?;
+    d.set_item("frame_kind", PyArray1::from_vec(py, eb.frame_kind))?;
+    d.set_item("turn_pp", PyArray1::from_vec(py, eb.turn_pp))?;
+    d.set_item("outcome_win", PyArray1::from_vec(py, eb.outcome_win))?;
+    d.set_item("outcome_mgn", PyArray1::from_vec(py, eb.outcome_mgn))?;
+    d.set_item("game_id", PyArray1::from_vec(py, eb.game_id))?;
+    d.set_item("deal_seed", PyArray1::from_vec(py, eb.deal_seed))?;
+    d.set_item("actor", PyArray1::from_vec(py, eb.actor))?;
+    d.set_item("model_id", PyArray1::from_vec(py, eb.model_id))?;
+    Ok(d)
+}
+
+fn sibling_drain_to_pydict<'py>(
+    py: Python<'py>,
+    sb: SiblingDrainBatch,
+) -> PyResult<Bound<'py, PyDict>> {
+    let p = sb.num_pairs;
+    let pl = sb.pack_len;
+    let cfg = sb.enc_cfg;
+    let n_sc = cfg.total_scalars();
+    let se = cfg.set_extra_stride();
+    let ms = cfg.max_seats;
+    let cf = cfg.cell_feature_stride();
+    let d = PyDict::new(py);
+    d.set_item("num_pairs", p)?;
+    d.set_item("pack_len", pl)?;
+    d.set_item(
+        "leaf_a_scalars",
+        PyArray1::from_vec(py, sb.leaf_a_scalars).reshape([p, n_sc])?,
+    )?;
+    d.set_item(
+        "leaf_a_context",
+        PyArray1::from_vec(py, sb.leaf_a_context).reshape([p, 2])?,
+    )?;
+    d.set_item(
+        "leaf_a_packed_card_ids",
+        PyArray1::from_vec(py, sb.leaf_a_packed_card_ids).reshape([p, pl])?,
+    )?;
+    d.set_item(
+        "leaf_a_packed_set_extras",
+        PyArray1::from_vec(py, sb.leaf_a_packed_set_extras).reshape([p, pl, se])?,
+    )?;
+    d.set_item(
+        "leaf_a_packed_slot_kind",
+        PyArray1::from_vec(py, sb.leaf_a_packed_slot_kind).reshape([p, pl])?,
+    )?;
+    d.set_item(
+        "leaf_a_maps_dyn",
+        PyArray1::from_vec(py, sb.leaf_a_maps_dyn).reshape([p, ms, EV::N_CELLS, cf])?,
+    )?;
+    d.set_item(
+        "leaf_a_maps_bid",
+        PyArray1::from_vec(py, sb.leaf_a_maps_bid).reshape([p, ms])?,
+    )?;
+    d.set_item(
+        "leaf_a_priv_sets",
+        PyArray1::from_vec(py, sb.leaf_a_priv_sets).reshape([p, EV::PRIV_SLOTS])?,
+    )?;
+    d.set_item(
+        "leaf_a_priv_positions",
+        PyArray1::from_vec(py, sb.leaf_a_priv_positions).reshape([p, EV::PRIV_SLOTS, 1])?,
+    )?;
+    d.set_item(
+        "leaf_a_priv_scalars",
+        PyArray1::from_vec(py, sb.leaf_a_priv_scalars).reshape([p, EV::PRIV_SCALARS])?,
+    )?;
+    d.set_item(
+        "leaf_b_scalars",
+        PyArray1::from_vec(py, sb.leaf_b_scalars).reshape([p, n_sc])?,
+    )?;
+    d.set_item(
+        "leaf_b_context",
+        PyArray1::from_vec(py, sb.leaf_b_context).reshape([p, 2])?,
+    )?;
+    d.set_item(
+        "leaf_b_packed_card_ids",
+        PyArray1::from_vec(py, sb.leaf_b_packed_card_ids).reshape([p, pl])?,
+    )?;
+    d.set_item(
+        "leaf_b_packed_set_extras",
+        PyArray1::from_vec(py, sb.leaf_b_packed_set_extras).reshape([p, pl, se])?,
+    )?;
+    d.set_item(
+        "leaf_b_packed_slot_kind",
+        PyArray1::from_vec(py, sb.leaf_b_packed_slot_kind).reshape([p, pl])?,
+    )?;
+    d.set_item(
+        "leaf_b_maps_dyn",
+        PyArray1::from_vec(py, sb.leaf_b_maps_dyn).reshape([p, ms, EV::N_CELLS, cf])?,
+    )?;
+    d.set_item(
+        "leaf_b_maps_bid",
+        PyArray1::from_vec(py, sb.leaf_b_maps_bid).reshape([p, ms])?,
+    )?;
+    d.set_item(
+        "leaf_b_priv_sets",
+        PyArray1::from_vec(py, sb.leaf_b_priv_sets).reshape([p, EV::PRIV_SLOTS])?,
+    )?;
+    d.set_item(
+        "leaf_b_priv_positions",
+        PyArray1::from_vec(py, sb.leaf_b_priv_positions).reshape([p, EV::PRIV_SLOTS, 1])?,
+    )?;
+    d.set_item(
+        "leaf_b_priv_scalars",
+        PyArray1::from_vec(py, sb.leaf_b_priv_scalars).reshape([p, EV::PRIV_SCALARS])?,
+    )?;
+    d.set_item("q_a", PyArray1::from_vec(py, sb.q_a))?;
+    d.set_item("q_b", PyArray1::from_vec(py, sb.q_b))?;
+    d.set_item("v_base_a", PyArray1::from_vec(py, sb.v_base_a))?;
+    d.set_item("v_base_b", PyArray1::from_vec(py, sb.v_base_b))?;
+    d.set_item("sign_a", PyArray1::from_vec(py, sb.sign_a))?;
+    d.set_item("sign_b", PyArray1::from_vec(py, sb.sign_b))?;
+    d.set_item("turn_pp", PyArray1::from_vec(py, sb.turn_pp))?;
+    d.set_item("game_id", PyArray1::from_vec(py, sb.game_id))?;
+    d.set_item("deal_seed", PyArray1::from_vec(py, sb.deal_seed))?;
+    d.set_item("world_id", PyArray1::from_vec(py, sb.world_id))?;
+    d.set_item("n_common_worlds", PyArray1::from_vec(py, sb.n_common_worlds))?;
+    Ok(d)
+}
+
+fn vsearch_drain_to_pydict<'py>(
+    py: Python<'py>,
+    vb: VSearchDrainBatch,
+) -> PyResult<Bound<'py, PyDict>> {
+    let b = vb.batch_size;
+    let pl = vb.pack_len;
+    let cfg = vb.enc_cfg;
+    let n_sc = cfg.total_scalars();
+    let se = cfg.set_extra_stride();
+    let ms = cfg.max_seats;
+    let cf = cfg.cell_feature_stride();
+    let d = PyDict::new(py);
+    d.set_item("batch_size", b)?;
+    d.set_item("pack_len", pl)?;
+    d.set_item("scalars", PyArray1::from_vec(py, vb.scalars).reshape([b, n_sc])?)?;
+    d.set_item("context", PyArray1::from_vec(py, vb.context).reshape([b, 2])?)?;
+    d.set_item(
+        "packed_card_ids",
+        PyArray1::from_vec(py, vb.packed_card_ids).reshape([b, pl])?,
+    )?;
+    d.set_item(
+        "packed_set_extras",
+        PyArray1::from_vec(py, vb.packed_set_extras).reshape([b, pl, se])?,
+    )?;
+    d.set_item(
+        "packed_slot_kind",
+        PyArray1::from_vec(py, vb.packed_slot_kind).reshape([b, pl])?,
+    )?;
+    d.set_item(
+        "maps_dyn",
+        PyArray1::from_vec(py, vb.maps_dyn).reshape([b, ms, EV::N_CELLS, cf])?,
+    )?;
+    d.set_item("maps_bid", PyArray1::from_vec(py, vb.maps_bid).reshape([b, ms])?)?;
+    d.set_item(
+        "priv_sets",
+        PyArray1::from_vec(py, vb.priv_sets).reshape([b, EV::PRIV_SLOTS])?,
+    )?;
+    d.set_item(
+        "priv_positions",
+        PyArray1::from_vec(py, vb.priv_positions).reshape([b, EV::PRIV_SLOTS, 1])?,
+    )?;
+    d.set_item(
+        "priv_scalars",
+        PyArray1::from_vec(py, vb.priv_scalars).reshape([b, EV::PRIV_SCALARS])?,
+    )?;
+    d.set_item("z_win", PyArray1::from_vec(py, vb.z_win))?;
+    d.set_item("z_margin", PyArray1::from_vec(py, vb.z_margin))?;
+    d.set_item("rem_turns", PyArray1::from_vec(py, vb.rem_turns))?;
+    d.set_item("rem_breaks", PyArray1::from_vec(py, vb.rem_breaks))?;
+    d.set_item("game_id", PyArray1::from_vec(py, vb.game_id))?;
+    d.set_item("deal_seed", PyArray1::from_vec(py, vb.deal_seed))?;
+    d.set_item("seat", PyArray1::from_vec(py, vb.seat))?;
+    d.set_item("model_id", PyArray1::from_vec(py, vb.model_id))?;
+    d.set_item("turn_idx", PyArray1::from_vec(py, vb.turn_idx))?;
+    d.set_item("turn_pp", PyArray1::from_vec(py, vb.turn_pp))?;
+    d.set_item("breaks_done", PyArray1::from_vec(py, vb.breaks_done))?;
+    d.set_item("was_searched", PyArray1::from_vec(py, vb.was_searched))?;
+    d.set_item("was_override", PyArray1::from_vec(py, vb.was_override))?;
+    d.set_item("dq_search", PyArray1::from_vec(py, vb.dq_search))?;
+    d.set_item("chosen_idx", PyArray1::from_vec(py, vb.chosen_idx))?;
+    Ok(d)
+}
+
+fn copy_1d_f32(a: PyReadonlyArray1<'_, f32>) -> Vec<f32> {
+    match a.as_slice() {
+        Ok(s) => s.to_vec(),
+        Err(_) => a.as_array().iter().copied().collect(),
+    }
+}
+
+fn flatten_belief_2d(
+    arr: Option<PyReadonlyArray2<'_, f32>>,
+    expected_cols: usize,
+    name: &str,
+) -> PyResult<Option<Vec<f32>>> {
+    match arr {
+        None => Ok(None),
+        Some(a) => {
+            let sh = a.shape();
+            if sh.len() != 2 || sh[1] != expected_cols {
+                return Err(PyValueError::new_err(format!(
+                    "{name} must have shape (B, {expected_cols}), got {sh:?}"
+                )));
+            }
+            let flat = match a.as_slice() {
+                Ok(s) => s.to_vec(),
+                Err(_) => a.as_array().iter().copied().collect(),
+            };
+            Ok(Some(flat))
+        }
+    }
+}
+
+fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
+    let kind: String = d
+        .get_item("kind")?
+        .map(|v| v.extract())
+        .transpose()?
+        .unwrap_or_else(|| "greedy".to_string());
+    let v18: bool = d
+        .get_item("v18_housing")?
+        .map(|v| v.extract())
+        .transpose()?
+        .unwrap_or(true);
+    let max_seats: usize = d
+        .get_item("max_seats")?
+        .map(|v| v.extract())
+        .transpose()?
+        .unwrap_or(N_PLAYERS);
+    if max_seats != N_PLAYERS {
+        return Err(PyValueError::new_err(format!(
+            "2P MacroSearch v5 engine requires max_seats={N_PLAYERS} (got {max_seats})"
+        )));
+    }
+    match kind.as_str() {
+        "greedy" => Ok(UnifiedAgentSpec::Greedy {
+            v18_housing: v18,
+            max_seats,
+        }),
+        "gumbel" => {
+            let get_u32 = |k: &str, def: u32| -> PyResult<u32> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(def))
+            };
+            let get_usize = |k: &str, def: usize| -> PyResult<usize> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(def))
+            };
+            let get_f32 = |k: &str, def: f32| -> PyResult<f32> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(def))
+            };
+            let get_bool = |k: &str, def: bool| -> PyResult<bool> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(def))
+            };
+            Ok(UnifiedAgentSpec::Gumbel {
+                strategic_sims: get_u32("sims", 64)?,
+                build_sims: get_u32("build_sims", 16)?,
+                sub_sims: get_u32("sub_sims", 8)?,
+                num_worlds: get_usize("num_worlds", 4)?,
+                c_scale: get_f32("c_scale", 0.1)?,
+                q_rescale_floor: get_f32("q_floor", 0.25)?,
+                privileged_value: get_bool("privileged", true)?,
+                v18_housing: v18,
+                max_seats,
+            })
+        }
+        "macro" => {
+            let def = MacroConfig::default();
+            let get_usize = |k: &str, v0: usize| -> PyResult<usize> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(v0))
+            };
+            let get_i32 = |k: &str, v0: i32| -> PyResult<i32> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(v0))
+            };
+            let get_f32 = |k: &str, v0: f32| -> PyResult<f32> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(v0))
+            };
+            let get_u8 = |k: &str, v0: u8| -> PyResult<u8> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(v0))
+            };
+            let get_u16 = |k: &str, v0: u16| -> PyResult<u16> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(v0))
+            };
+            let get_u32 = |k: &str, v0: u32| -> PyResult<u32> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(v0))
+            };
+            let get_bool = |k: &str, v0: bool| -> PyResult<bool> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(v0))
+            };
+            let terminal_anchor_mode = get_u8("terminal_anchor_mode", def.terminal_anchor_mode)?;
+            if terminal_anchor_mode > 2 {
+                return Err(PyValueError::new_err(format!(
+                    "terminal_anchor_mode must be 0, 1, or 2 (got {terminal_anchor_mode})"
+                )));
+            }
+            let score_center_scale = get_f32("score_center_scale", def.score_center_scale)?;
+            if !score_center_scale.is_finite() || score_center_scale <= 0.0 {
+                return Err(PyValueError::new_err(format!(
+                    "score_center_scale must be finite and > 0 (got {score_center_scale})"
+                )));
+            }
+            let race_t_stop = get_f32("race_t_stop", def.race_t_stop)?;
+            if !race_t_stop.is_finite() || race_t_stop <= 0.0 {
+                return Err(PyValueError::new_err(format!(
+                    "race_t_stop must be finite and > 0 (got {race_t_stop})"
+                )));
+            }
+            let opp_pikl_eta = get_f32("opp_pikl_eta", def.opp_pikl_eta)?;
+            if !opp_pikl_eta.is_finite() || opp_pikl_eta < 0.0 {
+                return Err(PyValueError::new_err(format!(
+                    "opp_pikl_eta must be finite and >= 0 (got {opp_pikl_eta})"
+                )));
+            }
+            let upgrade_prior_weight = get_f32("upgrade_prior_weight", def.upgrade_prior_weight)?;
+            if !upgrade_prior_weight.is_finite() {
+                return Err(PyValueError::new_err(format!(
+                    "upgrade_prior_weight must be finite (got {upgrade_prior_weight})"
+                )));
+            }
+            Ok(UnifiedAgentSpec::Macro(MacroConfig {
+                num_worlds: get_usize("num_worlds", def.num_worlds)?,
+                horizon_turns: get_i32("horizon_turns", def.horizon_turns)?,
+                max_rollout_steps: get_usize("max_rollout_steps", def.max_rollout_steps)?,
+                max_cands: get_usize("max_cands", def.max_cands)?,
+                opening_worlds: get_usize("opening_worlds", def.opening_worlds)?,
+                opening_horizon_turns: get_i32(
+                    "opening_horizon_turns",
+                    def.opening_horizon_turns,
+                )?,
+                opening_max_cands: get_usize("opening_max_cands", def.opening_max_cands)?,
+                endgame_vp_thresh: get_i32("endgame_vp_thresh", def.endgame_vp_thresh)?,
+                endgame_worlds: get_usize("endgame_worlds", def.endgame_worlds)?,
+                endgame_horizon_turns: get_i32(
+                    "endgame_horizon_turns",
+                    def.endgame_horizon_turns,
+                )?,
+                skip_p1_thresh: get_f32("skip_p1_thresh", def.skip_p1_thresh)?,
+                endgame_skip_p1_thresh: get_f32(
+                    "endgame_skip_p1_thresh",
+                    def.endgame_skip_p1_thresh,
+                )?,
+                min_cand_prob: get_f32("min_cand_prob", def.min_cand_prob)?,
+                frame_scope: get_u8("frame_scope", def.frame_scope)?,
+                prior_weight: get_f32("prior_weight", def.prior_weight)?,
+                use_privileged_value: get_bool("privileged", def.use_privileged_value)?,
+                endgame_proj_blend: get_f32("endgame_proj_blend", def.endgame_proj_blend)?,
+                halving_first_worlds: get_usize(
+                    "halving_first_worlds",
+                    def.halving_first_worlds,
+                )?,
+                rollout_temp: get_f32("rollout_temp", def.rollout_temp)?,
+                v18_housing: v18,
+                max_seats,
+                term_mgn_w: get_f32("term_mgn_w", def.term_mgn_w)?,
+                belief_final_beta: get_f32("belief_final_beta", def.belief_final_beta)?,
+                expand_turn_macros: get_usize("expand_turn_macros", def.expand_turn_macros)?,
+                opp_reply_cands: get_usize("opp_reply_cands", def.opp_reply_cands)?,
+                opp_reply_p_thresh: get_f32("opp_reply_p_thresh", def.opp_reply_p_thresh)?,
+                opp_minimax_w: get_f32("opp_minimax_w", def.opp_minimax_w)?,
+                traj_val_turn: get_i32("traj_val_turn", def.traj_val_turn)?,
+                traj_val_weight: get_f32("traj_val_weight", def.traj_val_weight)?,
+                me_next_cands: get_usize("me_next_cands", def.me_next_cands)?,
+                me_next_p_thresh: get_f32("me_next_p_thresh", def.me_next_p_thresh)?,
+                me_max_w: get_f32("me_max_w", def.me_max_w)?,
+                verify_extra_worlds: get_usize("verify_extra_worlds", def.verify_extra_worlds)?,
+                verify_margin: get_f32("verify_margin", def.verify_margin)?,
+                verify_top_k: get_usize("verify_top_k", def.verify_top_k)?,
+                opp_sub_fork: get_bool("opp_sub_fork", def.opp_sub_fork)?,
+                me_sub_fork: get_bool("me_sub_fork", def.me_sub_fork)?,
+                traj_val_turn2: get_i32("traj_val_turn2", def.traj_val_turn2)?,
+                traj_val_weight2: get_f32("traj_val_weight2", def.traj_val_weight2)?,
+                verify_t_thresh: get_f32("verify_t_thresh", def.verify_t_thresh)?,
+                verify_stage3_worlds: get_usize(
+                    "verify_stage3_worlds",
+                    def.verify_stage3_worlds,
+                )?,
+                verify_stage3_t_thresh: get_f32(
+                    "verify_stage3_t_thresh",
+                    def.verify_stage3_t_thresh,
+                )?,
+                turn_skip_p1_thresh: get_f32("turn_skip_p1_thresh", def.turn_skip_p1_thresh)?,
+                terminal_anchor_mode,
+                use_public_info_v2: get_bool("use_public_info_v2", def.use_public_info_v2)?,
+                soft_term_anchor_turns: get_u16(
+                    "soft_term_anchor_turns",
+                    def.soft_term_anchor_turns,
+                )?,
+                dynamic_score_center: get_bool(
+                    "dynamic_score_center",
+                    def.dynamic_score_center,
+                )?,
+                score_center_scale,
+                top_two_racing: get_bool("top_two_racing", def.top_two_racing)?,
+                race_batch_worlds: get_u16("race_batch_worlds", def.race_batch_worlds)?,
+                race_t_stop,
+                race_max_worlds: get_u16("race_max_worlds", def.race_max_worlds)?,
+                opp_pikl_eta,
+                force_expand_all_upgrades: get_bool(
+                    "force_expand_all_upgrades",
+                    def.force_expand_all_upgrades,
+                )?,
+                upgrade_prior_weight,
+                // ---- MacroSearch v5.0 flags (all default OFF) ----
+                v5_aux_root_gating: get_bool("v5_aux_root_gating", def.v5_aux_root_gating)?,
+                v5_root_probe_worlds: get_usize(
+                    "v5_root_probe_worlds",
+                    def.v5_root_probe_worlds,
+                )?,
+                v5_endgame_rem_turns_thresh: get_f32(
+                    "v5_endgame_rem_turns_thresh",
+                    def.v5_endgame_rem_turns_thresh,
+                )?,
+                v5_endgame_rem_breaks_thresh: get_f32(
+                    "v5_endgame_rem_breaks_thresh",
+                    def.v5_endgame_rem_breaks_thresh,
+                )?,
+                v5_proj_race_thresh: get_f32("v5_proj_race_thresh", def.v5_proj_race_thresh)?,
+                v5_break_align_thresh: get_i32(
+                    "v5_break_align_thresh",
+                    def.v5_break_align_thresh,
+                )?,
+                v5_break_align_max_extra_steps: get_u16(
+                    "v5_break_align_max_extra_steps",
+                    def.v5_break_align_max_extra_steps,
+                )?,
+                v5_exact_post_crossing: get_bool(
+                    "v5_exact_post_crossing",
+                    def.v5_exact_post_crossing,
+                )?,
+                v5_post_crossing_worlds: get_usize(
+                    "v5_post_crossing_worlds",
+                    def.v5_post_crossing_worlds,
+                )?,
+                v5_post_crossing_max_cands: get_usize(
+                    "v5_post_crossing_max_cands",
+                    def.v5_post_crossing_max_cands,
+                )?,
+                v5_post_crossing_macro_sub: get_usize(
+                    "v5_post_crossing_macro_sub",
+                    def.v5_post_crossing_macro_sub,
+                )?,
+                v5_post_crossing_opp_replies: get_usize(
+                    "v5_post_crossing_opp_replies",
+                    def.v5_post_crossing_opp_replies,
+                )?,
+                v5_build_top2_strat: get_bool("v5_build_top2_strat", def.v5_build_top2_strat)?,
+                v5_build_exact_dedup: get_bool("v5_build_exact_dedup", def.v5_build_exact_dedup)?,
+                v5_adaptive_windows: get_bool("v5_adaptive_windows", def.v5_adaptive_windows)?,
+                v5_opening_worlds: get_usize("v5_opening_worlds", def.v5_opening_worlds)?,
+                v5_opening_max_cands: get_usize(
+                    "v5_opening_max_cands",
+                    def.v5_opening_max_cands,
+                )?,
+                v5_opening_horizon_turns: get_i32(
+                    "v5_opening_horizon_turns",
+                    def.v5_opening_horizon_turns,
+                )?,
+                v5_first_upgrade_expand_all: get_bool(
+                    "v5_first_upgrade_expand_all",
+                    def.v5_first_upgrade_expand_all,
+                )?,
+                v5_pre_break_thresh: get_i32("v5_pre_break_thresh", def.v5_pre_break_thresh)?,
+                v5_pre_break_worlds: get_usize("v5_pre_break_worlds", def.v5_pre_break_worlds)?,
+                v5_pre_break_opp_replies: get_usize(
+                    "v5_pre_break_opp_replies",
+                    def.v5_pre_break_opp_replies,
+                )?,
+                v5_precross_worlds: get_usize("v5_precross_worlds", def.v5_precross_worlds)?,
+                v5_precross_verify_worlds: get_usize(
+                    "v5_precross_verify_worlds",
+                    def.v5_precross_verify_worlds,
+                )?,
+                v5_precross_opp_replies: get_usize(
+                    "v5_precross_opp_replies",
+                    def.v5_precross_opp_replies,
+                )?,
+                v5_precross_me_next: get_usize("v5_precross_me_next", def.v5_precross_me_next)?,
+                v5_decided_v_thresh: get_f32("v5_decided_v_thresh", def.v5_decided_v_thresh)?,
+                v5_decided_worlds: get_usize("v5_decided_worlds", def.v5_decided_worlds)?,
+                v5_build_skip_p1_thresh: get_f32(
+                    "v5_build_skip_p1_thresh",
+                    def.v5_build_skip_p1_thresh,
+                )?,
+                time_budget_ms: get_u32("time_budget_ms", def.time_budget_ms)?,
+                // ---- Route 1 + Route 2 belief & S2 flags (all default OFF) ----
+                use_learned_belief: get_bool("use_learned_belief", def.use_learned_belief)?,
+                belief_final_temp: get_f32("belief_final_temp", def.belief_final_temp)?,
+                belief_final_min_turn: get_i32(
+                    "belief_final_min_turn",
+                    def.belief_final_min_turn,
+                )?,
+                belief_hand_beta: get_f32("belief_hand_beta", def.belief_hand_beta)?,
+                s2_adaptive_worlds: get_bool("s2_adaptive_worlds", def.s2_adaptive_worlds)?,
+                s2_gap_lo: get_f32("s2_gap_lo", def.s2_gap_lo)?,
+                s2_gap_hi: get_f32("s2_gap_hi", def.s2_gap_hi)?,
+                s2_lo_mult: get_f32("s2_lo_mult", def.s2_lo_mult)?,
+                s2_hi_mult: get_f32("s2_hi_mult", def.s2_hi_mult)?,
+                opp_intent_beta: get_f32("opp_intent_beta", def.opp_intent_beta)?,
+                v6_setup_funnel: get_bool("v6_setup_funnel", def.v6_setup_funnel)?,
+                v6_setup_stage1_cands: get_usize("v6_setup_stage1_cands", def.v6_setup_stage1_cands)?,
+                v6_setup_stage1_worlds: get_usize("v6_setup_stage1_worlds", def.v6_setup_stage1_worlds)?,
+                v6_setup_stage1_horizon: get_i32("v6_setup_stage1_horizon", def.v6_setup_stage1_horizon)?,
+                v6_setup_stage2_cands: get_usize("v6_setup_stage2_cands", def.v6_setup_stage2_cands)?,
+                v6_setup_stage2_horizon: get_i32("v6_setup_stage2_horizon", def.v6_setup_stage2_horizon)?,
+                v6_expand_all_action_draft: get_bool(
+                    "v6_expand_all_action_draft",
+                    def.v6_expand_all_action_draft,
+                )?,
+                v6_endgame_beam: get_bool("v6_endgame_beam", def.v6_endgame_beam)?,
+                v6_endgame_vp_trigger: get_i32("v6_endgame_vp_trigger", def.v6_endgame_vp_trigger)?,
+                v6_endgame_beam_depth: get_usize("v6_endgame_beam_depth", def.v6_endgame_beam_depth)?,
+                v6_endgame_beam_width: get_usize("v6_endgame_beam_width", def.v6_endgame_beam_width)?,
+                v6_endgame_worlds: get_usize("v6_endgame_worlds", def.v6_endgame_worlds)?,
+                v6_endgame_max_nodes: get_usize("v6_endgame_max_nodes", def.v6_endgame_max_nodes)?,
+                v6_cond_deepen: get_bool("v6_cond_deepen", def.v6_cond_deepen)?,
+                v6_cond_deepen_margin: get_f32("v6_cond_deepen_margin", def.v6_cond_deepen_margin)?,
+                v6_cond_deepen_t_thresh: get_f32("v6_cond_deepen_t_thresh", def.v6_cond_deepen_t_thresh)?,
+                v6_cond_deepen_top_k: get_usize("v6_cond_deepen_top_k", def.v6_cond_deepen_top_k)?,
+                v6_cond_deepen_worlds: get_usize("v6_cond_deepen_worlds", def.v6_cond_deepen_worlds)?,
+                v6_cond_deepen_opp_sub_fork: get_bool(
+                    "v6_cond_deepen_opp_sub_fork",
+                    def.v6_cond_deepen_opp_sub_fork,
+                )?,
+                v6_cond_deepen_me_next: get_usize("v6_cond_deepen_me_next", def.v6_cond_deepen_me_next)?,
+                v6_cond_deepen_me_sub_fork: get_bool(
+                    "v6_cond_deepen_me_sub_fork",
+                    def.v6_cond_deepen_me_sub_fork,
+                )?,
+            }))
+        }
+        other => Err(PyValueError::new_err(format!("unknown agent kind: {other}"))),
+    }
+}
+
+type PackedMacroRet = (u8, &'static str, usize, usize, usize, bool);
+type PackedSingleMacroRet = (&'static str, usize, usize, usize, bool);
+
+fn macro_results_to_pylist<'py>(
+    py: Python<'py>,
+    raw: Vec<MacroGameResult>,
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let mut out = Vec::with_capacity(raw.len());
+    for r in raw {
+        let d = PyDict::new(py);
+        d.set_item("seed", r.seed)?;
+        d.set_item("seat_a", r.seat_a)?;
+        d.set_item("n_players", r.n_players)?;
+        d.set_item("map_name", r.map_id.as_str())?;
+        let seat_map_names: Vec<&'static str> = r.seat_maps.iter().map(|m| m.as_str()).collect();
+        d.set_item("seat_maps", seat_map_names)?;
+        d.set_item("scores", r.scores.to_vec())?;
+        d.set_item("winners", r.winners)?;
+        d.set_item("outcomes", r.outcomes.to_vec())?;
+        d.set_item("margins", r.margins.to_vec())?;
+        d.set_item("ranks", r.ranks.to_vec())?;
+        d.set_item("decisions", r.decisions)?;
+        d.set_item("truncated", r.truncated)?;
+        let mut seats_list = Vec::with_capacity(r.seats.len());
+        for s in &r.seats {
+            let sd = PyDict::new(py);
+            sd.set_item("score", s.score)?;
+            sd.set_item("turns", s.turns)?;
+            sd.set_item("final_appeal", s.final_appeal)?;
+            sd.set_item("final_cons", s.final_cons)?;
+            sd.set_item("upgrades_mask", s.upgrades_mask)?;
+            sd.set_item("enclosure_sizes", s.enclosure_sizes.to_vec())?;
+            sd.set_item("pavilion_cnt", s.pavilion_cnt)?;
+            sd.set_item("kiosk_cnt", s.kiosk_cnt)?;
+            sd.set_item("special_bldg_cnt", s.special_bldg_cnt)?;
+            sd.set_item("animals_played", s.animals_played)?;
+            sd.set_item("sponsors_played", s.sponsors_played)?;
+            sd.set_item("projects_supported", s.projects_supported)?;
+            sd.set_item("first_proj_turn", s.first_proj_turn)?;
+            sd.set_item("first_upg_turn", s.first_upg_turn)?;
+            sd.set_item("first_upg_taken", s.first_upg_taken)?;
+            sd.set_item("turn10_appeal", s.turn10_appeal)?;
+            sd.set_item("turn10_cons", s.turn10_cons)?;
+            sd.set_item("break2_turn", s.break2_turn)?;
+            sd.set_item("break2_appeal", s.break2_appeal)?;
+            sd.set_item("break2_cons", s.break2_cons)?;
+            seats_list.push(sd);
+        }
+        d.set_item("seats", seats_list)?;
+        out.push(d);
+    }
+    Ok(out)
+}
+
+/// Zero-leak root determinization batch encoder (`K=8` default) for `estimate_root_public_winrate`
+/// (`18793` UI winrate display when `use_obs_value=False` on `M5-v4-20M`).
+/// NEVER exposes true hidden zones; strictly uses `constrained_determinize_v2_with_belief` (or
+/// `determinize_with_belief`) from the current actor's public perspective!
+#[pyfunction]
+#[pyo3(signature = (
+    env,
+    num_worlds=8,
+    det_seed=20261205,
+    v18_housing=true,
+    max_seats=2,
+    privileged=true,
+    belief_final_beta=0.0,
+    use_public_info_v2=true
+))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_root_determinizations<'py>(
+    py: Python<'py>,
+    env: &ParityEnv,
+    num_worlds: usize,
+    det_seed: u64,
+    v18_housing: bool,
+    max_seats: usize,
+    privileged: bool,
+    belief_final_beta: f32,
+    use_public_info_v2: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    if env.state.over {
+        return Err(PyRuntimeError::new_err("game is over"));
+    }
+    if max_seats != N_PLAYERS {
+        return Err(PyValueError::new_err(format!(
+            "2P MacroSearch v5 requires max_seats={N_PLAYERS} (got {max_seats})"
+        )));
+    }
+    let k = num_worlds.max(1);
+    let gd = game_data();
+    let actor = engine::to_move(&env.state);
+    let mut rng = GameRng::fast(det_seed);
+    let worlds: Vec<GameState> = (0..k)
+        .map(|_| {
+            if use_public_info_v2 {
+                determinize::constrained_determinize_v2_with_belief(
+                    &env.state,
+                    actor,
+                    &env.knowledge[actor as usize],
+                    &mut rng,
+                    gd,
+                    belief_final_beta,
+                )
+            } else {
+                determinize::determinize_with_belief(
+                    &env.state,
+                    actor,
+                    &mut rng,
+                    gd,
+                    belief_final_beta,
+                )
+            }
+        })
+        .collect();
+    let empty_opts: [ActionKey; 0] = [];
+    let items: Vec<(&GameState, &[ActionKey])> = worlds
+        .iter()
+        .map(|w| (w, empty_opts.as_slice()))
+        .collect();
+    let cfg = EncodeConfig {
+        max_seats,
+        privileged,
+        compact_option_cells: true,
+        omit_option_effects: true,
+        v18_housing,
+    };
+    let batch = encode_batch(&items, cfg, gd);
+    encoded_batch_to_pydict(py, batch)
+}
+
+#[pyclass(name = "MacroH2HRunner")]
+pub struct PyMacroH2HRunner {
+    inner: RustMacroH2HRunner,
+}
+
+#[pymethods]
+impl PyMacroH2HRunner {
+    #[new]
+    #[pyo3(signature = (
+        games,
+        spec_a,
+        spec_b,
+        det_base_seed=20261205,
+        num_threads=8,
+        max_batch_size=2048,
+        use_py_rng=false,
+        map_pool=None,
+        b_map_pool=None,
+        max_seats=None,
+        record_exit=false,
+        exit_seat_mask=3,
+        exit_max_samples=65536,
+        record_sibling_leaves=false,
+        sibling_seat_mask=3,
+        sibling_max_pairs_per_search=2,
+        sibling_max_worlds_per_pair=1,
+        sibling_max_pairs=32768,
+        record_vsearch_traj=false,
+        vsearch_seat_mask=3,
+        vsearch_max_samples=65536,
+        vsearch_sample_stride=1
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        games: Vec<(u64, u8)>,
+        spec_a: &Bound<'_, PyDict>,
+        spec_b: &Bound<'_, PyDict>,
+        det_base_seed: u64,
+        num_threads: usize,
+        max_batch_size: usize,
+        use_py_rng: bool,
+        map_pool: Option<Vec<String>>,
+        b_map_pool: Option<Vec<String>>,
+        max_seats: Option<usize>,
+        record_exit: bool,
+        exit_seat_mask: u8,
+        exit_max_samples: usize,
+        record_sibling_leaves: bool,
+        sibling_seat_mask: u8,
+        sibling_max_pairs_per_search: usize,
+        sibling_max_worlds_per_pair: usize,
+        sibling_max_pairs: usize,
+        record_vsearch_traj: bool,
+        vsearch_seat_mask: u8,
+        vsearch_max_samples: usize,
+        vsearch_sample_stride: u32,
+    ) -> PyResult<Self> {
+        for &(_, seat_a) in &games {
+            if seat_a >= N_PLAYERS as u8 {
+                return Err(PyValueError::new_err(format!(
+                    "seat_a={seat_a} out of range for 2P"
+                )));
+            }
+        }
+        let parsed_maps = crate::parse_map_pool(map_pool)?;
+        let parsed_b_maps = if let Some(bm) = b_map_pool {
+            if bm.is_empty() {
+                Vec::new()
+            } else {
+                crate::parse_map_pool(Some(bm))?
+            }
+        } else {
+            Vec::new()
+        };
+        let mut sa = parse_unified_spec(spec_a)?;
+        let mut sb = parse_unified_spec(spec_b)?;
+        if let Some(ms) = max_seats {
+            if ms != N_PLAYERS {
+                return Err(PyValueError::new_err(format!(
+                    "2P MacroH2HRunner requires max_seats={N_PLAYERS} (got {ms})"
+                )));
+            }
+            sa.set_max_seats(ms);
+            sb.set_max_seats(ms);
+        }
+        let export_cfg = MacroExportConfig {
+            record_exit,
+            exit_seat_mask,
+            exit_max_samples,
+            record_sibling_leaves,
+            sibling_seat_mask,
+            sibling_max_pairs_per_search,
+            sibling_max_worlds_per_pair: sibling_max_worlds_per_pair.clamp(1, 4),
+            sibling_max_pairs,
+            record_vsearch_traj,
+            vsearch_seat_mask,
+            vsearch_max_samples,
+            vsearch_sample_stride: vsearch_sample_stride.max(1),
+        };
+        let gd = game_data();
+        let inner = py.detach(|| {
+            RustMacroH2HRunner::new_with_maps_and_export(
+                &games,
+                &parsed_maps,
+                &parsed_b_maps,
+                sa,
+                sb,
+                det_base_seed,
+                num_threads,
+                max_batch_size,
+                use_py_rng,
+                export_cfg,
+                gd,
+            )
+        });
+        Ok(Self { inner })
+    }
+
+    fn is_done(&self) -> bool {
+        self.inner.is_done()
+    }
+
+    fn peek_next_batch(&self) -> Option<(u8, &'static str, bool)> {
+        self.inner
+            .peek_next_batch()
+            .map(|(m, kind, need_priv)| (m, macro_batch_kind_str(kind), need_priv))
+    }
+
+    fn next_batch<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<Option<(u8, &'static str, Bound<'py, PyDict>)>> {
+        let gd = game_data();
+        let res = py.detach(|| self.inner.next_batch(gd));
+        match res {
+            None => Ok(None),
+            Some((model_id, kind, batch)) => {
+                let d = encoded_batch_to_pydict(py, batch)?;
+                if kind == MacroBatchKind::RootBelief {
+                    d.set_item(
+                        "pub_history",
+                        hist_to_pyarray2(py, self.inner.last_root_belief_history())?,
+                    )?;
+                }
+                Ok(Some((model_id, macro_batch_kind_str(kind), d)))
+            }
+        }
+    }
+
+    #[pyo3(signature = (buf_a, buf_b=None))]
+    fn next_batch_into(
+        &mut self,
+        py: Python<'_>,
+        buf_a: &Bound<'_, PyDict>,
+        buf_b: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Option<PackedMacroRet>> {
+        let Some((model_id, kind, need_priv)) = self.inner.peek_next_batch() else {
+            return Ok(None);
+        };
+        let target_buf = if model_id == 0 {
+            buf_a
+        } else {
+            buf_b.unwrap_or(buf_a)
+        };
+        let (_state_guards, mut state_ptrs) = extract_state_bufs(target_buf, need_priv)?;
+        let need_opts = !matches!(kind, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
+        let (_opt_guards, mut opt_ptrs) = if need_opts {
+            let (g, p) = extract_opt_bufs(target_buf)?;
+            (Some(g), Some(p))
+        } else {
+            (None, None)
+        };
+        let mut ranges = Vec::with_capacity(18);
+        state_ptrs.push_ranges(&mut ranges);
+        if let Some(ref op) = opt_ptrs {
+            op.push_ranges(&mut ranges);
+        }
+        verify_disjoint(&mut ranges)?;
+
+        let gd = game_data();
+        let meta_opt = py
+            .detach(|| {
+                let mut sb = unsafe { state_ptrs.as_packed() };
+                let mut ob = opt_ptrs.as_mut().map(|p| unsafe { p.as_packed() });
+                self.inner.next_batch_into(&mut sb, ob.as_mut(), gd)
+            })
+            .map_err(map_ppo_err)?;
+        if let Some(ref m) = meta_opt {
+            if m.kind == MacroBatchKind::RootBelief {
+                write_opt_pub_history_buf(target_buf, self.inner.last_root_belief_history())?;
+            }
+        }
+        Ok(meta_opt.map(|m| {
+            (
+                m.model_id,
+                macro_batch_kind_str(m.kind),
+                m.batch_size,
+                m.total_options,
+                m.pack_len,
+                m.privileged,
+            )
+        }))
+    }
+
+    fn last_root_belief_history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        hist_to_pyarray2(py, self.inner.last_root_belief_history())
+    }
+
+    #[pyo3(signature = (
+        logits,
+        values,
+        aux_rem_turns=None,
+        aux_rem_breaks=None,
+        aux_proj_race=None,
+        belief_final=None,
+        belief_hand=None,
+        s2_gap=None,
+        opp_intent=None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn submit_evals(
+        &mut self,
+        py: Python<'_>,
+        logits: PyReadonlyArray1<'_, f32>,
+        values: PyReadonlyArray1<'_, f32>,
+        aux_rem_turns: Option<PyReadonlyArray1<'_, f32>>,
+        aux_rem_breaks: Option<PyReadonlyArray1<'_, f32>>,
+        aux_proj_race: Option<PyReadonlyArray1<'_, f32>>,
+        belief_final: Option<PyReadonlyArray2<'_, f32>>,
+        belief_hand: Option<PyReadonlyArray2<'_, f32>>,
+        s2_gap: Option<PyReadonlyArray1<'_, f32>>,
+        opp_intent: Option<PyReadonlyArray2<'_, f32>>,
+    ) -> PyResult<()> {
+        let lv = copy_1d_f32(logits);
+        let vv = copy_1d_f32(values);
+        let rt = aux_rem_turns.map(copy_1d_f32);
+        let rb = aux_rem_breaks.map(copy_1d_f32);
+        let pr = aux_proj_race.map(copy_1d_f32);
+        let bf = flatten_belief_2d(belief_final, 17, "belief_final")?;
+        let bh = flatten_belief_2d(belief_hand, 16, "belief_hand")?;
+        let sg = s2_gap.map(copy_1d_f32);
+        let oi = flatten_belief_2d(opp_intent, 5, "opp_intent")?;
+        let gd = game_data();
+        py.detach(|| {
+            self.inner.submit_evals_full(
+                &lv,
+                &vv,
+                rt.as_deref(),
+                rb.as_deref(),
+                pr.as_deref(),
+                bf.as_deref(),
+                bh.as_deref(),
+                sg.as_deref(),
+                oi.as_deref(),
+                gd,
+            )
+        })
+        .map_err(PyValueError::new_err)
+    }
+
+    fn results<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let gd = game_data();
+        let raw = py.detach(|| self.inner.results(gd));
+        macro_results_to_pylist(py, raw)
+    }
+
+    fn telemetry<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let t = self.inner.telemetry();
+        let d = PyDict::new(py);
+        d.set_item("decisions_a", t.decisions_a)?;
+        d.set_item("decisions_b", t.decisions_b)?;
+        d.set_item("searches_a", t.searches_a)?;
+        d.set_item("verified_a", t.verified_a)?;
+        d.set_item("overrides_a", t.overrides_a)?;
+        d.set_item("terminal_leaves_a", t.terminal_leaves_a)?;
+        d.set_item("total_leaves_a", t.total_leaves_a)?;
+        d.set_item("rollout_steps_a", t.rollout_steps_a)?;
+        let by_f = PyDict::new(py);
+        for (k, (tot, srch, ov)) in t.by_frame_a {
+            by_f.set_item(k, (tot, srch, ov))?;
+        }
+        d.set_item("by_frame_a", by_f)?;
+        d.set_item("upgrade_switch_counts", t.upgrade_switch_counts.to_vec())?;
+        // MacroSearch v5.0 telemetry counters
+        d.set_item("root_probes", t.root_probes)?;
+        d.set_item("dynamic_endgame_triggers", t.dynamic_endgame_triggers)?;
+        d.set_item("exact_post_crossing_decisions", t.exact_post_crossing_decisions)?;
+        d.set_item("break_align_extensions", t.break_align_extensions)?;
+        d.set_item("decided_fast_cuts", t.decided_fast_cuts)?;
+        d.set_item("pre_break_boosts", t.pre_break_boosts)?;
+        d.set_item("build_dedup_removed", t.build_dedup_removed)?;
+        d.set_item("timed_out_decisions", t.timed_out_decisions)?;
+        d.set_item("root_belief_queries", t.root_belief_queries)?;
+        d.set_item("belief_final_weighted_worlds", t.belief_final_weighted_worlds)?;
+        d.set_item("belief_hand_weighted_worlds", t.belief_hand_weighted_worlds)?;
+        d.set_item("s2_worlds_sum", t.s2_worlds_sum)?;
+        d.set_item("opp_intent_biased_replies", t.opp_intent_biased_replies)?;
+        d.set_item("v6_setup_funnels", t.v6_setup_funnels)?;
+        d.set_item(
+            "v6_action_draft_full_expansions",
+            t.v6_action_draft_full_expansions,
+        )?;
+        d.set_item("v6_endgame_beam_decisions", t.v6_endgame_beam_decisions)?;
+        d.set_item("v6_endgame_beam_nodes", t.v6_endgame_beam_nodes)?;
+        d.set_item("v6_endgame_beam_terminals", t.v6_endgame_beam_terminals)?;
+        d.set_item("v6_cond_deepen_triggers", t.v6_cond_deepen_triggers)?;
+        Ok(d)
+    }
+
+    fn exit_sample_count(&self) -> usize {
+        self.inner.exit_sample_count()
+    }
+
+    fn sibling_pair_count(&self) -> usize {
+        self.inner.sibling_pair_count()
+    }
+
+    #[pyo3(signature = (max_samples=None))]
+    fn drain_exit_batch<'py>(
+        &mut self,
+        py: Python<'py>,
+        max_samples: Option<usize>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let gd = game_data();
+        let eb = py.detach(|| self.inner.drain_exit_batch(max_samples, gd));
+        exit_drain_to_pydict(py, eb)
+    }
+
+    #[pyo3(signature = (max_pairs=None))]
+    fn drain_sibling_pairs<'py>(
+        &mut self,
+        py: Python<'py>,
+        max_pairs: Option<usize>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let gd = game_data();
+        let sb = py.detach(|| self.inner.drain_sibling_pairs(max_pairs, gd));
+        sibling_drain_to_pydict(py, sb)
+    }
+
+    fn vsearch_sample_count(&self) -> usize {
+        self.inner.vsearch_sample_count()
+    }
+
+    #[pyo3(signature = (max_samples=None))]
+    fn drain_vsearch_batch<'py>(
+        &mut self,
+        py: Python<'py>,
+        max_samples: Option<usize>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let gd = game_data();
+        let vb = py.detach(|| self.inner.drain_vsearch_batch(max_samples, gd));
+        vsearch_drain_to_pydict(py, vb)
+    }
+}
+
+#[pyclass(name = "MacroSearcher")]
+pub struct PyMacroSearcher {
+    inner: RustSingleMacroRunner,
+}
+
+#[pymethods]
+impl PyMacroSearcher {
+    #[new]
+    #[pyo3(signature = (env, spec, det_seed=20261205, num_threads=8, max_batch_size=2048, pub_history=None))]
+    fn new(
+        py: Python<'_>,
+        env: &ParityEnv,
+        spec: &Bound<'_, PyDict>,
+        det_seed: u64,
+        num_threads: usize,
+        max_batch_size: usize,
+        pub_history: Option<PyReadonlyArray1<'_, f32>>,
+    ) -> PyResult<Self> {
+        let parsed = parse_unified_spec(spec)?;
+        let cfg = match parsed {
+            UnifiedAgentSpec::Macro(c) => c,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "MacroSearcher requires spec with kind='macro'",
+                ));
+            }
+        };
+        let gd = game_data();
+        let st = env.state.clone();
+        let actor = if st.over { 0 } else { engine::to_move(&st) as usize };
+        let pk_opt = if cfg.use_public_info_v2 {
+            env.knowledge.get(actor).cloned()
+        } else {
+            None
+        };
+        let mut root_hist = [0.0f32; PUB_HISTORY_DIM];
+        if let Some(ph_arr) = pub_history {
+            let v = copy_1d_f32(ph_arr);
+            if v.len() != PUB_HISTORY_DIM {
+                return Err(PyValueError::new_err(format!(
+                    "pub_history must have length {PUB_HISTORY_DIM}, got {}",
+                    v.len()
+                )));
+            }
+            root_hist.copy_from_slice(&v);
+        } else if !st.over {
+            env.history
+                .encode_for_actor(actor as u8, &st, &mut root_hist);
+        }
+        let inner = py
+            .detach(|| {
+                RustSingleMacroRunner::new_with_knowledge_and_history(
+                    &st,
+                    pk_opt.as_ref(),
+                    root_hist,
+                    cfg,
+                    det_seed,
+                    num_threads,
+                    max_batch_size,
+                    gd,
+                )
+            })
+            .map_err(PyValueError::new_err)?;
+        Ok(Self { inner })
+    }
+
+    fn is_done(&self) -> bool {
+        self.inner.is_done()
+    }
+
+    #[pyo3(signature = (ms=None))]
+    fn set_elapsed_ms_override(&mut self, ms: Option<u32>) {
+        self.inner.set_elapsed_ms_override(ms);
+    }
+
+    fn peek_next_batch(&self) -> Option<(&'static str, bool)> {
+        self.inner
+            .peek_next_batch()
+            .map(|(kind, need_priv)| (macro_batch_kind_str(kind), need_priv))
+    }
+
+    fn next_batch<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<Option<(&'static str, Bound<'py, PyDict>)>> {
+        let gd = game_data();
+        let res = py.detach(|| self.inner.next_batch(gd));
+        match res {
+            None => Ok(None),
+            Some((kind, batch)) => {
+                let d = encoded_batch_to_pydict(py, batch)?;
+                if kind == MacroBatchKind::RootBelief {
+                    d.set_item(
+                        "pub_history",
+                        hist_to_pyarray2(py, self.inner.last_root_belief_history())?,
+                    )?;
+                }
+                Ok(Some((macro_batch_kind_str(kind), d)))
+            }
+        }
+    }
+
+    fn next_batch_into(
+        &mut self,
+        py: Python<'_>,
+        buf: &Bound<'_, PyDict>,
+    ) -> PyResult<Option<PackedSingleMacroRet>> {
+        let Some((kind, need_priv)) = self.inner.peek_next_batch() else {
+            return Ok(None);
+        };
+        let (_state_guards, mut state_ptrs) = extract_state_bufs(buf, need_priv)?;
+        let need_opts = !matches!(kind, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
+        let (_opt_guards, mut opt_ptrs) = if need_opts {
+            let (g, p) = extract_opt_bufs(buf)?;
+            (Some(g), Some(p))
+        } else {
+            (None, None)
+        };
+        let mut ranges = Vec::with_capacity(18);
+        state_ptrs.push_ranges(&mut ranges);
+        if let Some(ref op) = opt_ptrs {
+            op.push_ranges(&mut ranges);
+        }
+        verify_disjoint(&mut ranges)?;
+
+        let gd = game_data();
+        let meta_opt = py
+            .detach(|| {
+                let mut sb = unsafe { state_ptrs.as_packed() };
+                let mut ob = opt_ptrs.as_mut().map(|p| unsafe { p.as_packed() });
+                self.inner.next_batch_into(&mut sb, ob.as_mut(), gd)
+            })
+            .map_err(map_ppo_err)?;
+        if let Some(ref m) = meta_opt {
+            if m.kind == MacroBatchKind::RootBelief {
+                write_opt_pub_history_buf(buf, self.inner.last_root_belief_history())?;
+            }
+        }
+        Ok(meta_opt.map(|m| {
+            (
+                macro_batch_kind_str(m.kind),
+                m.batch_size,
+                m.total_options,
+                m.pack_len,
+                m.privileged,
+            )
+        }))
+    }
+
+    fn last_root_belief_history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        hist_to_pyarray2(py, self.inner.last_root_belief_history())
+    }
+
+    #[pyo3(signature = (
+        logits,
+        values,
+        aux_rem_turns=None,
+        aux_rem_breaks=None,
+        aux_proj_race=None,
+        belief_final=None,
+        belief_hand=None,
+        s2_gap=None,
+        opp_intent=None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn submit_evals(
+        &mut self,
+        py: Python<'_>,
+        logits: PyReadonlyArray1<'_, f32>,
+        values: PyReadonlyArray1<'_, f32>,
+        aux_rem_turns: Option<PyReadonlyArray1<'_, f32>>,
+        aux_rem_breaks: Option<PyReadonlyArray1<'_, f32>>,
+        aux_proj_race: Option<PyReadonlyArray1<'_, f32>>,
+        belief_final: Option<PyReadonlyArray2<'_, f32>>,
+        belief_hand: Option<PyReadonlyArray2<'_, f32>>,
+        s2_gap: Option<PyReadonlyArray1<'_, f32>>,
+        opp_intent: Option<PyReadonlyArray2<'_, f32>>,
+    ) -> PyResult<()> {
+        let lv = copy_1d_f32(logits);
+        let vv = copy_1d_f32(values);
+        let rt = aux_rem_turns.map(copy_1d_f32);
+        let rb = aux_rem_breaks.map(copy_1d_f32);
+        let pr = aux_proj_race.map(copy_1d_f32);
+        let bf = flatten_belief_2d(belief_final, 17, "belief_final")?;
+        let bh = flatten_belief_2d(belief_hand, 16, "belief_hand")?;
+        let sg = s2_gap.map(copy_1d_f32);
+        let oi = flatten_belief_2d(opp_intent, 5, "opp_intent")?;
+        let gd = game_data();
+        py.detach(|| {
+            self.inner.submit_evals_full(
+                &lv,
+                &vv,
+                rt.as_deref(),
+                rb.as_deref(),
+                pr.as_deref(),
+                bf.as_deref(),
+                bh.as_deref(),
+                sg.as_deref(),
+                oi.as_deref(),
+                gd,
+            )
+        })
+        .map_err(PyValueError::new_err)
+    }
+
+    fn result<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let gd = game_data();
+        let (res, key_json, root_probs) =
+            self.inner.take_result_bundle(gd).ok_or_else(|| {
+                PyRuntimeError::new_err("MacroSearcher not done or result already taken")
+            })?;
+        let d = PyDict::new(py);
+        d.set_item("chosen_idx", res.chosen_idx)?;
+        d.set_item("greedy_idx", res.greedy_idx)?;
+        d.set_item("chosen_key_json", key_json)?;
+        d.set_item("root_probs", root_probs)?;
+        d.set_item("cands", res.cands.clone())?;
+        d.set_item("cand_scores", res.cand_scores.clone())?;
+        d.set_item("searched", res.searched)?;
+        d.set_item("verified", res.verified)?;
+        d.set_item("frame_kind", res.frame_kind)?;
+        let best_score = if res.searched {
+            res.cands
+                .iter()
+                .zip(res.cand_scores.iter())
+                .filter(|&(&ri, _)| ri == res.chosen_idx)
+                .map(|(_, &sc)| sc)
+                .reduce(f32::max)
+        } else {
+            None
+        };
+        d.set_item("best_score", best_score)?;
+        // MacroSearch v5.0 diagnostics
+        d.set_item("root_v_det_mean", res.root_v_det_mean)?;
+        d.set_item("root_rem_turns_hat", res.root_rem_turns_hat)?;
+        d.set_item("root_rem_breaks_hat", res.root_rem_breaks_hat)?;
+        d.set_item("root_proj_race_hat", res.root_proj_race_hat)?;
+        d.set_item("exact_post_crossing", res.exact_post_crossing)?;
+        d.set_item("dynamic_endgame_triggered", res.dynamic_endgame_triggered)?;
+        d.set_item("timed_out_stage", res.timed_out_stage)?;
+        d.set_item("build_dedup_removed", res.build_dedup_removed)?;
+        d.set_item("break_align_extensions", res.break_align_extensions)?;
+        d.set_item("decided_fast_cut", res.decided_fast_cut)?;
+        d.set_item("pre_break_boosted", res.pre_break_boosted)?;
+        d.set_item("terminal_leaves", res.terminal_leaves)?;
+        d.set_item("total_leaves", res.total_leaves)?;
+        d.set_item("root_belief_queried", res.root_belief_queried)?;
+        d.set_item("belief_final_weighted_worlds", res.belief_final_weighted_worlds)?;
+        d.set_item("belief_hand_weighted_worlds", res.belief_hand_weighted_worlds)?;
+        d.set_item("root_s2_gap", res.root_s2_gap)?;
+        d.set_item("s2_worlds_chosen", res.s2_worlds_chosen)?;
+        d.set_item("opp_intent_biased_replies", res.opp_intent_biased_replies)?;
+        d.set_item("v6_setup_funnels", res.v6_setup_funnels)?;
+        d.set_item(
+            "v6_action_draft_full_expansions",
+            res.v6_action_draft_full_expansions,
+        )?;
+        d.set_item("v6_endgame_beam_decisions", res.v6_endgame_beam_decisions)?;
+        d.set_item("v6_endgame_beam_nodes", res.v6_endgame_beam_nodes)?;
+        d.set_item("v6_endgame_beam_terminals", res.v6_endgame_beam_terminals)?;
+        d.set_item("v6_cond_deepen_triggers", res.v6_cond_deepen_triggers)?;
+        Ok(d)
     }
 }

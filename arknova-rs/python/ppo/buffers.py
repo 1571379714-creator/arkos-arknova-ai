@@ -383,6 +383,8 @@ class GpuRolloutBuffer:
         collect_inc_aux: bool = False,
         has_w2_1w: bool = False,
         has_upg_explore: bool = False,
+        collect_history: bool = False,
+        pub_history_dim: int = 128,
     ):
         self.max_steps = int(max_steps)
         self.device = device
@@ -393,6 +395,8 @@ class GpuRolloutBuffer:
         self.collect_inc_aux = bool(collect_inc_aux)
         self.has_w2_1w = bool(has_w2_1w)
         self.has_upg_explore = bool(has_upg_explore)
+        self.collect_history = bool(collect_history)
+        self.pub_history_dim = int(pub_history_dim)
         self.extras_dtype = (
             extras_dtype
             if extras_dtype is not None
@@ -454,6 +458,16 @@ class GpuRolloutBuffer:
         else:
             self._inc_aux_tgt_buf = None
             self._inc_aux_wt_buf = None
+        if self.collect_history:
+            self._pub_history_buf: torch.Tensor | None = torch.empty(
+                (self.max_steps, self.pub_history_dim), dtype=torch.float32, device=device
+            )
+            self._opp_next_turn_buf: torch.Tensor | None = torch.empty(
+                (self.max_steps,), dtype=torch.int64, device=device
+            )
+        else:
+            self._pub_history_buf = None
+            self._opp_next_turn_buf = None
         self.w2_1w_mask: torch.Tensor | None = (
             torch.zeros((self.max_steps,), dtype=torch.uint8, device=device) if self.has_w2_1w else None
         )
@@ -487,6 +501,14 @@ class GpuRolloutBuffer:
         else:
             self._pin_inc_aux_tgt = None
             self._pin_inc_aux_wt = None
+        if self.collect_history:
+            self._pin_pub_history: torch.Tensor | None = _alloc_pin(
+                (self.max_steps, self.pub_history_dim), torch.float32
+            )
+            self._pin_opp_next_turn: torch.Tensor | None = _alloc_pin((self.max_steps,), torch.int64)
+        else:
+            self._pin_pub_history = None
+            self._pin_opp_next_turn = None
         self._gae_h2d_evt = torch.cuda.Event() if self._pin_mem else None
         self._gae_h2d_pending = False
 
@@ -533,6 +555,17 @@ class GpuRolloutBuffer:
             self.step_first_break_inc_cpu = None
             self.step_total_break_inc_cpu = None
             self.step_cur_stats_cpu = None
+        if self.collect_history:
+            assert self._pin_pub_history is not None
+            self.step_pub_history_cpu: np.ndarray | None = self._pin_pub_history.numpy()
+            self.step_turn_action_cpu: np.ndarray | None = np.full(self.max_steps, -1, dtype=np.int8)
+            self.opp_turn_after_cpu: np.ndarray | None = np.full(self.max_steps, -1, dtype=np.int8)
+            self.opp_next_turn_action_cpu: np.ndarray | None = np.full(self.max_steps, -1, dtype=np.int8)
+        else:
+            self.step_pub_history_cpu = None
+            self.step_turn_action_cpu = None
+            self.opp_turn_after_cpu = None
+            self.opp_next_turn_action_cpu = None
 
         self.reset()
 
@@ -597,6 +630,9 @@ class GpuRolloutBuffer:
         self.l_store = new_l
 
     def reset(self) -> None:
+        if self._gae_h2d_evt is not None and self._gae_h2d_pending:
+            self._gae_h2d_evt.synchronize()
+            self._gae_h2d_pending = False
         self.cur_steps = 0
         self.cur_opts = 0
         self.packed_card_ids.zero_()
@@ -610,11 +646,24 @@ class GpuRolloutBuffer:
         self.aux_binary_gpu: torch.Tensor | None = None
         self.inc_aux_targets_gpu: torch.Tensor | None = None
         self.inc_aux_weights_gpu: torch.Tensor | None = None
+        self.pub_history_gpu: torch.Tensor | None = None
+        self.opp_next_turn_action_gpu: torch.Tensor | None = None
         if self.step_break_occ_cpu is not None:
             self.step_break_occ_cpu.fill(0)
             assert self.step_first_break_inc_cpu is not None and self.step_total_break_inc_cpu is not None
             self.step_first_break_inc_cpu.fill(0.0)
             self.step_total_break_inc_cpu.fill(0.0)
+        if self.collect_history:
+            assert (
+                self.step_pub_history_cpu is not None
+                and self.step_turn_action_cpu is not None
+                and self.opp_turn_after_cpu is not None
+                and self.opp_next_turn_action_cpu is not None
+            )
+            self.step_pub_history_cpu.fill(0.0)
+            self.step_turn_action_cpu.fill(-1)
+            self.opp_turn_after_cpu.fill(-1)
+            self.opp_next_turn_action_cpu.fill(-1)
         if self.w2_1w_mask is not None:
             self.w2_1w_mask.zero_()
         if self.upg_explore_pick is not None:
@@ -853,6 +902,8 @@ class GpuRolloutBuffer:
         aux_binary: np.ndarray | None = None,
         inc_aux_targets: np.ndarray | None = None,
         inc_aux_weights: np.ndarray | None = None,
+        pub_history: np.ndarray | None = None,
+        opp_next_turn_action: np.ndarray | None = None,
     ) -> None:
         n = self.cur_steps
         nb = self.device.type == "cuda"
@@ -899,6 +950,31 @@ class GpuRolloutBuffer:
             else:
                 self.inc_aux_targets_gpu = None
                 self.inc_aux_weights_gpu = None
+            if (
+                pub_history is not None
+                and self._pub_history_buf is not None
+                and self._pin_pub_history is not None
+            ):
+                dst_ph = self._pin_pub_history.numpy()[:n]
+                if not np.shares_memory(dst_ph, pub_history):
+                    np.copyto(dst_ph, pub_history)
+                self._pub_history_buf[:n].copy_(self._pin_pub_history[:n], non_blocking=True)
+                self.pub_history_gpu = self._pub_history_buf[:n]
+            else:
+                self.pub_history_gpu = None
+            if (
+                opp_next_turn_action is not None
+                and self._opp_next_turn_buf is not None
+                and self._pin_opp_next_turn is not None
+            ):
+                np.copyto(
+                    self._pin_opp_next_turn.numpy()[:n],
+                    np.asarray(opp_next_turn_action, dtype=np.int64),
+                )
+                self._opp_next_turn_buf[:n].copy_(self._pin_opp_next_turn[:n], non_blocking=True)
+                self.opp_next_turn_action_gpu = self._opp_next_turn_buf[:n]
+            else:
+                self.opp_next_turn_action_gpu = None
             if self._gae_h2d_evt is not None:
                 self._gae_h2d_evt.record()
                 self._gae_h2d_pending = True
@@ -931,6 +1007,18 @@ class GpuRolloutBuffer:
             else:
                 self.inc_aux_targets_gpu = None
                 self.inc_aux_weights_gpu = None
+            if pub_history is not None and self._pub_history_buf is not None:
+                self._pub_history_buf[:n].copy_(torch.from_numpy(np.asarray(pub_history, dtype=np.float32)))
+                self.pub_history_gpu = self._pub_history_buf[:n]
+            else:
+                self.pub_history_gpu = None
+            if opp_next_turn_action is not None and self._opp_next_turn_buf is not None:
+                self._opp_next_turn_buf[:n].copy_(
+                    torch.from_numpy(np.asarray(opp_next_turn_action, dtype=np.int64))
+                )
+                self.opp_next_turn_action_gpu = self._opp_next_turn_buf[:n]
+            else:
+                self.opp_next_turn_action_gpu = None
 
     def _gather_from_gpu_indices(
         self,
@@ -978,6 +1066,10 @@ class GpuRolloutBuffer:
         if self.inc_aux_targets_gpu is not None and self.inc_aux_weights_gpu is not None:
             targets["inc_aux_targets"] = self.inc_aux_targets_gpu.index_select(0, idx_g)
             targets["inc_aux_weights"] = self.inc_aux_weights_gpu.index_select(0, idx_g)
+        if self.pub_history_gpu is not None:
+            batch["pub_history"] = self.pub_history_gpu.index_select(0, idx_g)
+        if self.opp_next_turn_action_gpu is not None:
+            targets["opp_next_turn_action"] = self.opp_next_turn_action_gpu.index_select(0, idx_g)
         if self.w2_1w_mask is not None:
             batch["w2_1w_mask"] = self.w2_1w_mask.index_select(0, idx_g)
         if self.upg_explore_pick is not None:

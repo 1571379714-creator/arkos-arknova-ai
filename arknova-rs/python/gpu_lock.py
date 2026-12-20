@@ -12,7 +12,7 @@ from pathlib import Path
 LOCK_DIR = Path(
     os.environ.get(
         "ARKNOVA_COOP_LOCK_DIR",
-        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/.coop_locks",
+        str((Path(__file__).resolve().parents[2] / ".coop_locks")),
     )
 )
 LOCK_FILE = LOCK_DIR / "gpu_heavy.lock"

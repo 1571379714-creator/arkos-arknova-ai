@@ -76,6 +76,16 @@ pub fn apply(state: &mut GameState, player: u8, option: &ActionKey) {
                 .expect("draft card not in packet");
             d.packets[seat].remove(pos);
             d.kept[seat].push(card);
+            let round_now = d.round;
+            let probing = state.probing_venom;
+            let passed = &d.packets[seat];
+            crate::public_events::emit_if(probing, || {
+                crate::public_events::PublicEvent::DraftPassed {
+                    player,
+                    round: round_now,
+                    passed: passed.clone(),
+                }
+            });
         } else {
             panic!("invalid option {option:?} for draft round {}", d.round);
         }

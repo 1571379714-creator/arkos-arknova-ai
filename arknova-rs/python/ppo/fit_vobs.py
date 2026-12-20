@@ -45,9 +45,11 @@ from python.ppo.model_ppo import (
 )
 from python.ppo.train_ppo import PipelinedPpoCollector, mem_available_gib, parse_map_pool_arg
 
+import arknova_rs
+
 configure_rocm_sdpa()
 
-_OBS_PREFIXES = ("obs_value_trunk", "obs_val_head", "obs_mgn_head")
+_OBS_PREFIXES = ("obs_value_trunk", "obs_val_head", "obs_mgn_head", "aux_inc_obs")
 
 
 def _compute_bucket_cal(
@@ -135,13 +137,15 @@ def _build_vobs_model(
 
 
 def _set_obs_train_mode(net: FastArkNovaPPONet, training: bool) -> None:
-    """Keep frozen encoder/policy/V_world strictly in `.eval()`; toggle ONLY `obs_*` heads!"""
+    """Keep frozen encoder/policy/V_world strictly in `.eval()`; toggle ONLY `obs_*` / `aux_inc_obs` heads!"""
     net.eval()
     if training:
         assert net.obs_value_trunk is not None and net.obs_val_head is not None and net.obs_mgn_head is not None
         net.obs_value_trunk.train()
         net.obs_val_head.train()
         net.obs_mgn_head.train()
+        if getattr(net, "aux_inc_obs", None) is not None:
+            net.aux_inc_obs.train()
 
 
 @torch.no_grad()
@@ -152,11 +156,13 @@ def _extract_frozen_inputs_and_teacher(
     chunk_size: int = 2048,
     use_bf16: bool = True,
     extract_hl_teacher: bool = False,
-) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
+    extract_inc_teacher: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
     """Precompute frozen `inputs` `[N, state_in]` ONCE per rollout so `obs_value_trunk` epochs run at >500k/s!
 
     For `hl_gauss` checkpoints (`extract_hl_teacher=True`), also precomputes privileged `V_world`
     teacher distributions `[N, val_bins]` / `[N, margin_bins]` in the same chunked no-grad sweep.
+    For `use_inc_aux` checkpoints (`extract_inc_teacher=True`), precomputes `aux_inc_world` `[N, 12]`.
     For `mse` checkpoints with `vp_skip`, also returns `vp_lead_tanh` `[N]`.
     """
     net.eval()
@@ -167,7 +173,10 @@ def _extract_frozen_inputs_and_teacher(
     out_pw: torch.Tensor | None = None
     out_pm: torch.Tensor | None = None
     out_vps: torch.Tensor | None = None
+    out_inc: torch.Tensor | None = None
     need_vps = (net.value_head == "mse") and (net.vp_skip is not None)
+    do_inc = bool(extract_inc_teacher and getattr(net, "aux_inc_world", None) is not None)
+    need_vstate = bool(extract_hl_teacher or do_inc)
     for s in range(0, n_tot, chunk_size):
         e = min(n_tot, s + chunk_size)
         pk = max(1, int(rollout_buf.pack_len_cpu[s:e].max()))
@@ -180,19 +189,25 @@ def _extract_frozen_inputs_and_teacher(
             "maps_dyn": rollout_buf.maps_dyn[s:e],
             "maps_bid": rollout_buf.maps_bid[s:e],
         }
-        if extract_hl_teacher and rollout_buf.priv_sets is not None:
+        if need_vstate and rollout_buf.priv_sets is not None:
             assert rollout_buf.priv_positions is not None and rollout_buf.priv_scalars is not None
             batch["priv_sets"] = rollout_buf.priv_sets[s:e]
             batch["priv_positions"] = rollout_buf.priv_positions[s:e]
             batch["priv_scalars"] = rollout_buf.priv_scalars[s:e]
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
             cards, _, inp, _, _ = net._encode_state(batch, pack_len=pk)
+            v_state = net._encode_value_state(batch, cards, inp) if need_vstate else None
             if extract_hl_teacher:
-                v_state = net._encode_value_state(batch, cards, inp)
+                assert v_state is not None
                 pw = F.softmax(net.val_head(v_state).float(), dim=-1)
                 pm = F.softmax(net.mgn_head(v_state).float(), dim=-1)
             else:
                 pw = pm = None
+            if do_inc:
+                assert v_state is not None and net.aux_inc_world is not None
+                inc_t = net.aux_inc_world(v_state).float()
+            else:
+                inc_t = None
         if out_inputs is None:
             out_inputs = torch.empty((n_tot, inp.shape[1]), dtype=inp.dtype, device=dev)
         out_inputs[s:e].copy_(inp)
@@ -203,13 +218,17 @@ def _extract_frozen_inputs_and_teacher(
             assert out_pm is not None
             out_pw[s:e].copy_(pw)
             out_pm[s:e].copy_(pm)
+        if inc_t is not None:
+            if out_inc is None:
+                out_inc = torch.empty((n_tot, inc_t.shape[1]), dtype=torch.float32, device=dev)
+            out_inc[s:e].copy_(inc_t)
         if need_vps:
             vps = net._vp_lead_tanh(batch)
             if out_vps is None:
                 out_vps = torch.empty((n_tot,), dtype=torch.float32, device=dev)
             out_vps[s:e].copy_(vps)
     assert out_inputs is not None
-    return out_inputs, out_pw, out_pm, out_vps
+    return out_inputs, out_pw, out_pm, out_vps, out_inc
 
 
 @torch.no_grad()
@@ -221,7 +240,7 @@ def _extract_frozen_inputs(
     use_bf16: bool = True,
 ) -> torch.Tensor:
     """Backwards-compatible helper returning frozen `inputs` `[N, state_in]`."""
-    inp, _, _, _ = _extract_frozen_inputs_and_teacher(
+    inp, _, _, _, _ = _extract_frozen_inputs_and_teacher(
         net, rollout_buf, chunk_size=chunk_size, use_bf16=use_bf16, extract_hl_teacher=False
     )
     return inp
@@ -262,13 +281,25 @@ def _verify_vobs_zero_leak(
         v2, m2 = eval_net.forward_value(b_scr, pack_len=pk0, obs_only=True)
         w1, _ = eval_net.forward_value(b_real, pack_len=pk0, obs_only=False)
         w2, _ = eval_net.forward_value(b_scr, pack_len=pk0, obs_only=False)
-    obs_leak = max(float((v1 - v2).abs().max().item()), float((m1 - m2).abs().max().item()))
+        inc_leak = 0.0
+        if getattr(eval_net, "use_inc_aux", False) and getattr(eval_net, "aux_inc_obs", None) is not None:
+            assert eval_net.obs_value_trunk is not None
+            _, _, inp1, _, _ = eval_net._encode_state(b_real, pack_len=pk0)
+            _, _, inp2, _, _ = eval_net._encode_state(b_scr, pack_len=pk0)
+            inc1 = eval_net.aux_inc_obs(eval_net.obs_value_trunk(inp1)).float()
+            inc2 = eval_net.aux_inc_obs(eval_net.obs_value_trunk(inp2)).float()
+            inc_leak = float((inc1 - inc2).abs().max().item())
+    obs_leak = max(
+        float((v1 - v2).abs().max().item()),
+        float((m1 - m2).abs().max().item()),
+        inc_leak,
+    )
     wld_sens = float((w1 - w2).abs().max().item())
-    assert obs_leak == 0.0, f"V_obs PRIVILEGE LEAK: {obs_leak}"
+    assert obs_leak == 0.0, f"V_obs/aux_inc_obs PRIVILEGE LEAK: {obs_leak}"
     assert wld_sens > 1e-4, f"V_world did not react to priv: {wld_sens}"
     print(
         f"[ZERO-LEAK VERIFIED] frozen_drift={max_frozen_drift:.1e} | "
-        f"v_obs_priv_leak={obs_leak:.1e} | v_world_sens={wld_sens:.3f}",
+        f"v_obs_priv_leak={obs_leak:.1e} (inc_leak={inc_leak:.1e}) | v_world_sens={wld_sens:.3f}",
         flush=True,
     )
     return obs_leak, wld_sens
@@ -298,11 +329,15 @@ def main() -> None:
     ap.add_argument("--val-seed", type=int, default=20266000)
     ap.add_argument("--device", type=str, default="cuda")
     ap.add_argument("--no-bf16", action="store_true", default=False)
-    ap.add_argument("--map-pool", type=str, default="map0", help="Comma-separated map names or '10maps'")
+    ap.add_argument("--map-pool", type=str, default="map0", help="Comma-separated map names, '10maps', or '25maps'")
+    ap.add_argument("--map-weights", type=str, default="", help="Map sampling weights: '' (uniform), 'family_balanced' (17-family equal mass), or CSV matching --map-pool")
     ap.add_argument("--opp-map-pool", type=str, default="", help="Optional asymmetric opponent map pool for mixed V_obs calibration")
     ap.add_argument("--opp-ckpt", type=str, default="", help="Optional frozen opponent checkpoint for VsOpponent slots during V_obs fit")
     ap.add_argument("--pool-fraction", type=float, default=0.0, help="Fraction of VsOpponent slots during V_obs fit (e.g. 0.50)")
     ap.add_argument("--asym-selfplay-prob", type=float, default=0.0, help="Prob of asymmetric [m0,m1] in SelfPlay slots")
+    ap.add_argument("--asym-exclude-tier-s", action="store_true", default=False, help="Keep map0/plana 100%% mirror when asym_selfplay_prob > 0")
+    ap.add_argument("--inc-aux-coef", type=float, default=0.20, help="Joint SmoothL1 weight for detached aux_inc_obs distillation+MC when checkpoint has use_inc_aux=True")
+    ap.add_argument("--stagger-rounds", type=int, default=16, help="Zero-bias R=16x16 env staggering rounds before collection (0 falls back to 10 synced rollouts)")
     ap.add_argument("--out-json", type=str, default="", help="Optional JSON calibration & gate summary output path")
     args = ap.parse_args()
 
@@ -327,6 +362,16 @@ def main() -> None:
         assert net.value_head in ("mse", "hl_gauss"), f"Unsupported value_head={net.value_head!r}"
         is_hl = net.value_head == "hl_gauss"
         map_pool = parse_map_pool_arg(args.map_pool)
+        map_weights: list[float] | None = None
+        if args.map_weights.strip():
+            mw_tok = args.map_weights.strip().lower()
+            if mw_tok in ("family_balanced", "family", "17family"):
+                map_weights = list(arknova_rs.family_balanced_weights(map_pool))
+            elif mw_tok != "uniform":
+                map_weights = [float(x.strip()) for x in args.map_weights.split(",") if x.strip()]
+                if len(map_weights) != len(map_pool):
+                    raise ValueError(f"--map-weights len {len(map_weights)} != --map-pool len {len(map_pool)}")
+        asym_excl = ["map0", "plana"] if args.asym_exclude_tier_s else None
         opp_map_pool: list[str] = []
         if args.opp_map_pool.strip():
             bt = args.opp_map_pool.strip().lower()
@@ -347,28 +392,48 @@ def main() -> None:
                 opp_net.eval()
             else:
                 opp_net = net
+        train_inc_obs = bool(
+            getattr(net, "use_inc_aux", False)
+            and getattr(net, "aux_inc_obs", None) is not None
+            and float(args.inc_aux_coef) > 0.0
+        )
         # Snapshot frozen weights to prove 0.00e+00 policy/encoder drift at save time!
         frozen_snap = {
             n: p.detach().clone()
             for n, p in net.named_parameters()
             if not n.startswith(_OBS_PREFIXES)
         }
-        obs_params = [p for n, p in net.named_parameters() if n.startswith(_OBS_PREFIXES)]
+        obs_named = [(n, p) for n, p in net.named_parameters() if n.startswith(_OBS_PREFIXES)]
+        obs_params = [p for _, p in obs_named]
+        obs_decay = [p for _, p in obs_named if p.ndim >= 2]
+        obs_nodecay = [p for _, p in obs_named if p.ndim < 2]
         n_obs = sum(p.numel() for p in obs_params)
         warmup_r = min(max(0, int(args.lr_warmup_rollouts)), max(0, args.rollouts // 4))
         print(
             f"[FIT_VOBS INIT] src={Path(args.ckpt).name} | head={net.value_head} | "
-            f"obs_params={n_obs:,} (val_dropout={net.obs_val_dropout:.2f}, all policy/enc FROZEN!) | "
+            f"obs_params={n_obs:,} (val_dropout={net.obs_val_dropout:.2f}, inc_obs={train_inc_obs}, all policy/enc FROZEN!) | "
+            f"maps={len(map_pool)} ({args.map_weights or 'uniform'}) | "
             f"rollouts={args.rollouts} (~{args.rollouts*2*args.envs_per_pool*args.horizon/1e6:.2f}M dec, warmup={warmup_r}) | "
             f"val_horizon={args.val_horizon} | distill_w={args.distill_weight:.2f} | MemAvail={mem:.2f}GiB",
             flush=True,
         )
 
         ema = ModelEMA(net, decay=args.ema_decay)
-        optimizer = torch.optim.AdamW(obs_params, lr=args.lr, eps=1e-5, weight_decay=args.weight_decay)
+        opt_groups: list[dict[str, Any]] = []
+        if obs_decay:
+            opt_groups.append({"params": obs_decay, "weight_decay": args.weight_decay})
+        if obs_nodecay:
+            opt_groups.append({"params": obs_nodecay, "weight_decay": 0.0})
+        optimizer = torch.optim.AdamW(opt_groups, lr=args.lr, eps=1e-5)
 
         max_steps = 2 * args.envs_per_pool * args.horizon
-        rollout_buf = GpuRolloutBuffer(max_steps=max_steps, device=device, encoder_version=net.encoder_version, privileged=True)
+        rollout_buf = GpuRolloutBuffer(
+            max_steps=max_steps,
+            device=device,
+            encoder_version=net.encoder_version,
+            privileged=True,
+            collect_inc_aux=train_inc_obs,
+        )
         collector = PipelinedPpoCollector(
             envs_per_pool=args.envs_per_pool,
             base_seed=args.seed,
@@ -381,15 +446,28 @@ def main() -> None:
             device=device,
             num_pools=2,
             map_pool=map_pool,
+            map_weights=map_weights,
             opp_map_pool=(opp_map_pool if opp_map_pool else None),
             asym_selfplay_prob=args.asym_selfplay_prob,
+            asym_excluded_maps=asym_excl,
+            collect_inc_aux=train_inc_obs,
         )
-        # Advance 10 warmup rollouts so envs are fully desynced across all game turns!
-        for _ in range(10):
-            collector.collect_rollout(
-                rollout_buf, net, opp_net, horizon=args.horizon, use_bf16=use_bf16,
-                gamma=1.0, lam=1.0, turn_gae=True, margin_reward_coef=0.0, collect_aux=False,
+        # Zero-bias R=16x16 env staggering (replaces 10 synced warmup rollouts!)
+        if args.stagger_rounds > 0:
+            collector.stagger_envs(
+                net,
+                opp_net,
+                rounds=int(args.stagger_rounds),
+                horizon=16,
+                use_bf16=use_bf16,
             )
+        else:
+            for _ in range(10):
+                collector.collect_rollout(
+                    rollout_buf, net, opp_net, horizon=args.horizon, use_bf16=use_bf16,
+                    gamma=1.0, lam=1.0, turn_gae=True, margin_reward_coef=0.0, collect_aux=False,
+                    collect_inc_aux=False,
+                )
 
         rng = np.random.default_rng(args.seed + 7)
         w_d = float(max(0.0, min(1.0, args.distill_weight)))
@@ -418,12 +496,20 @@ def main() -> None:
                 turn_gae=True,
                 margin_reward_coef=0.0,
                 collect_aux=False,
+                collect_inc_aux=train_inc_obs,
+                inc_aux_boot_weight=0.0,
             )
             n_tot = rollout_buf.cur_steps
-            inp_all, teach_pw, teach_pm, vps_all = _extract_frozen_inputs_and_teacher(
-                net, rollout_buf, use_bf16=use_bf16, extract_hl_teacher=is_hl
+            inp_all, teach_pw, teach_pm, vps_all, teach_inc = _extract_frozen_inputs_and_teacher(
+                net,
+                rollout_buf,
+                use_bf16=use_bf16,
+                extract_hl_teacher=is_hl,
+                extract_inc_teacher=train_inc_obs,
             )
             td_v_all = rollout_buf.td_valid[:n_tot]
+            inc_mc_all = rollout_buf.inc_aux_targets_gpu[:n_tot] if (train_inc_obs and rollout_buf.inc_aux_targets_gpu is not None) else None
+            inc_w_all = rollout_buf.inc_aux_weights_gpu[:n_tot] if (train_inc_obs and rollout_buf.inc_aux_weights_gpu is not None) else None
 
             # Build unbiased distillation + MC targets on GPU (supports both `mse` and `hl_gauss`!)
             if not is_hl:
@@ -454,7 +540,7 @@ def main() -> None:
 
             _set_obs_train_mode(net, True)
             n_mb = max(1, int(round(float(n_tot) / float(args.minibatch_size))))
-            lv_acc = lm_acc = 0.0
+            lv_acc = lm_acc = linc_acc = 0.0
             steps = 0
             vp_skip_det = net.vp_skip.detach().clamp_min(0.0) if (not is_hl and net.vp_skip is not None) else None
             for _ in range(args.epochs_per_rollout):
@@ -471,6 +557,7 @@ def main() -> None:
                         os_h = net.obs_value_trunk(x)
                         ov_raw = net.obs_val_head(os_h).float()
                         om_raw = net.obs_mgn_head(os_h).float()
+                        o_inc = net.aux_inc_obs(os_h).float() if (train_inc_obs and net.aux_inc_obs is not None) else None
                     if not is_hl:
                         ov = ov_raw.squeeze(-1)
                         if vp_skip_det is not None and vps_all is not None:
@@ -482,6 +569,23 @@ def main() -> None:
                         lv = ((-(tw * F.log_softmax(ov_raw, dim=-1)).sum(dim=-1)) * tv).sum() / den
                         lm = ((-(tm * F.log_softmax(om_raw, dim=-1)).sum(dim=-1)) * tv).sum() / den
                     loss = lv + 0.5 * lm
+                    if o_inc is not None:
+                        if teach_inc is not None and inc_mc_all is not None and inc_w_all is not None:
+                            it = teach_inc.index_select(0, chunk)
+                            imc = inc_mc_all.index_select(0, chunk)
+                            iw = inc_w_all.index_select(0, chunk)
+                            has_mc = iw > 0.5
+                            tgt_i = torch.where(has_mc, (1.0 - w_d) * imc + w_d * it, it)
+                            eff_w = torch.where(has_mc, torch.ones_like(iw), torch.full_like(iw, w_d)) * tv.unsqueeze(1)
+                            linc = (F.smooth_l1_loss(o_inc, tgt_i, beta=0.5, reduction="none") * eff_w).sum() / eff_w.sum().clamp_min(1.0)
+                        elif teach_inc is not None:
+                            it = teach_inc.index_select(0, chunk)
+                            eff_w = tv.unsqueeze(1).expand_as(o_inc)
+                            linc = (F.smooth_l1_loss(o_inc, it, beta=0.5, reduction="none") * eff_w).sum() / eff_w.sum().clamp_min(1.0)
+                        else:
+                            linc = o_inc.new_zeros(())
+                        loss = loss + float(args.inc_aux_coef) * linc
+                        linc_acc += float(linc.detach().item())
                     optimizer.zero_grad(set_to_none=True)
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(obs_params, 1.0)
@@ -491,9 +595,10 @@ def main() -> None:
                     steps += 1
             ema.update(net)
             if (r_idx + 1) % 10 == 0 or r_idx == 0 or (r_idx + 1) == args.rollouts:
+                inc_s = f" linc={linc_acc/max(1,steps):.4f}" if train_inc_obs else ""
                 print(
                     f"  r={r_idx+1:3d}/{args.rollouts} | lr={cur_lr:.2e} | "
-                    f"lv={lv_acc/max(1,steps):.4f} lm={lm_acc/max(1,steps):.4f} | "
+                    f"lv={lv_acc/max(1,steps):.4f} lm={lm_acc/max(1,steps):.4f}{inc_s} | "
                     f"teacher_ev={r_stats['ev_win']:.3f}/{r_stats['ev_mgn']:.3f} | {time.perf_counter()-t0:.1f}s",
                     flush=True,
                 )
@@ -539,8 +644,10 @@ def main() -> None:
                 device=device,
                 num_pools=2,
                 map_pool=map_pool,
+                map_weights=map_weights,
                 opp_map_pool=(opp_map_pool if opp_map_pool else None),
                 asym_selfplay_prob=args.asym_selfplay_prob,
+                asym_excluded_maps=asym_excl,
             )
 
             obs_vw_l, obs_vm_l, wld_vw_l, wld_vm_l, tw_l, tm_l, trn_l = [], [], [], [], [], [], []
@@ -552,7 +659,7 @@ def main() -> None:
                     collect_aux=True, aux_boot_weight=0.0,
                 )
                 n_v = val_buf.cur_steps
-                inp_v, _, _, _ = _extract_frozen_inputs_and_teacher(
+                inp_v, _, _, _, _ = _extract_frozen_inputs_and_teacher(
                     eval_net, val_buf, use_bf16=use_bf16, extract_hl_teacher=False
                 )
                 ov_chunks, om_chunks = [], []

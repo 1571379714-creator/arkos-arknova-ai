@@ -12,19 +12,19 @@ export function roomOptionsKey(o:GameOptions):string {
 }
 
 export const GEN4_BUDGET_OPTIONS=[
- {value:'low',label:'low · 无搜索 (Arkos 1.8 直出)'},
- {value:'medium',label:'medium · macrofast (<0.05s/步 · 瞬出)'},
- {value:'high',label:'high · macropro (~0.3–0.6s/步)'},
- {value:'max',label:'max · studentT_v64 (~0.8–1.5s/步)'},
- {value:'ultra',label:'ultra · Gen4_Titan (~1–2s/步 · 完全实时)'},
+ {value:'low',label:'low · 0-sim 直出 (Arkos 2.0 4.5B + V_obs)'},
+ {value:'medium',label:'medium · v4.3-Light + BeliefNet V1'},
+ {value:'high',label:'high · v4.3-Fast + BeliefNet V1 (2.5s cap)'},
+ {value:'max',label:'max · v4.3-Pro + BeliefNet V1'},
+ {value:'ultra',label:'ultra · v4.3-Titan + BeliefNet V1 (4.5B 旗舰)'},
 ] as const;
 
 export const GEN4_BUDGET_OPTIONS_CPU=[
- {value:'low',label:'low · 无搜索 (Arkos 1.8 直出)'},
- {value:'medium',label:'medium · macrofast (约 0.5–1.5s/步 · 可用)'},
- {value:'high',label:'high · macropro (约 10–20s/步)'},
- {value:'max',label:'max · studentT_v64 (约 30–60s/步)'},
- {value:'ultra',label:'ultra · Gen4_Titan (约 40–90s/步 · 慢棋)'},
+ {value:'low',label:'low · 0-sim 直出 (Arkos 2.0 4.5B + V_obs)'},
+ {value:'medium',label:'medium · v4.3-Light + BeliefNet V1 (CPU 可用)'},
+ {value:'high',label:'high · v4.3-Fast + BeliefNet V1 (CPU)'},
+ {value:'max',label:'max · v4.3-Pro + BeliefNet V1 (CPU 慢棋)'},
+ {value:'ultra',label:'ultra · v4.3-Titan + BeliefNet V1 (CPU 深度)'},
 ] as const;
 
 export function gen4BudgetOptions(compute?:string) {
@@ -38,14 +38,18 @@ export const STANDARD_BUDGET_OPTIONS=[
 ] as const;
 
 export const COMPUTE_MODE_OPTIONS=[
- {value:'gpu',label:'GPU boost (WSL2 RX 9070)'},
+ {value:'gpu',label:'GPU boost (CUDA / ROCm)'},
  {value:'cpu',label:'纯 CPU'},
 ] as const;
 
-export const ARKOS18_MAP_IDS=new Set(['0','a','1a','2a','3a','4a','5a','6a','7a','8a']);
+export const ARKOS20_MAP_IDS=new Set([
+ '0','a','1a','2a','3a','4a','5a','6a','7a','8a',
+ '1','2','3','4','5','6','7','8','t1','9','10','11','12','13','14',
+]);
 
-function isArkos18MapId(id:string|undefined):boolean {
- return ARKOS18_MAP_IDS.has(String(id||'0').trim().toLowerCase());
+function isArkos20MapId(id:string|undefined):boolean {
+ const s=String(id||'0').trim().toLowerCase().replace(/^map|^plan/,'');
+ return ARKOS20_MAP_IDS.has(s);
 }
 
 export function isGen4TitanEligible(capacity:number,options?:GameOptions|null,state?:State|null):boolean {
@@ -58,15 +62,15 @@ export function isGen4TitanEligible(capacity:number,options?:GameOptions|null,st
  const actionCards=state?.options?.actionCards??options?.actionCards??(state?.actionDraft?'draft':'base');
  if(actionCards!=='draft')return false;
  if(state?.players?.length===2) {
-  return state.players.every(pl=>isArkos18MapId(pl.mapId));
+  return state.players.every(pl=>isArkos20MapId(pl.mapId));
  }
  if(!options)return false;
  if(options.mapMode==='random') {
   const pool=options.mapPool||[];
-  return pool.length>0&&pool.every(m=>isArkos18MapId(m));
+  return pool.length>0&&pool.every(m=>isArkos20MapId(m));
  }
  const maps=options.maps||[];
- return isArkos18MapId(maps[0])&&isArkos18MapId(maps[1]);
+ return isArkos20MapId(maps[0])&&isArkos20MapId(maps[1]);
 }
 
 export function normalizeBudgetForMode(raw:string|undefined,gen4Eligible:boolean):string {

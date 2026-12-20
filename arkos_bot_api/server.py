@@ -1,10 +1,10 @@
-"""HTTP JSON & stdio JSON-Lines (UCI/GTP-style) server for Arkos 1.8 / 1.9 Universal.
+"""HTTP JSON & stdio JSON-Lines (UCI/GTP-style) server for Arkos 2.0 (4.5B) & Arkos 1.9 Universal.
 
 Examples:
-  # HTTP API server (default 127.0.0.1:18800)
-  python -m arkos_bot_api.server --model 1.9-universal --preset high --port 18800
+  # HTTP API server (default 127.0.0.1:18800, Arkos 2.0 4.5B + BeliefNet V1)
+  python -m arkos_bot_api.server --model 2.0 --preset high --port 18800
 
-  # UCI/GTP-style stdio JSON-Lines process (language-agnostic)
+  # UCI/GTP-style stdio JSON-Lines process (language-agnostic, 2P-4P Universal)
   python -m arkos_bot_api.server --stdio --model 1.9-universal --preset high
 """
 from __future__ import annotations
@@ -222,8 +222,8 @@ def make_http_server(engine: ArkosEngine, host: str = "127.0.0.1", port: int = 1
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Arkos 1.8 / 1.9 Universal Bot API Server (HTTP or stdio UCI)")
-    ap.add_argument("--model", default="1.9-universal", help="Model alias or .pt path (default: 1.9-universal)")
+    ap = argparse.ArgumentParser(description="Arkos 2.0 (4.5B) & Arkos 1.9 Universal Bot API Server (HTTP or stdio UCI)")
+    ap.add_argument("--model", default="2.0", help="Model alias or .pt path (default: 2.0; use 1.9-universal for 3P/4P/Base)")
     ap.add_argument("--preset", default="high", help="Default search preset: low | medium | high | max | ultra")
     ap.add_argument("--device", default="auto", help="Device: auto | cuda | cpu")
     ap.add_argument("--threads", type=int, default=4, help="CPU / search worker threads")

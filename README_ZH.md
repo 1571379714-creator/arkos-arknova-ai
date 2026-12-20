@@ -1,74 +1,70 @@
 # Arkos ——《方舟动物园》（Ark Nova）高性能 Rust + PyTorch 强化学习与零泄漏搜索系统
 
-[English README](README.md) | **中文说明（重点：`Arkos 1.8` / `Arkos 1.9 Universal`）**
+[双语首页 README](README.md) | **中文完整评测详版（`Arkos 2.0` & `Arkos 1.9 Universal`）**
 
 **Arkos** 是一套面向桌游《方舟动物园》（**Ark Nova**，涵盖基础版 Base 与海洋世界扩展 Marine Worlds、**2–4 人全人数**、**全 25 张地图**）的高性能 AI 训练与搜索系统，包含：
-- **位级一致的 Rust 规则引擎**（`arknova-rs`，与冻结 Python 规则基准严格 `0.0-diff` Parity）；
-- **大规模 `bf16` PPO 自博弈模型家族**（已完结发布的 **`Arkos 1.8`** 与 **`Arkos 1.9 Universal`**，以及在研的 `Arkos 2.0`）；
-- **严格零信息泄漏的公共信息决定化搜索器**（**`MacroSearch v4.3`** 与多人通用版 **`v4.3-MP`**）。
+- **位级一致的 Rust 规则引擎**（`arknova-rs`，与冻结 Python 规则基准严格 `0.0-diff` Parity，已合入 4 处 Web 引擎 Parity 补丁，`cargo test 66/66` 全绿）；
+- **双旗舰神经网络模型家族**：
+  - **`Arkos 2.0`（`M5-v4-20M`, `4.5B + CRN-RGSC`）**：单文件统御 **2P 海洋世界轮抽全 25 张地图**（含对称/异图及任意推广卡），内置零泄漏 `V_obs` (`ECE=1.43%`) 与 **`Learned BeliefNet V1`**（`17-way BeliefFinal T=0.80` + `16-way BeliefHand`）；
+  - **`Arkos 1.9 Universal`（`600M`）**：单文件覆盖 **2P / 3P / 4P × 基础版 & 海洋世界（轮抽/非轮抽/和平）× 全 25 张地图**；
+- **严格零信息泄漏的公共信息决定化搜索器**（**`MacroSearch v4.3 + Learned BeliefNet V1`** 与多人通用版 **`v4.3-MP`**）。
 
 > **在线试玩（纯静态 GitHub Pages · WASM 离线版）**：https://1571379714-creator.github.io/arkos-arknova-ai/  
-> *(基于 18793 前端去联机改造 + 纯 Go WebAssembly 全 25 图基础/海洋规则引擎与内置启发式 AI，零后端、免下载权重、点开即玩；本地满血 Arkos 1.8 / 1.9 Universal 神经网络强 AI 源码见 [web-18793/](web-18793/)。)*
+> *(去联机纯静态 WebAssembly 网页版，免下载权重、秒开全 25 图基础/海洋与内置启发式 AI；本地满血 `Arkos 2.0 4.5B + BeliefNet V1` & `1.9 Universal` 图形界面见 [`web-18793/`](web-18793/)。)*
 
-> **预训练模型权重（`.pt`）下载**：所有里程碑权重均托管在 [GitHub Releases](https://github.com/1571379714-creator/arkos-arknova-ai/releases)，保持 Git 仓库轻量、可快速克隆。
+> **预训练模型权重（`.pt`）下载**：所有正式发布权重均托管在 [GitHub Releases](https://github.com/1571379714-creator/arkos-arknova-ai/releases)。
 
 ---
 
 ## 一、核心评估口径说明
 
 本项目全部留出集（Held-out）验收评测均严格执行以下标准：
-- **零泄密与零截断**：使用冻结留出种子（`20261209` / `20262000`），要求 **`fail = 0, trunc = 0`**；
-- **严格零暗信息泄漏**：外部对弈与根节点评估严格使用独立校准的公共观测价值头 **`V_obs`**（`v_obs_priv_leak = 0.0`, `frozen_drift = 0.0`）；搜索树内部仅对经 6-zone × 4-phase 公开信息合法重采样后的假设世界使用 `V_world`（经 Rust 0-bit 泄露单测锁死）；
+- **零泄密与零截断**：使用神圣留出种子（`20262000` / `20261209`），要求 **`fail = 0, trunc = 0`**；
+- **严格零暗信息泄漏**：外部对弈与根节点评估严格使用独立校准的公共观测价值头 **`V_obs`** 与信念网 **`BeliefNet V1`**（`frozen_drift = 0.0`, `max_leak = 0.0`）；搜索树内部仅对经 6-zone × 4-phase 公开信息合法重采样后的假设世界使用 `V_world`（经 Rust 0-bit 泄露单测锁死）；
 - **统一效率指标 `EF`**：除胜率 `WR`、配对净胜分 `ΔVP`、单人回合数 `T` 外，全程汇报得分效率：
   $$\mathrm{EF} = \frac{\mathrm{VP} + 114}{T}$$
 
 ---
 
-## 二、`Arkos 1.8` 系列（2P 海洋轮抽 10 图旗舰家族 · 17/17 全部结项）
+## 二、`Arkos 2.0`（`M5-v4-20M`, `4.5B + CRN-RGSC` · 2P 海洋轮抽全 25 图终极旗舰）
 
-### 2.1 模型架构与命名规范
-- **命名规则**：`Arkos 1.8 <适用范围> <阶段决策数>`，其中 `1.8` 代表 `v18` 编码代际。
-- **架构演进**：
-  - `M3v3`（`6.0M` 参数）：早期单图 `map0` 里程碑底座（`286M` → `1B` → `3B`，以及纯赞助商 II 探索分支 `Map0-SP2 300M`）；
-  - `M4`（`10.9M` 参数）：10 图通用底座 **`Arkos 1.8 Omni 3B`**（`set_film` 集合编码 + 3-hop HexGNN，关闭 `map_layer_scale`），再以此为起点对 10 张地图分别进行 `1B` 专精（50% 同图自博弈 + 50% 异图对抗），产出 10 个 **`Map*-Pro 1B`** 单图冠军。
-- **单文件双用（`V_obs = Yes`）**：在完全冻结策略与编码器权重（`frozen_drift = 0.0`）的前提下后置校准 `V_obs` 头（全阶段 `ECE = 0.72%–1.73%`），单份 `.pt` 文件同时服务 0-sim Greedy 与 `MacroSearch v4.3`。
+### 2.1 架构、训练血统与官方权重
+- **架构（`M5-v4-20M`, `20.03M` 统一 Dense 参数）**：`v18 + v19` 17 家族地图特征编码、`128d` `CountSet (16+4)` 卡牌塔、`64d × 2L` 3-hop HexGNN、`1024×4` 策略主干 / `640×3` 价值主干、标量 MSE 价值头 + 12 个无偏持续收益辅助头。
+- **四阶段锻造历程**：
+  1. **Stage 1（多流派在线蒸馏）**：融合 `P1_no_sp / P2_no_bu / P3_no_as` 多样化流派教师蒸馏至统一 25 图底座（`distill_0M`）；
+  2. **Stage 2（`0 → 3.0B` PPO + PFSP）**：本地 `0 → 600M` + 云端 A100 `600M → 3.0B`（均速 `40,885 dec/s`, `nan=0, trunc=0, cg_fb=0`）；
+  3. **Stage 3（`3.0B → 4.5B` + `CRN-RGSC 70/30`）**：70% Turn-0 完整局 + 30% 中残局高后悔帧（`turn 12–30`）确定性 Re-Det 重开强化，突破纯 PPO 对数缩放曲线；
+  4. **Stage 4（M0 冻结多头校准）**：100% 冻结 `4.5B` 策略与主干（`frozen_drift = 0.0`），以 `12.06M` 帧校准同分布 `V_obs` 与 `Learned BeliefNet V1`（`max_leak = 0.0`）。
 
-### 2.2 `Arkos 1.8` 全量 17 模型注册表与留出集战绩
-完整注册清单与 `SHA256` 见 [`docs/models/arkos-1.8/MODEL_CARD.md`](docs/models/arkos-1.8/MODEL_CARD.md) 与 [`docs/models/arkos-1.8/MANIFEST.json`](docs/models/arkos-1.8/MANIFEST.json)：
+| 官方型号 | 文件名 | 大小 | `SHA256` | 核心特性 |
+| :--- | :--- | :---: | :--- | :--- |
+| **Arkos 2.0 4.5B Multi-Head（推荐旗舰）** | `arkos_2.0_4.5b_multihead.pt` | `105.22 MiB` | `27e47a526ba0c43d402d8f3cdb8afb1d2da08acceb840ca528df1a8e651a243a` | 单文件全能：`4.5B` 策略 + `V_world` + `V_obs (ECE=1.43%)` + `BeliefNet V1 (T=0.80)` |
+| **Arkos 2.0 4.5B V_obs（精简兼容）** | `arkos_2.0_4.5b_vobs.pt` | `96.12 MiB` | `0951e10f8be82d45fa3f290c592a7d702350ff4060a55c328946d7115bcac3f` | 仅含 `Policy + V_world + V_obs`（不含 BeliefNet 权重） |
 
-| 官方型号 | 架构（参数量） | `V_obs` 校准 | 0-sim 留出集核心表现（`seed=20262000`, `200g`, `fail=0, trunc=0`） |
-| :--- | :---: | :---: | :--- |
-| **Arkos 1.8 Omni 3B** | `M4 (10.9M)` | 已校准 (`ECE 1.49%`) | **10 图通用主力基座**：10 图胜 `Map0 3B` **`91.0% / +34.05 VP`** |
-| **Arkos 1.8 Map0 3B** | `M3v3 (6.0M)` | 已校准 | 纯 `map0` 3.00B 单图标杆 |
-| **Arkos 1.8 MapA-Pro 1B** | `M4 (10.9M)` | 已校准 | 镜像胜 `Omni 3B` **`68.0% (+9.46 VP, EF=4.51)`**；异图 **`96.5% (+41.02 VP, EF=4.62)`** |
-| **Arkos 1.8 Map0-Pro 1B** | `M4 (10.9M)` | 已校准 | 镜像胜 `Omni 3B` **`61.0% (+5.78 VP, EF=4.14)`**；异图 **`85.0% (+26.16 VP, EF=4.33)`** |
-| **Arkos 1.8 Map7A-Pro 1B** | `M4 (10.9M)` | 已校准 | 镜像胜 `Omni 3B` **`64.5% (+7.32 VP, EF=4.04)`**；异图 **`66.2% (+7.60 VP, EF=4.04)`** |
-| **Arkos 1.8 Map3A-Pro 1B** | `M4 (10.9M)` | 已校准 | 镜像胜 `Omni 3B` **`63.2% (+5.28 VP, EF=4.00)`**；异图 **`62.2% (+6.38 VP, EF=4.04)`** |
-| **Arkos 1.8 Map2A-Pro 1B** | `M4 (10.9M)` | 已校准 | 镜像胜 `Omni 3B` **`62.0% (+6.80 VP, EF=4.13)`**；异图 **`58.0% (+6.16 VP, EF=4.04)`** |
-| **Arkos 1.8 Map4A-Pro 1B** | `M4 (10.9M)` | 已校准 | 镜像胜 `Omni 3B` **`57.8% (+3.50 VP, EF=4.06)`**；异图 **`54.2% (+4.89 VP, EF=3.97)`** |
-| **Arkos 1.8 Map5A-Pro 1B** | `M4 (10.9M)` | 已校准 | 镜像胜 `Omni 3B` **`59.2% (+5.24 VP, EF=3.94)`**；异图 **`51.2% (+1.36 VP, EF=3.93)`** |
-| **Arkos 1.8 Map6A-Pro 1B** | `M4 (10.9M)` | 已校准 | 镜像胜 `Omni 3B` **`58.0% (+4.93 VP, EF=3.82)`**；异图 **`50.0% (-1.52 VP, EF=3.78)`** |
-| **Arkos 1.8 Map1A-Pro 1B** | `M4 (10.9M)` | 已校准 | 镜像胜 `Omni 3B` **`63.0% (+7.62 VP, EF=3.95)`**；异图 **`45.2% (-0.40 VP, EF=3.82)`** |
-| **Arkos 1.8 Map8A-Pro 1B** | `M4 (10.9M)` | 已校准 | 镜像胜 `Omni 3B` **`59.8% (+7.08 VP, EF=3.76)`**；异图 **`55.8% (-1.50 VP, EF=3.74)`** |
-| **Arkos 1.8 Map0-SP2 300M** | `M3v3 (6.0M)` | Greedy | 正交赞助商 II 流派分支（`Build II=0%`, `SponII=100%`），等算力对 `Map0 286M` `46.0% (-1.24 VP)` |
+### 2.2 官方保留测试集 Holdout `20262000` 一次性终验（`5 × 5,000g = 25,000g`, `200g/图`, 0-sim Greedy, `fail=0, trunc=0`）
 
-> **100,000 局 10 图专精跨图天梯实证结论**（`45 × 2,000g` 异图矩阵）：
-> `MapA (93.46%, EF=4.63)` >> `Map0 (78.42%, EF=4.32)` >> Tour S 档 `Map7A (59.24%) / Map3A (56.73%) / Map2A (56.10%, EF=4.06)` > A 档 `Map4A (52.21%)` > B 档 `Map6A (45.00%) ≈ Map5A (44.92%) ≈ Map1A (43.11%) ≈ Map8A (42.69%)`。全部 10 个单图专精在 0-sim 镜像均以 `+4.32 ~ +8.01 VP`（`p < 1e-12`）击败 `Omni 3B`。
+| 对阵（Holdout `20262000`, 全 25 图各 200g） | 战绩 `W-L-T` | 胜率 `WR ± SE (p)` | 配对 `ΔVP ± SE (t)` | `T / EF` | 分簇 `S10 / B7 / H1 / D7` | 胜图 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`4.5B` vs `Arkos 1.9 Universal 600M`** | `3431-1545-24` | **`68.86% ± 0.63%`** (`1.3e-199`) | **`+11.24 ± 0.31`** (`+36.33`) | `32.11` / **`4.079`** | `+13.02 / +10.07 / +6.73 / +10.50` | **`25/25`** |
+| **`4.5B` vs `Arkos 2.0 3.0B`（直面）** | `2616-2346-38` | **`52.70% ± 0.62%`** (`1.45e-5`) | **`+1.60 ± 0.31`** (`+5.19`) | **`31.95`** / `3.938` | `+2.32 / +1.11 / -0.53 / +1.36` | **`22/25`** |
+| **`4.5B` vs `ema_600M`** | `3176-1800-24` | **`63.76% ± 0.62%`** (`4.0e-108`) | **`+7.17 ± 0.29`** (`+24.32`) | `32.13` / `4.005` | `+8.17 / +6.25 / +8.22 / +6.51` | **`25/25`** |
+| **`4.5B` vs `T0 P1_no_sp`** | `3269-1690-41` | **`65.79% ± 0.65%`** (`1.1e-131`) | **`+9.02 ± 0.32`** (`+28.37`) | `32.33` / `4.028` | `+10.65 / +7.67 / +5.42 / +8.54` | **`25/25`** |
+| **`4.5B` vs `T1 P2_no_bu`** | `3298-1668-34` | **`66.30% ± 0.63%`** (`2.4e-148`) | **`+8.49 ± 0.30`** (`+28.62`) | `32.33` / `3.990` | `+7.99 / +8.80 / +5.63 / +9.31` | **`25/25`** |
+
+### 2.3 多头零泄漏校准与搜索 `2.6×` 放大验证（详见 [`docs/M0_M1_M2_RESULTS_REPORT_20261220.md`](docs/M0_M1_M2_RESULTS_REPORT_20261220.md)）
+- **`V_obs` 校准**：全阶段 **`ECE = 0.0143`**（较 `3.0B` `0.0206` 大降 `30.6%`），`Brier = 0.1616`，`max_leak = 0.0`。
+- **`BeliefFinal`（17-way 终局计分卡推断, `post_discard`, `T = 0.80`）**：**`NLL gain = +0.3309`**（较 `3.0B` `+0.220` 暴涨 `+50%`）、`Top-1 = 18.08% (2.89×)`、`Top-3 = 44.88% (2.39×)`、`Top-5 = 63.07% (2.02×)`。
+- **`BeliefHand`（16-way 手牌推断）**：`macro_auc = 0.6741`；**`S2 Uncertainty`**：`info_gap r = 0.4353`。
+- **`MacroSearch v4.3-Fast` 搜索对打（`100g`, 25 图, Dev `20265000`）**：`4.5B` 对 `3.0B` 录得 **`60W-39L-1T`（`60.5%`, `p = 0.034`）、`+3.77 ± 2.18 VP`（快图 `+8.38 VP`，相对 0-sim `+1.45 VP` 放大 `2.6×`）、`EF = 4.256 vs 4.126 (+0.1295)`**。
+- **推荐上线搜索配置**：`v4.3-Fast` 或 `v4.3-Titan` + **`--use-learned-belief --belief-final-temp 0.80 --belief-final-min-turn 10 --belief-hand-beta 0.35 --opp-intent-beta 0.0`**（`s2_adaptive_worlds=False`）。
 
 ---
 
-## 三、`Arkos 1.9 Universal 600M`（全人数 / 全规则 / 全 25 图现役冠军）
+## 三、`Arkos 1.9 Universal 600M`（全人数 / 全规则 / 全 25 图通用旗舰）
 
-**`Arkos 1.9 Universal 600M`** 是本项目的**现役通用主力模型**（[Release 下载](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-1.9-universal)），以单个权重文件完整覆盖 **2P / 3P / 4P × 基础版 / 海洋世界（轮抽 & 非轮抽）× 全 25 张地图**。
+**`Arkos 1.9 Universal 600M`**（[Release 下载](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-1.9-universal)，`SHA256`: `a3c7a73d45f8e1f2ef9c9b4f9cc2087ad75c2fd8d698dceaf90980be9ee39baa`）以单个 `18.73M` 权重覆盖 **2P / 3P / 4P × 基础版 / 海洋世界（轮抽 & 非轮抽 & 和平）× 全 25 张地图**，在本地 Web UI 中自动承接除“2P 海洋轮抽标准局”外的全部房间模式。
 
-### 3.1 关键技术突破
-1. **全规则多人 Rust 引擎 Parity（`Stage U1`）**：在 [`arknova-rs-u19/`](arknova-rs-u19/) 实现基础版 + 海洋世界 2P/3P/4P × 25 图完整规则，43/43 交叉对拍校验与 Python 权威基准严格 `0.00e+00` 偏差。
-2. **2P → 4P 无损外科嫁接（`Stage U2`）**：从 `Arkos 1.8 Omni 3B`（2P）无损扩充座位编码至 `max_seats = 4`（`18.73M` 参数，`assume_full_seats = False`，2P 初始输出误差 `1.5e-6`），再以混合排名零和回报（Hybrid Rank Zero-Sum）在全模式混合池上完成 `600M` 决策多座位 PPO 训练。
-3. **严格零泄漏 `V_obs` 校准**：`frozen_drift = 0.0`、`v_obs_priv_leak = 0.0`（详见 [`docs/models/arkos-1.9/vobs_600M_report.json`](docs/models/arkos-1.9/vobs_600M_report.json)），文件 `SHA256`：`a3c7a73d45f8e1f2ef9c9b4f9cc2087ad75c2fd8d698dceaf90980be9ee39baa`。
-
-### 3.2 留出集全量验收战绩（`seed=20261209`, 0-sim Greedy, `fail=0, trunc=0`）
-
-#### (1) 对阵前代通用模型 `1.6 Universal (ema_289M.pt)`（8 套完整模式，共 264 局）
+### 留出集全量验收战绩（`seed=20261209`, 0-sim Greedy, 对阵前代 `1.6 Universal`, 8 套模式共 264 局）
 
 | 测试模式 | 局数 | `1.9 Universal` 首名胜率 | 平均名次 | 配对净胜 `ΔVP` | `1.9` vs `1.6` 均分 `VP` | 得分效率 `EF` (`1.9` vs `1.6`) |
 | :--- | ---: | ---: | ---: | ---: | :---: | :---: |
@@ -81,112 +77,45 @@
 | **4P 海洋轮抽（全 25 图）** | 48 | **`86.5%`** | `1.14` | **`+40.12`** | `+19.5` vs `-20.6` | **`4.24`** vs `2.93` |
 | **4P 基础版（全 25 图）** | 48 | **`97.9%`** | `1.02` | **`+64.54`** | `+16.6` vs `-48.0` | **`4.15`** vs `2.07` |
 
-#### (2) 2P 对阵 `Arkos 1.8 Omni 3B`（共 150 局，验证无遗忘与泛化反超）
-
-| 2P 测试集 | 局数 | `1.9 Universal` 胜率 | 配对净胜 `ΔVP` | `EF` (`1.9` vs `1.8 Omni 3B`) |
-| :--- | ---: | ---: | ---: | :---: |
-| 海洋轮抽（老 10 图） | 50 | `48.0%` | `-1.64` | `3.85` vs `3.90`（基本打平 3B 专精十图底座） |
-| **海洋轮抽（新扩 7 图）** | 50 | **`67.0%`** | **`+8.34`** | **`3.85`** vs `3.59`（显著反超） |
-| **基础版（全 25 图）** | 50 | **`63.0%`** | **`+11.58`** | **`3.68`** vs `3.33`（显著反超） |
-
-#### (3) 叠加 `MacroSearch v4.3-MP` 搜索（对阵 0-sim Greedy）
-- **2P**：**`100.0%`** 首名胜率，**`EF = 4.56`**；
-- **3P**：**`72.2%`** 首名胜率（3 人基线 33.3%），**`EF = 4.55`**；
-- **4P**：**`58.3%`** 首名胜率（4 人基线 25.0%），**`EF = 4.34`**。
+- **叠加 `MacroSearch v4.3-MP`（对阵 0-sim Greedy）**：2P **`100.0% (EF 4.56)`**、3P **`72.2% (EF 4.55)`**、4P **`58.3% (EF 4.34)`**。
 
 ---
 
-## 四、`MacroSearch v4.3 / v4.3-MP` 零泄漏搜索器
+## 四、本地下载运行与第三方引擎对战
 
-源码位于 [`macro-search/v43/`](macro-search/v43/)（2P）与 [`macro-search/v43-mp/`](macro-search/v43-mp/)（2P–4P），原生赋能 `Arkos 1.8`、`1.9 Universal` 及后续代际：
-- **三阶段 Paired-CRN Student-t 统计赛跑（`K = 24 → 64 → 128`）** + 回合复合宏动作 + 2-Ply/3-Ply 前瞻；
-- **Public-Info v2 严格零泄漏决定化**：修复洗牌幽灵牌、`Pouch` 泄露、终局弃牌与轮抽信息边界，经 6-zone × 4-phase Rust 0-bit 泄露单测锁死；
-- **Zero-Copy `Packed-Obs` + 原生 `torch.cuda.CUDAGraph()`**：累计 `> 1,500,000` 次 100% 命中、`0` 次 eager 回退，综合提速 **`~2.07×`**；
-- **`T1-2` Soft-Rao-Blackwell + `T1-4` `piKL`-Boltzmann 对手软化**：消除决定化世界中的“全知对手幻觉”，留出集 `20261209`（100g）直胜前代冠军 `v4.1 (Gen4_Titan)` **`54.0%`**（胶着局 `|VP| ≤ 5` 胜率达 **`68.4%`**）。
-
----
-
-## 五、`Arkos 2.0` 研发前沿（预览版）
-
-- **目标**：以 `M5-Large v2`（`43.96M` 参数、`CrossEntityBridge` + 50/50 共享与 4 专家 `Policy MoE` + `v19` 17 家族地图特征 + 12 个无偏持续收益辅助头）从零训练统一 25 图多流派底座（打破单一路线锁死）。
-- **当前进度**：已完成至 **`2.15B` 决策**（`2.00B` 全 25 图胜 `1.50B` `61.5%–68.6% / +8.7 ~ +13.4 VP`，新扩 7 图追平 `1.8 Omni 3B` `EF 3.610 vs 3.628`）；最新 `v3` 架构改进同步在 [`arkos20-v3-wip`](https://github.com/1571379714-creator/arkos-arknova-ai/tree/arkos20-v3-wip) 分支持续推进。详报见 [`docs/MAIN_TRAINING_HANDOFF_V4.md`](docs/MAIN_TRAINING_HANDOFF_V4.md) 与 [`docs/ARKOS_2_0_DESIGN_IDEAS.md`](docs/ARKOS_2_0_DESIGN_IDEAS.md)。
-
----
-
-## 六、模型下载（GitHub Releases）与仓库结构
-
-### Releases 快捷入口
-| Release 标签 | 定位 | 核心权重 |
-| :--- | :---: | :--- |
-| **[`arkos-1.9-universal`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-1.9-universal)** | **Latest 现役推荐** | `arkos_1.9_universal_600m.pt` (`71.5 MB`) + `SHA256SUMS.txt` + 全量留出评测 JSON |
-| **[`arkos-1.8`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-1.8)** | 2P 十图经典旗舰 | `arkos_1.8_omni_3b.pt` (`60.3 MB`)、`map0_3b.pt`、`map0_pro_1b.pt`、`mapa_pro_1b.pt` + Model Card |
-| **[`arkos-2.0-preview-2.15b`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-2.0-preview-2.15b)** | Pre-release 研究预览 | `ema_2000M_bf16.pt` (`84.4 MB`)、`ema_2150M_bf16.pt` (`84.4 MB`) + 600 局验证 JSON |
-
-### 仓库目录导航
-- [`arkos_bot_api/`](arkos_bot_api/)：**跨平台外部对战 SDK**（HTTP REST 服务、UCI/GTP `--stdio` 管道、配对镜像裁判 `match_runner`、终端人机 `cli_play`、零泄漏状态清洗与 GitHub Releases 权重自动下载校验）
-- [`scripts/play_local.py`](scripts/play_local.py)：**一键跨平台本地 Web UI 启动器**（自动下载权重 + 自动编译 Rust/Go/前端，支持 Linux / macOS / Windows，CUDA / ROCm / CPU，仅监听 `127.0.0.1`）
-- [`web-18793/`](web-18793/) & [`web-wasm/`](web-wasm/)：去联机本地完整版 Web UI（已彻底解除 Windows/WSL/ROCm 硬编码）与 GitHub Pages 纯静态 WASM 版
-- [`arknova-rs-u19/`](arknova-rs-u19/)：`Arkos 1.9 Universal` 2P–4P 全规则引擎与多座位训练源码
-- [`arknova-rs/`](arknova-rs/)：`Arkos 2.0` 25 图引擎与 PPO 主线（`arkos20-25map @ a7c456e`）
-- [`macro-search/v43/`](macro-search/v43/) & [`macro-search/v43-mp/`](macro-search/v43-mp/)：`MacroSearch v4.3` 与多人版 `v4.3-MP` 源码（**编译一份 `v43-mp` 即可同时驱动 `Arkos 1.8` 与 `1.9 Universal`**）
-- [`oracle/python-marine-draft/`](oracle/python-marine-draft/)：冻结 Python 规则真值源（0-diff Parity 验证基准）
-- [`research/opt_pipeline/`](research/opt_pipeline/)：搜索与训练协同研究实验（`T1–T4`、`v4.3`、`Free5`、`arkos19_v43_mp`）
-- [`benchmarks/`](benchmarks/) & [`docs/`](docs/)：全量评测 JSON、`metrics.jsonl` 与完整设计/交接文档
-
----
-
-## 七、本地下载运行 `Arkos 1.8 / 1.9 Universal`（跨平台一键上手）
-
-**无需 WSL、无需 ROCm、无需手工改路径**：支持 Linux / macOS / Windows，支持 NVIDIA CUDA / AMD ROCm / 纯 CPU。
-
-### 方式 A：一键启动完整图形界面（`127.0.0.1` 本地 Web UI）
-需要 Python 3.10+（`pip install torch numpy`），首次加 `--build` 自动编译需 Rust (`cargo`)、Go 1.22+、Node 18+：
+### 1. 一键启动完整本地 Web UI（跨平台 Linux / macOS / Windows，CUDA / ROCm / CPU）
 ```bash
 git clone https://github.com/1571379714-creator/arkos-arknova-ai.git
 cd arkos-arknova-ai
 pip install torch numpy
 
-# 自动从 GitHub Releases 下载并校验 SHA256，编译 Rust/Go/前端，启动 http://127.0.0.1:18793/play
-python scripts/play_local.py --model 1.9-universal --also-18 --device auto --build
-```
-*(无独立显卡时传 `--device cpu` 即可流畅游玩 0-sim 或轻/中档 `MacroSearch`)*
-
-### 方式 B：极简终端人机 / AI 对战（免 Go、免 Node）
-只需编译一次 `macro-search/v43-mp` 的 Rust 扩展（同时兼容 `1.8` 和 `1.9 Universal`）：
-```bash
-cd macro-search/v43-mp && cargo build --release -p arknova-py
-mkdir -p pylibs && cp target/release/libarknova_rs.so pylibs/arknova_rs.so   # Windows: copy target\release\arknova_rs.dll pylibs\arknova_rs.pyd
-cd ../..
-
-# 终端人机对战（自动下载校验 Arkos 1.9 Universal）
-python -m arkos_bot_api.cli_play --model 1.9-universal --preset medium --ruleset marine --draft --maps map0,plana
+# 自动从 Releases 下载并校验 Arkos 2.0 (4.5B) + 1.9 Universal，编译 Rust/Go/前端，打开 http://127.0.0.1:18793/play
+python scripts/play_local.py --device auto --port 18793 --build
 ```
 
----
-
-## 八、与第三方引擎跨引擎对战（适配 `collinfeng/ark-nova-ai` 等外部 AI）
-
-外部项目（无论 Python / Rust / Go / C++ / Node）无需理解我们的内部特征张量（`v18` 编码或 `PinnedStagingBuffer`），可直接通过 **`arkos_bot_api`** 的标准语义 JSON 协议与 **`Arkos 1.8` / `1.9 Universal`**（0-sim 或 `MacroSearch v4.3 / v4.3-MP`）开展公平配对镜像赛（自动计算 `WR`、`ΔVP ± SE`、`T`、`EF = (VP + 114) / T`，严格零暗信息泄漏）：
-
-### 接入路径 1（最推荐）：把外部 AI 接进 Arkos 配对镜像裁判机
-外部 AI 只需暴露一个 `POST /choose_action` 接口（拷贝模板 [`arkos_bot_api/examples/example_external_bot_server.py`](arkos_bot_api/examples/example_external_bot_server.py) 改 1 个函数），然后运行：
+### 2. 极简终端人机 / 跨模型对战（免 Go、免 Node）
 ```bash
+cd arknova-rs && cargo build --release -p arknova-py
+mkdir -p py_ext && cp target/release/libarknova_rs.so py_ext/arknova_rs.so
+cd ..
+
+# 终端人机对战 Arkos 2.0 4.5B
+python -m arkos_bot_api.cli_play --model 2.0 --preset high --maps map0,plana
+```
+
+### 3. 第三方引擎跨引擎对战（适配 `collinfeng/ark-nova-ai` 等外部 AI）
+详见双语规范 **[`arkos_bot_api/PROTOCOL.md`](arkos_bot_api/PROTOCOL.md)**：
+```bash
+# 模式 1：外部 Bot 暴露 POST /choose_action 接入 Arkos 配对镜像裁判机
 python -m arkos_bot_api.match_runner \
-  --arkos-model 1.9-universal --arkos-preset high \
+  --arkos-model 2.0 --arkos-preset high \
   --external-http http://127.0.0.1:9000/choose_action \
-  --external-name collinfeng-bot \
-  --deals 20 --ruleset marine --draft --maps map0,plana
-```
+  --external-name collinfeng-bot --deals 20 --maps map0,plana,plan13
 
-### 接入路径 2：把 Arkos 当作标准 HTTP / UCI 引擎接入外部裁判机
-```bash
-# 启动 HTTP REST 引擎服务（默认 127.0.0.1:18800，提供 /sessions 与无状态 /act_from_history）
-python -m arkos_bot_api.server --model 1.9-universal --preset high --port 18800
-
-# 或以语言无关的 --stdio JSON-Lines 子进程接入（类似象棋 UCI / 围棋 GTP）
-python -m arkos_bot_api.server --stdio --model 1.8-omni-3b --preset high
+# 模式 2：将 Arkos 2.0 作为 HTTP REST 或 --stdio (UCI/GTP) 引擎接入外部裁判机
+python -m arkos_bot_api.server --model 2.0 --preset high --port 18800
+python -m arkos_bot_api.server --stdio --model 2.0 --preset high
 ```
-完整双语协议规范、零泄漏观测字段清单、动作语义 Key 示例及客户端模板见：**[`arkos_bot_api/PROTOCOL.md`](arkos_bot_api/PROTOCOL.md)**。
 
 ---
 

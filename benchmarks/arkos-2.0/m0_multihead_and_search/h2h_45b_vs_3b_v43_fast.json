@@ -1,0 +1,2622 @@
+{
+  "label": "M0_45B_vs_3B_v43_Fast_Uniform",
+  "apply_vrank_a": null,
+  "apply_vrank_b": null,
+  "use_vsearch_a": null,
+  "use_vsearch_b": null,
+  "n_players": 2,
+  "n_deals": 50,
+  "n_games": 100,
+  "wins": 60,
+  "losses": 39,
+  "ties": 1,
+  "failed": 0,
+  "truncated": 0,
+  "win_rate": 0.605,
+  "paired_wr": 0.605,
+  "se_wr": 0.0495,
+  "p_wr": 0.034025,
+  "paired_vp": 3.77,
+  "se_vp": 2.184,
+  "t_vp": 1.726,
+  "p_vp": 0.084273,
+  "fast_maps_vp": 8.375,
+  "fast_maps_games": 16,
+  "ef": {
+    "ef_game_a": 4.2559,
+    "ef_game_opp": 4.1264,
+    "paired_delta_ef": 0.1295,
+    "se_delta_ef": 0.0791,
+    "t_delta_ef": 1.637,
+    "p_delta_ef": 0.101679,
+    "ef_ratio_a": 4.2378,
+    "ef_ratio_opp": 4.1086,
+    "delta_ef_ratio": 0.1292
+  },
+  "by_seat": {
+    "0": {
+      "games": 50,
+      "win_rate": 0.59,
+      "vp_margin": 3.64,
+      "ef_game_a": 4.2324,
+      "delta_ef": 0.048
+    },
+    "1": {
+      "games": 50,
+      "win_rate": 0.62,
+      "vp_margin": 3.9,
+      "ef_game_a": 4.2795,
+      "delta_ef": 0.2111
+    }
+  },
+  "by_map": {
+    "map0": {
+      "games": 4,
+      "win_rate": 0.5,
+      "vp_margin": 2.0,
+      "ef_game_a": 4.4859,
+      "delta_ef": 0.1588
+    },
+    "plan1": {
+      "games": 4,
+      "win_rate": 0.875,
+      "vp_margin": 13.75,
+      "ef_game_a": 4.4929,
+      "delta_ef": 0.4706
+    },
+    "plan10": {
+      "games": 4,
+      "win_rate": 0.25,
+      "vp_margin": -8.0,
+      "ef_game_a": 4.1073,
+      "delta_ef": -0.3302
+    },
+    "plan11": {
+      "games": 4,
+      "win_rate": 0.75,
+      "vp_margin": 9.0,
+      "ef_game_a": 3.8719,
+      "delta_ef": 0.2564
+    },
+    "plan12": {
+      "games": 4,
+      "win_rate": 1.0,
+      "vp_margin": 13.0,
+      "ef_game_a": 4.4794,
+      "delta_ef": 0.5006
+    },
+    "plan13": {
+      "games": 4,
+      "win_rate": 0.5,
+      "vp_margin": -4.5,
+      "ef_game_a": 4.0419,
+      "delta_ef": -0.1874
+    },
+    "plan14": {
+      "games": 4,
+      "win_rate": 1.0,
+      "vp_margin": 25.5,
+      "ef_game_a": 4.4786,
+      "delta_ef": 0.8479
+    },
+    "plan1a": {
+      "games": 4,
+      "win_rate": 0.75,
+      "vp_margin": 7.5,
+      "ef_game_a": 4.4636,
+      "delta_ef": 0.2714
+    },
+    "plan2": {
+      "games": 4,
+      "win_rate": 0.75,
+      "vp_margin": 9.5,
+      "ef_game_a": 4.3517,
+      "delta_ef": 0.3598
+    },
+    "plan2a": {
+      "games": 4,
+      "win_rate": 0.75,
+      "vp_margin": -6.25,
+      "ef_game_a": 4.1352,
+      "delta_ef": -0.2061
+    },
+    "plan3": {
+      "games": 4,
+      "win_rate": 0.75,
+      "vp_margin": 13.5,
+      "ef_game_a": 4.5049,
+      "delta_ef": 0.5422
+    },
+    "plan3a": {
+      "games": 4,
+      "win_rate": 1.0,
+      "vp_margin": 27.5,
+      "ef_game_a": 4.6782,
+      "delta_ef": 1.0052
+    },
+    "plan4": {
+      "games": 4,
+      "win_rate": 0.75,
+      "vp_margin": -7.25,
+      "ef_game_a": 4.4302,
+      "delta_ef": -0.2583
+    },
+    "plan4a": {
+      "games": 4,
+      "win_rate": 0.75,
+      "vp_margin": 2.5,
+      "ef_game_a": 4.3992,
+      "delta_ef": 0.0889
+    },
+    "plan5": {
+      "games": 4,
+      "win_rate": 0.25,
+      "vp_margin": -14.75,
+      "ef_game_a": 3.8388,
+      "delta_ef": -0.5304
+    },
+    "plan5a": {
+      "games": 4,
+      "win_rate": 1.0,
+      "vp_margin": 21.5,
+      "ef_game_a": 4.1698,
+      "delta_ef": 0.6938
+    },
+    "plan6": {
+      "games": 4,
+      "win_rate": 0.5,
+      "vp_margin": 7.5,
+      "ef_game_a": 4.3173,
+      "delta_ef": 0.2962
+    },
+    "plan6a": {
+      "games": 4,
+      "win_rate": 0.0,
+      "vp_margin": -13.75,
+      "ef_game_a": 3.9206,
+      "delta_ef": -0.4421
+    },
+    "plan7": {
+      "games": 4,
+      "win_rate": 0.25,
+      "vp_margin": -6.5,
+      "ef_game_a": 4.1635,
+      "delta_ef": -0.2888
+    },
+    "plan7a": {
+      "games": 4,
+      "win_rate": 0.5,
+      "vp_margin": 16.0,
+      "ef_game_a": 4.5061,
+      "delta_ef": 0.6155
+    },
+    "plan8": {
+      "games": 4,
+      "win_rate": 0.75,
+      "vp_margin": 3.0,
+      "ef_game_a": 4.0227,
+      "delta_ef": 0.0521
+    },
+    "plan8a": {
+      "games": 4,
+      "win_rate": 0.25,
+      "vp_margin": -7.5,
+      "ef_game_a": 3.7326,
+      "delta_ef": -0.2471
+    },
+    "plan9": {
+      "games": 4,
+      "win_rate": 0.25,
+      "vp_margin": -9.75,
+      "ef_game_a": 3.824,
+      "delta_ef": -0.3561
+    },
+    "plana": {
+      "games": 4,
+      "win_rate": 0.5,
+      "vp_margin": -9.5,
+      "ef_game_a": 4.6525,
+      "delta_ef": -0.4388
+    },
+    "plant1": {
+      "games": 4,
+      "win_rate": 0.5,
+      "vp_margin": 10.25,
+      "ef_game_a": 4.3289,
+      "delta_ef": 0.3648
+    }
+  },
+  "audit_a": {
+    "n_seats": 100,
+    "avg_vp": 15.04,
+    "avg_turns": 30.45,
+    "enc_sizes_avg": [
+      0.33,
+      4.0,
+      0.59,
+      0.7,
+      0.0
+    ],
+    "pavilion_avg": 2.51,
+    "pavilion_share": 0.213,
+    "kiosk_avg": 1.66,
+    "special_avg": 1.99,
+    "upgrade_rates": [
+      0.99,
+      0.13,
+      0.99,
+      0.94,
+      0.68
+    ],
+    "up_sponsors": 0.68,
+    "animals_avg": 8.97,
+    "sponsors_avg": 5.87,
+    "projects_avg": 3.13
+  },
+  "audit_opp": {
+    "n_seats": 100,
+    "avg_vp": 11.27,
+    "avg_turns": 30.49,
+    "enc_sizes_avg": [
+      0.33,
+      3.88,
+      0.54,
+      0.73,
+      0.02
+    ],
+    "pavilion_avg": 2.82,
+    "pavilion_share": 0.23,
+    "kiosk_avg": 1.78,
+    "special_avg": 2.18,
+    "upgrade_rates": [
+      0.99,
+      0.18,
+      1.0,
+      0.94,
+      0.67
+    ],
+    "up_sponsors": 0.67,
+    "animals_avg": 8.98,
+    "sponsors_avg": 5.78,
+    "projects_avg": 3.01
+  },
+  "v5_telemetry": {
+    "root_probes": 0,
+    "dynamic_endgame_triggers": 0,
+    "exact_post_crossing_decisions": 0,
+    "break_align_extensions": 0,
+    "decided_fast_cuts": 0,
+    "pre_break_boosts": 0,
+    "build_dedup_removed": 0,
+    "timed_out_decisions": 0
+  },
+  "belief_telemetry": {
+    "root_belief_queries": 0,
+    "belief_final_weighted_worlds": 0,
+    "belief_hand_weighted_worlds": 0,
+    "s2_worlds_sum": 0,
+    "opp_intent_biased_replies": 0
+  },
+  "v6_telemetry": {
+    "v6_setup_funnels": 0,
+    "v6_action_draft_full_expansions": 0,
+    "v6_endgame_beam_decisions": 0,
+    "v6_endgame_beam_nodes": 0,
+    "v6_endgame_beam_terminals": 0,
+    "v6_cond_deepen_triggers": 0
+  },
+  "telemetry": {
+    "decisions_a": 17523,
+    "decisions_b": 17467,
+    "searches_a": 6467,
+    "verified_a": 4179,
+    "overrides_a": 2015,
+    "terminal_leaves_a": 236786,
+    "total_leaves_a": 538077,
+    "rollout_steps_a": 46020054,
+    "by_frame_a": {
+      "marine_shark_attack": [
+        33,
+        18,
+        5
+      ],
+      "ab_pouch": [
+        18,
+        17,
+        0
+      ],
+      "sell": [
+        62,
+        37,
+        10
+      ],
+      "cards_variant_clever": [
+        93,
+        27,
+        11
+      ],
+      "act_sponsors": [
+        575,
+        189,
+        51
+      ],
+      "discard_hand": [
+        905,
+        698,
+        173
+      ],
+      "action_draft": [
+        300,
+        195,
+        31
+      ],
+      "archaeologist_bonus": [
+        5,
+        5,
+        2
+      ],
+      "marine_sponsor_waza": [
+        6,
+        1,
+        0
+      ],
+      "token": [
+        1116,
+        0,
+        0
+      ],
+      "multiplier_repeat": [
+        37,
+        18,
+        4
+      ],
+      "act_build": [
+        620,
+        393,
+        140
+      ],
+      "marine_digging": [
+        220,
+        177,
+        81
+      ],
+      "marine_sponsor_expedition": [
+        21,
+        8,
+        6
+      ],
+      "marine_project_reward_order": [
+        495,
+        0,
+        0
+      ],
+      "ab_snap": [
+        117,
+        62,
+        24
+      ],
+      "move_aquarium": [
+        2,
+        2,
+        0
+      ],
+      "marine_reef_order": [
+        2241,
+        0,
+        0
+      ],
+      "upgrade_or_worker": [
+        100,
+        35,
+        8
+      ],
+      "marine_take_in_range": [
+        71,
+        33,
+        9
+      ],
+      "marine_adapt": [
+        39,
+        31,
+        5
+      ],
+      "free_build": [
+        591,
+        466,
+        175
+      ],
+      "ab_boost": [
+        50,
+        25,
+        5
+      ],
+      "place_multiplier": [
+        21,
+        10,
+        3
+      ],
+      "map_continent_reward": [
+        10,
+        5,
+        0
+      ],
+      "ab_sun": [
+        143,
+        108,
+        26
+      ],
+      "sponsor_building": [
+        130,
+        96,
+        41
+      ],
+      "marine_animals_reputation": [
+        439,
+        0,
+        0
+      ],
+      "clever": [
+        181,
+        46,
+        9
+      ],
+      "act_cards": [
+        1405,
+        483,
+        120
+      ],
+      "marine_trade": [
+        34,
+        20,
+        8
+      ],
+      "act_association": [
+        1204,
+        541,
+        172
+      ],
+      "marine_sponsor_donate": [
+        13,
+        1,
+        0
+      ],
+      "map_rescue_digging": [
+        12,
+        7,
+        3
+      ],
+      "marine_sponsor_pets": [
+        3,
+        2,
+        2
+      ],
+      "gain_partner_zoo": [
+        27,
+        15,
+        5
+      ],
+      "setup_keep": [
+        100,
+        78,
+        23
+      ],
+      "ab_pick": [
+        34,
+        30,
+        10
+      ],
+      "marine_return_worker": [
+        31,
+        15,
+        2
+      ],
+      "act_animals": [
+        889,
+        642,
+        205
+      ],
+      "marine_sawing": [
+        8,
+        7,
+        2
+      ],
+      "ab_pilfer": [
+        18,
+        10,
+        4
+      ],
+      "upgrade": [
+        291,
+        68,
+        20
+      ],
+      "paid_sponsor": [
+        68,
+        23,
+        12
+      ],
+      "marine_symbiosis": [
+        7,
+        5,
+        1
+      ],
+      "ab_project": [
+        4,
+        2,
+        0
+      ],
+      "sponsors_mode": [
+        90,
+        26,
+        2
+      ],
+      "sponsors_extra_after": [
+        111,
+        70,
+        22
+      ],
+      "marine_glide": [
+        20,
+        8,
+        0
+      ],
+      "extra_action": [
+        56,
+        25,
+        8
+      ],
+      "discard_final": [
+        101,
+        50,
+        3
+      ],
+      "marine_mark": [
+        129,
+        112,
+        35
+      ],
+      "conservation_tile": [
+        300,
+        170,
+        42
+      ],
+      "marine_scuba": [
+        11,
+        9,
+        2
+      ],
+      "marine_hunter_proof": [
+        14,
+        4,
+        0
+      ],
+      "sponsors_extra_before": [
+        188,
+        115,
+        27
+      ],
+      "gain_university": [
+        31,
+        25,
+        14
+      ],
+      "map_rescue_animal": [
+        11,
+        1,
+        0
+      ],
+      "marine_pouch": [
+        37,
+        25,
+        9
+      ],
+      "map_store_card": [
+        5,
+        5,
+        0
+      ],
+      "ab_pilfer_pick": [
+        1,
+        1,
+        0
+      ],
+      "take_card": [
+        475,
+        217,
+        81
+      ],
+      "turn": [
+        3046,
+        898,
+        349
+      ],
+      "marine_university_search": [
+        56,
+        24,
+        5
+      ],
+      "marine_glide_reward": [
+        12,
+        3,
+        1
+      ],
+      "ab_hunter": [
+        40,
+        28,
+        7
+      ]
+    },
+    "upgrade_switch_counts": [
+      4,
+      3,
+      8,
+      3,
+      8
+    ],
+    "root_probes": 0,
+    "dynamic_endgame_triggers": 0,
+    "exact_post_crossing_decisions": 0,
+    "break_align_extensions": 0,
+    "decided_fast_cuts": 0,
+    "pre_break_boosts": 0,
+    "build_dedup_removed": 0,
+    "timed_out_decisions": 0,
+    "root_belief_queries": 0,
+    "belief_final_weighted_worlds": 0,
+    "belief_hand_weighted_worlds": 0,
+    "s2_worlds_sum": 0,
+    "opp_intent_biased_replies": 0,
+    "v6_setup_funnels": 0,
+    "v6_action_draft_full_expansions": 0,
+    "v6_endgame_beam_decisions": 0,
+    "v6_endgame_beam_nodes": 0,
+    "v6_endgame_beam_terminals": 0,
+    "v6_cond_deepen_triggers": 0
+  },
+  "perf": {
+    "elapsed_s": 1769.94,
+    "s_per_game": 17.7,
+    "a_gpu_s": 704.8,
+    "b_gpu_s": 729.24,
+    "rust_s": 335.57,
+    "a_batches": 95917,
+    "b_batches": 99040,
+    "a_pol_states": 45974387,
+    "a_val_states": 720195,
+    "a_pv_states": 0,
+    "a_bel_states": 0,
+    "b_pol_states": 47646610,
+    "b_val_states": 757594,
+    "b_pv_states": 0,
+    "b_bel_states": 0,
+    "option_resizes": 1,
+    "packed_active": true,
+    "cg_a": {
+      "backend": "hip_graph",
+      "is_rocm": true,
+      "allow_rocm": true,
+      "capture_value_graph": true,
+      "policy_graph_disabled": false,
+      "value_graph_disabled": false,
+      "last_capture_error": null,
+      "pad_slot_kind": 8,
+      "graph_hits": 94179,
+      "eager_fallbacks": 0,
+      "compiled_buckets": [
+        [
+          16,
+          64,
+          null,
+          2
+        ],
+        [
+          32,
+          64,
+          null,
+          2
+        ],
+        [
+          64,
+          32,
+          null,
+          2
+        ],
+        [
+          64,
+          64,
+          null,
+          2
+        ],
+        [
+          128,
+          32,
+          null,
+          2
+        ],
+        [
+          128,
+          64,
+          null,
+          2
+        ],
+        [
+          256,
+          32,
+          null,
+          2
+        ],
+        [
+          256,
+          64,
+          null,
+          2
+        ],
+        [
+          512,
+          32,
+          null,
+          2
+        ],
+        [
+          512,
+          64,
+          null,
+          2
+        ],
+        [
+          512,
+          96,
+          null,
+          2
+        ],
+        [
+          1024,
+          32,
+          null,
+          2
+        ],
+        [
+          1024,
+          64,
+          null,
+          2
+        ],
+        [
+          1024,
+          96,
+          null,
+          2
+        ],
+        [
+          2048,
+          32,
+          null,
+          2
+        ],
+        [
+          2048,
+          64,
+          null,
+          2
+        ]
+      ],
+      "fallback_reasons": {},
+      "value_graph_hits": 1738,
+      "value_eager_fallbacks": 0,
+      "value_compiled_buckets": [
+        [
+          16,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          32,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          64,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          128,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          256,
+          32,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          256,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          512,
+          32,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          512,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          1024,
+          32,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          1024,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          2048,
+          32,
+          null,
+          2,
+          false,
+          false,
+          false
+        ]
+      ],
+      "value_fallback_reasons": {}
+    },
+    "cg_b": {
+      "backend": "hip_graph",
+      "is_rocm": true,
+      "allow_rocm": true,
+      "capture_value_graph": true,
+      "policy_graph_disabled": false,
+      "value_graph_disabled": false,
+      "last_capture_error": null,
+      "pad_slot_kind": 8,
+      "graph_hits": 97210,
+      "eager_fallbacks": 0,
+      "compiled_buckets": [
+        [
+          16,
+          64,
+          null,
+          2
+        ],
+        [
+          32,
+          64,
+          null,
+          2
+        ],
+        [
+          64,
+          64,
+          null,
+          2
+        ],
+        [
+          128,
+          32,
+          null,
+          2
+        ],
+        [
+          128,
+          64,
+          null,
+          2
+        ],
+        [
+          256,
+          32,
+          null,
+          2
+        ],
+        [
+          256,
+          64,
+          null,
+          2
+        ],
+        [
+          256,
+          96,
+          null,
+          2
+        ],
+        [
+          512,
+          32,
+          null,
+          2
+        ],
+        [
+          512,
+          64,
+          null,
+          2
+        ],
+        [
+          1024,
+          32,
+          null,
+          2
+        ],
+        [
+          1024,
+          64,
+          null,
+          2
+        ],
+        [
+          1024,
+          96,
+          null,
+          2
+        ],
+        [
+          2048,
+          32,
+          null,
+          2
+        ],
+        [
+          2048,
+          64,
+          null,
+          2
+        ]
+      ],
+      "fallback_reasons": {},
+      "value_graph_hits": 1830,
+      "value_eager_fallbacks": 0,
+      "value_compiled_buckets": [
+        [
+          16,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          32,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          64,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          128,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          256,
+          32,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          256,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          512,
+          32,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          512,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          1024,
+          32,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          1024,
+          64,
+          null,
+          2,
+          false,
+          false,
+          false
+        ],
+        [
+          2048,
+          32,
+          null,
+          2,
+          false,
+          false,
+          false
+        ]
+      ],
+      "value_fallback_reasons": {}
+    }
+  },
+  "per_game": [
+    {
+      "seed": 20265000,
+      "seat_a": 0,
+      "map": "map0",
+      "scores": [
+        21,
+        4
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 17.0,
+      "ef_a": 5.0,
+      "delta_ef": 0.6296
+    },
+    {
+      "seed": 20265000,
+      "seat_a": 1,
+      "map": "map0",
+      "scores": [
+        24,
+        18
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -6.0,
+      "ef_a": 4.4,
+      "delta_ef": -0.0516
+    },
+    {
+      "seed": 20265001,
+      "seat_a": 0,
+      "map": "plana",
+      "scores": [
+        15,
+        -5
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 20.0,
+      "ef_a": 4.7778,
+      "delta_ef": 0.7407
+    },
+    {
+      "seed": 20265001,
+      "seat_a": 1,
+      "map": "plana",
+      "scores": [
+        11,
+        -6
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -17.0,
+      "ef_a": 4.5,
+      "delta_ef": -0.7083
+    },
+    {
+      "seed": 20265002,
+      "seat_a": 0,
+      "map": "plan1a",
+      "scores": [
+        26,
+        19
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 7.0,
+      "ef_a": 4.2424,
+      "delta_ef": 0.0862
+    },
+    {
+      "seed": 20265002,
+      "seat_a": 1,
+      "map": "plan1a",
+      "scores": [
+        40,
+        25
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -15.0,
+      "ef_a": 3.9714,
+      "delta_ef": -0.4286
+    },
+    {
+      "seed": 20265003,
+      "seat_a": 0,
+      "map": "plan2a",
+      "scores": [
+        24,
+        -25
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 49.0,
+      "ef_a": 4.9286,
+      "delta_ef": 1.75
+    },
+    {
+      "seed": 20265003,
+      "seat_a": 1,
+      "map": "plan2a",
+      "scores": [
+        29,
+        -47
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -76.0,
+      "ef_a": 2.3103,
+      "delta_ef": -2.6207
+    },
+    {
+      "seed": 20265004,
+      "seat_a": 0,
+      "map": "plan3a",
+      "scores": [
+        38,
+        6
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 32.0,
+      "ef_a": 5.2414,
+      "delta_ef": 1.1034
+    },
+    {
+      "seed": 20265004,
+      "seat_a": 1,
+      "map": "plan3a",
+      "scores": [
+        6,
+        31
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 25.0,
+      "ef_a": 4.6774,
+      "delta_ef": 0.9274
+    },
+    {
+      "seed": 20265005,
+      "seat_a": 0,
+      "map": "plan4a",
+      "scores": [
+        31,
+        22
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 9.0,
+      "ef_a": 4.5312,
+      "delta_ef": 0.1442
+    },
+    {
+      "seed": 20265005,
+      "seat_a": 1,
+      "map": "plan4a",
+      "scores": [
+        9,
+        17
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 8.0,
+      "ef_a": 4.6786,
+      "delta_ef": 0.4372
+    },
+    {
+      "seed": 20265006,
+      "seat_a": 0,
+      "map": "plan5a",
+      "scores": [
+        21,
+        18
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 3.0,
+      "ef_a": 4.2188,
+      "delta_ef": -0.0393
+    },
+    {
+      "seed": 20265006,
+      "seat_a": 1,
+      "map": "plan5a",
+      "scores": [
+        26,
+        33
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 7.0,
+      "ef_a": 4.4545,
+      "delta_ef": 0.3369
+    },
+    {
+      "seed": 20265007,
+      "seat_a": 0,
+      "map": "plan6a",
+      "scores": [
+        16,
+        17
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -1.0,
+      "ef_a": 4.8148,
+      "delta_ef": -0.037
+    },
+    {
+      "seed": 20265007,
+      "seat_a": 1,
+      "map": "plan6a",
+      "scores": [
+        6,
+        -15
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -21.0,
+      "ef_a": 3.3,
+      "delta_ef": -0.7
+    },
+    {
+      "seed": 20265008,
+      "seat_a": 0,
+      "map": "plan7a",
+      "scores": [
+        8,
+        22
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -14.0,
+      "ef_a": 3.5882,
+      "delta_ef": -0.533
+    },
+    {
+      "seed": 20265008,
+      "seat_a": 1,
+      "map": "plan7a",
+      "scores": [
+        4,
+        28
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 24.0,
+      "ef_a": 4.7333,
+      "delta_ef": 0.9269
+    },
+    {
+      "seed": 20265009,
+      "seat_a": 0,
+      "map": "plan8a",
+      "scores": [
+        21,
+        28
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -7.0,
+      "ef_a": 3.8571,
+      "delta_ef": -0.3193
+    },
+    {
+      "seed": 20265009,
+      "seat_a": 1,
+      "map": "plan8a",
+      "scores": [
+        26,
+        20
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -6.0,
+      "ef_a": 3.6216,
+      "delta_ef": -0.1622
+    },
+    {
+      "seed": 20265010,
+      "seat_a": 0,
+      "map": "plan1",
+      "scores": [
+        30,
+        -3
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 33.0,
+      "ef_a": 4.6452,
+      "delta_ef": 1.0645
+    },
+    {
+      "seed": 20265010,
+      "seat_a": 1,
+      "map": "plan1",
+      "scores": [
+        8,
+        25
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 17.0,
+      "ef_a": 4.3438,
+      "delta_ef": 0.6468
+    },
+    {
+      "seed": 20265011,
+      "seat_a": 0,
+      "map": "plan2",
+      "scores": [
+        17,
+        7
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 10.0,
+      "ef_a": 4.3667,
+      "delta_ef": 0.3333
+    },
+    {
+      "seed": 20265011,
+      "seat_a": 1,
+      "map": "plan2",
+      "scores": [
+        -4,
+        20
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 24.0,
+      "ef_a": 4.6207,
+      "delta_ef": 0.954
+    },
+    {
+      "seed": 20265012,
+      "seat_a": 0,
+      "map": "plan3",
+      "scores": [
+        21,
+        16
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 5.0,
+      "ef_a": 4.0909,
+      "delta_ef": 0.1515
+    },
+    {
+      "seed": 20265012,
+      "seat_a": 1,
+      "map": "plan3",
+      "scores": [
+        0,
+        16
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 16.0,
+      "ef_a": 4.6429,
+      "delta_ef": 0.7118
+    },
+    {
+      "seed": 20265013,
+      "seat_a": 0,
+      "map": "plan4",
+      "scores": [
+        -37,
+        25
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -62.0,
+      "ef_a": 2.8519,
+      "delta_ef": -2.4943
+    },
+    {
+      "seed": 20265013,
+      "seat_a": 1,
+      "map": "plan4",
+      "scores": [
+        20,
+        23
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 3.0,
+      "ef_a": 4.8929,
+      "delta_ef": 0.2722
+    },
+    {
+      "seed": 20265014,
+      "seat_a": 0,
+      "map": "plan5",
+      "scores": [
+        5,
+        42
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -37.0,
+      "ef_a": 3.8387,
+      "delta_ef": -1.3613
+    },
+    {
+      "seed": 20265014,
+      "seat_a": 1,
+      "map": "plan5",
+      "scores": [
+        20,
+        19
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -1.0,
+      "ef_a": 4.1562,
+      "delta_ef": -0.0312
+    },
+    {
+      "seed": 20265015,
+      "seat_a": 0,
+      "map": "plan6",
+      "scores": [
+        0,
+        19
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -19.0,
+      "ef_a": 3.5625,
+      "delta_ef": -0.7278
+    },
+    {
+      "seed": 20265015,
+      "seat_a": 1,
+      "map": "plan6",
+      "scores": [
+        1,
+        18
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 17.0,
+      "ef_a": 4.7143,
+      "delta_ef": 0.7488
+    },
+    {
+      "seed": 20265016,
+      "seat_a": 0,
+      "map": "plan7",
+      "scores": [
+        23,
+        26
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -3.0,
+      "ef_a": 4.0294,
+      "delta_ef": -0.213
+    },
+    {
+      "seed": 20265016,
+      "seat_a": 1,
+      "map": "plan7",
+      "scores": [
+        18,
+        11
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -7.0,
+      "ef_a": 4.4643,
+      "delta_ef": -0.25
+    },
+    {
+      "seed": 20265017,
+      "seat_a": 0,
+      "map": "plan8",
+      "scores": [
+        26,
+        8
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 18.0,
+      "ef_a": 4.2424,
+      "delta_ef": 0.5455
+    },
+    {
+      "seed": 20265017,
+      "seat_a": 1,
+      "map": "plan8",
+      "scores": [
+        22,
+        24
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 2.0,
+      "ef_a": 4.1818,
+      "delta_ef": 0.0606
+    },
+    {
+      "seed": 20265018,
+      "seat_a": 0,
+      "map": "plant1",
+      "scores": [
+        32,
+        -1
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 33.0,
+      "ef_a": 5.0345,
+      "delta_ef": 1.1379
+    },
+    {
+      "seed": 20265018,
+      "seat_a": 1,
+      "map": "plant1",
+      "scores": [
+        -12,
+        18
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 30.0,
+      "ef_a": 4.7143,
+      "delta_ef": 1.197
+    },
+    {
+      "seed": 20265019,
+      "seat_a": 0,
+      "map": "plan9",
+      "scores": [
+        8,
+        10
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -2.0,
+      "ef_a": 3.697,
+      "delta_ef": -0.178
+    },
+    {
+      "seed": 20265019,
+      "seat_a": 1,
+      "map": "plan9",
+      "scores": [
+        23,
+        -3
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -26.0,
+      "ef_a": 3.7,
+      "delta_ef": -0.8667
+    },
+    {
+      "seed": 20265020,
+      "seat_a": 0,
+      "map": "plan10",
+      "scores": [
+        14,
+        37
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -23.0,
+      "ef_a": 4.129,
+      "delta_ef": -0.9043
+    },
+    {
+      "seed": 20265020,
+      "seat_a": 1,
+      "map": "plan10",
+      "scores": [
+        2,
+        22
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 20.0,
+      "ef_a": 4.5333,
+      "delta_ef": 0.7914
+    },
+    {
+      "seed": 20265021,
+      "seat_a": 0,
+      "map": "plan11",
+      "scores": [
+        -13,
+        13
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -26.0,
+      "ef_a": 3.2581,
+      "delta_ef": -0.9753
+    },
+    {
+      "seed": 20265021,
+      "seat_a": 1,
+      "map": "plan11",
+      "scores": [
+        -10,
+        12
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 22.0,
+      "ef_a": 4.3448,
+      "delta_ef": 0.8782
+    },
+    {
+      "seed": 20265022,
+      "seat_a": 0,
+      "map": "plan12",
+      "scores": [
+        10,
+        2
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 8.0,
+      "ef_a": 4.2759,
+      "delta_ef": 0.2759
+    },
+    {
+      "seed": 20265022,
+      "seat_a": 1,
+      "map": "plan12",
+      "scores": [
+        7,
+        25
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 18.0,
+      "ef_a": 4.4839,
+      "delta_ef": 0.7026
+    },
+    {
+      "seed": 20265023,
+      "seat_a": 0,
+      "map": "plan13",
+      "scores": [
+        10,
+        33
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -23.0,
+      "ef_a": 4.0,
+      "delta_ef": -0.9
+    },
+    {
+      "seed": 20265023,
+      "seat_a": 1,
+      "map": "plan13",
+      "scores": [
+        0,
+        20
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 20.0,
+      "ef_a": 4.1875,
+      "delta_ef": 0.733
+    },
+    {
+      "seed": 20265024,
+      "seat_a": 0,
+      "map": "plan14",
+      "scores": [
+        28,
+        12
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 16.0,
+      "ef_a": 4.4375,
+      "delta_ef": 0.5
+    },
+    {
+      "seed": 20265024,
+      "seat_a": 1,
+      "map": "plan14",
+      "scores": [
+        5,
+        29
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 24.0,
+      "ef_a": 4.3333,
+      "delta_ef": 0.8333
+    },
+    {
+      "seed": 20265025,
+      "seat_a": 0,
+      "map": "map0",
+      "scores": [
+        6,
+        2
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 4.0,
+      "ef_a": 4.2857,
+      "delta_ef": 0.1429
+    },
+    {
+      "seed": 20265025,
+      "seat_a": 1,
+      "map": "map0",
+      "scores": [
+        25,
+        18
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -7.0,
+      "ef_a": 4.2581,
+      "delta_ef": -0.0857
+    },
+    {
+      "seed": 20265026,
+      "seat_a": 0,
+      "map": "plana",
+      "scores": [
+        -18,
+        27
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -45.0,
+      "ef_a": 3.6923,
+      "delta_ef": -1.9477
+    },
+    {
+      "seed": 20265026,
+      "seat_a": 1,
+      "map": "plana",
+      "scores": [
+        23,
+        27
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 4.0,
+      "ef_a": 5.64,
+      "delta_ef": 0.16
+    },
+    {
+      "seed": 20265027,
+      "seat_a": 0,
+      "map": "plan1a",
+      "scores": [
+        32,
+        29
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 3.0,
+      "ef_a": 4.7097,
+      "delta_ef": 0.0968
+    },
+    {
+      "seed": 20265027,
+      "seat_a": 1,
+      "map": "plan1a",
+      "scores": [
+        -6,
+        29
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 35.0,
+      "ef_a": 4.931,
+      "delta_ef": 1.331
+    },
+    {
+      "seed": 20265028,
+      "seat_a": 0,
+      "map": "plan2a",
+      "scores": [
+        19,
+        18
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 1.0,
+      "ef_a": 4.75,
+      "delta_ef": -0.1389
+    },
+    {
+      "seed": 20265028,
+      "seat_a": 1,
+      "map": "plan2a",
+      "scores": [
+        17,
+        18
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 1.0,
+      "ef_a": 4.5517,
+      "delta_ef": 0.1851
+    },
+    {
+      "seed": 20265029,
+      "seat_a": 0,
+      "map": "plan3a",
+      "scores": [
+        15,
+        13
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 2.0,
+      "ef_a": 3.7941,
+      "delta_ef": 0.0588
+    },
+    {
+      "seed": 20265029,
+      "seat_a": 1,
+      "map": "plan3a",
+      "scores": [
+        -25,
+        26
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 51.0,
+      "ef_a": 5.0,
+      "delta_ef": 1.931
+    },
+    {
+      "seed": 20265030,
+      "seat_a": 0,
+      "map": "plan4a",
+      "scores": [
+        21,
+        19
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 2.0,
+      "ef_a": 4.3548,
+      "delta_ef": 0.0645
+    },
+    {
+      "seed": 20265030,
+      "seat_a": 1,
+      "map": "plan4a",
+      "scores": [
+        20,
+        11
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -9.0,
+      "ef_a": 4.0323,
+      "delta_ef": -0.2903
+    },
+    {
+      "seed": 20265031,
+      "seat_a": 0,
+      "map": "plan5a",
+      "scores": [
+        15,
+        -12
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 27.0,
+      "ef_a": 3.9091,
+      "delta_ef": 0.8182
+    },
+    {
+      "seed": 20265031,
+      "seat_a": 1,
+      "map": "plan5a",
+      "scores": [
+        -36,
+        13
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 49.0,
+      "ef_a": 4.0968,
+      "delta_ef": 1.6593
+    },
+    {
+      "seed": 20265032,
+      "seat_a": 0,
+      "map": "plan6a",
+      "scores": [
+        -5,
+        15
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -20.0,
+      "ef_a": 3.4062,
+      "delta_ef": -0.755
+    },
+    {
+      "seed": 20265032,
+      "seat_a": 1,
+      "map": "plan6a",
+      "scores": [
+        28,
+        15
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -13.0,
+      "ef_a": 4.1613,
+      "delta_ef": -0.2762
+    },
+    {
+      "seed": 20265033,
+      "seat_a": 0,
+      "map": "plan7a",
+      "scores": [
+        9,
+        22
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -13.0,
+      "ef_a": 4.2414,
+      "delta_ef": -0.6158
+    },
+    {
+      "seed": 20265033,
+      "seat_a": 1,
+      "map": "plan7a",
+      "scores": [
+        -39,
+        28
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 67.0,
+      "ef_a": 5.4615,
+      "delta_ef": 2.6838
+    },
+    {
+      "seed": 20265034,
+      "seat_a": 0,
+      "map": "plan8a",
+      "scores": [
+        24,
+        0
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 24.0,
+      "ef_a": 4.4516,
+      "delta_ef": 0.7742
+    },
+    {
+      "seed": 20265034,
+      "seat_a": 1,
+      "map": "plan8a",
+      "scores": [
+        23,
+        -18
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -41.0,
+      "ef_a": 3.0,
+      "delta_ef": -1.2812
+    },
+    {
+      "seed": 20265035,
+      "seat_a": 0,
+      "map": "plan1",
+      "scores": [
+        30,
+        30
+      ],
+      "winners": [
+        0,
+        1
+      ],
+      "margin_a": 0.0,
+      "ef_a": 4.5,
+      "delta_ef": -0.1452
+    },
+    {
+      "seed": 20265035,
+      "seat_a": 1,
+      "map": "plan1",
+      "scores": [
+        11,
+        16
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 5.0,
+      "ef_a": 4.4828,
+      "delta_ef": 0.3161
+    },
+    {
+      "seed": 20265036,
+      "seat_a": 0,
+      "map": "plan2",
+      "scores": [
+        19,
+        3
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 16.0,
+      "ef_a": 4.5862,
+      "delta_ef": 0.5517
+    },
+    {
+      "seed": 20265036,
+      "seat_a": 1,
+      "map": "plan2",
+      "scores": [
+        13,
+        1
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -12.0,
+      "ef_a": 3.8333,
+      "delta_ef": -0.4
+    },
+    {
+      "seed": 20265037,
+      "seat_a": 0,
+      "map": "plan3",
+      "scores": [
+        8,
+        10
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -2.0,
+      "ef_a": 4.3571,
+      "delta_ef": -0.0714
+    },
+    {
+      "seed": 20265037,
+      "seat_a": 1,
+      "map": "plan3",
+      "scores": [
+        -11,
+        24
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 35.0,
+      "ef_a": 4.9286,
+      "delta_ef": 1.3768
+    },
+    {
+      "seed": 20265038,
+      "seat_a": 0,
+      "map": "plan4",
+      "scores": [
+        31,
+        11
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 20.0,
+      "ef_a": 4.8333,
+      "delta_ef": 0.6667
+    },
+    {
+      "seed": 20265038,
+      "seat_a": 1,
+      "map": "plan4",
+      "scores": [
+        20,
+        30
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 10.0,
+      "ef_a": 5.1429,
+      "delta_ef": 0.5222
+    },
+    {
+      "seed": 20265039,
+      "seat_a": 0,
+      "map": "plan5",
+      "scores": [
+        17,
+        3
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 14.0,
+      "ef_a": 4.0938,
+      "delta_ef": 0.4375
+    },
+    {
+      "seed": 20265039,
+      "seat_a": 1,
+      "map": "plan5",
+      "scores": [
+        19,
+        -16
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -35.0,
+      "ef_a": 3.2667,
+      "delta_ef": -1.1667
+    },
+    {
+      "seed": 20265040,
+      "seat_a": 0,
+      "map": "plan6",
+      "scores": [
+        20,
+        -29
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 49.0,
+      "ef_a": 4.7857,
+      "delta_ef": 1.75
+    },
+    {
+      "seed": 20265040,
+      "seat_a": 1,
+      "map": "plan6",
+      "scores": [
+        25,
+        8
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -17.0,
+      "ef_a": 4.2069,
+      "delta_ef": -0.5862
+    },
+    {
+      "seed": 20265041,
+      "seat_a": 0,
+      "map": "plan7",
+      "scores": [
+        33,
+        23
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 10.0,
+      "ef_a": 4.5938,
+      "delta_ef": 0.1744
+    },
+    {
+      "seed": 20265041,
+      "seat_a": 1,
+      "map": "plan7",
+      "scores": [
+        19,
+        -7
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -26.0,
+      "ef_a": 3.5667,
+      "delta_ef": -0.8667
+    },
+    {
+      "seed": 20265042,
+      "seat_a": 0,
+      "map": "plan8",
+      "scores": [
+        -2,
+        12
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -14.0,
+      "ef_a": 3.5,
+      "delta_ef": -0.5645
+    },
+    {
+      "seed": 20265042,
+      "seat_a": 1,
+      "map": "plan8",
+      "scores": [
+        30,
+        36
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 6.0,
+      "ef_a": 4.1667,
+      "delta_ef": 0.1667
+    },
+    {
+      "seed": 20265043,
+      "seat_a": 0,
+      "map": "plant1",
+      "scores": [
+        2,
+        10
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -8.0,
+      "ef_a": 3.8667,
+      "delta_ef": -0.4092
+    },
+    {
+      "seed": 20265043,
+      "seat_a": 1,
+      "map": "plant1",
+      "scores": [
+        11,
+        -3
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -14.0,
+      "ef_a": 3.7,
+      "delta_ef": -0.4667
+    },
+    {
+      "seed": 20265044,
+      "seat_a": 0,
+      "map": "plan9",
+      "scores": [
+        3,
+        18
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -15.0,
+      "ef_a": 3.7742,
+      "delta_ef": -0.6258
+    },
+    {
+      "seed": 20265044,
+      "seat_a": 1,
+      "map": "plan9",
+      "scores": [
+        14,
+        18
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 4.0,
+      "ef_a": 4.125,
+      "delta_ef": 0.2462
+    },
+    {
+      "seed": 20265045,
+      "seat_a": 0,
+      "map": "plan10",
+      "scores": [
+        9,
+        12
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -3.0,
+      "ef_a": 4.1,
+      "delta_ef": -0.2448
+    },
+    {
+      "seed": 20265045,
+      "seat_a": 1,
+      "map": "plan10",
+      "scores": [
+        11,
+        -15
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": -26.0,
+      "ef_a": 3.6667,
+      "delta_ef": -0.963
+    },
+    {
+      "seed": 20265046,
+      "seat_a": 0,
+      "map": "plan11",
+      "scores": [
+        33,
+        6
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 27.0,
+      "ef_a": 3.973,
+      "delta_ef": 0.6396
+    },
+    {
+      "seed": 20265046,
+      "seat_a": 1,
+      "map": "plan11",
+      "scores": [
+        6,
+        19
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 13.0,
+      "ef_a": 3.9118,
+      "delta_ef": 0.4832
+    },
+    {
+      "seed": 20265047,
+      "seat_a": 0,
+      "map": "plan12",
+      "scores": [
+        25,
+        7
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 18.0,
+      "ef_a": 4.9643,
+      "delta_ef": 0.6429
+    },
+    {
+      "seed": 20265047,
+      "seat_a": 1,
+      "map": "plan12",
+      "scores": [
+        8,
+        16
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 8.0,
+      "ef_a": 4.1935,
+      "delta_ef": 0.381
+    },
+    {
+      "seed": 20265048,
+      "seat_a": 0,
+      "map": "plan13",
+      "scores": [
+        6,
+        22
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": -16.0,
+      "ef_a": 3.6364,
+      "delta_ef": -0.6136
+    },
+    {
+      "seed": 20265048,
+      "seat_a": 1,
+      "map": "plan13",
+      "scores": [
+        24,
+        25
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 1.0,
+      "ef_a": 4.3438,
+      "delta_ef": 0.0312
+    },
+    {
+      "seed": 20265049,
+      "seat_a": 0,
+      "map": "plan14",
+      "scores": [
+        30,
+        -28
+      ],
+      "winners": [
+        0
+      ],
+      "margin_a": 58.0,
+      "ef_a": 4.8,
+      "delta_ef": 1.9333
+    },
+    {
+      "seed": 20265049,
+      "seat_a": 1,
+      "map": "plan14",
+      "scores": [
+        21,
+        25
+      ],
+      "winners": [
+        1
+      ],
+      "margin_a": 4.0,
+      "ef_a": 4.3438,
+      "delta_ef": 0.125
+    }
+  ]
+}

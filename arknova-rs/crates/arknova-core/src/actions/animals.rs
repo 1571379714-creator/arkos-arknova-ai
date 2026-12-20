@@ -694,6 +694,12 @@ pub fn apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             let hand = &mut state.players[p as usize].hand;
             let pos = hand.iter().position(|&c| c == cid).unwrap();
             hand.remove(pos);
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::PublicLeaveHand {
+                    player: p,
+                    card: cid,
+                }
+            });
         }
         ProjectTarget::Folder(folder) => {
             E::take_from_display(state, folder as usize, data);
@@ -852,4 +858,13 @@ pub fn release_animal(
     let pouched = pl.pop_pouch_cards(card_id);
     state.discard.extend_from_slice(&pouched);
     state.discard.push(card_id);
+    if !pouched.is_empty() {
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::PouchRelease {
+                player: p,
+                source: card_id,
+                cards: pouched.to_vec(),
+            }
+        });
+    }
 }

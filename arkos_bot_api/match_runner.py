@@ -1,4 +1,4 @@
-"""Cross-engine paired mirror match runner (Arkos 1.8 / 1.9 vs any external HTTP/Python bot).
+"""Cross-engine paired mirror match runner (Arkos 2.0 / 1.9 Universal vs any external HTTP/Python/Arkos bot).
 
 Computes paired mirror win rate (WR), mean VP margin (dVP +/- SE), turns (T),
 scoring efficiency EF = (VP + 114) / T, and enforces zero-leak observations for external bots.
@@ -10,11 +10,14 @@ import json
 import math
 from pathlib import Path
 import random
+import subprocess
+import sys
 import time
 from typing import Any, Optional, Sequence
 import urllib.request
 
 from .engine import ArkosEngine, normalize_action_key, sanitize_observation
+from .models import REPO_ROOT
 
 
 class ExternalBot:
@@ -86,6 +89,112 @@ class ArkosBotAdapter(ExternalBot):
             preset=self.preset,
         )
         return str(res["chosen_key"])
+
+
+class StdioArkosBot(ExternalBot):
+    """Runs any Arkos model in an isolated `--stdio` subprocess (enables Arkos 2.0 vs Arkos 1.9 Universal H2H)."""
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        preset: str = "low",
+        device: str = "auto",
+        threads: int = 4,
+        models_dir: Optional[Path] = None,
+        auto_download: bool = True,
+        name: Optional[str] = None,
+    ) -> None:
+        self.model = str(model)
+        self.preset = str(preset)
+        self.name = name or f"{model}({preset})"
+        cmd = [
+            sys.executable,
+            "-u",
+            "-m",
+            "arkos_bot_api.server",
+            "--stdio",
+            "--model",
+            self.model,
+            "--preset",
+            self.preset,
+            "--device",
+            str(device),
+            "--threads",
+            str(int(threads)),
+        ]
+        if models_dir is not None:
+            cmd.extend(["--models-dir", str(models_dir)])
+        if not auto_download:
+            cmd.append("--no-download")
+        self._proc = subprocess.Popen(
+            cmd,
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+        )
+        assert self._proc.stdout is not None
+        ready_line = self._proc.stdout.readline()
+        if not ready_line:
+            err = self._proc.stderr.read() if self._proc.stderr else ""
+            raise RuntimeError(f"StdioArkosBot({self.model}) failed to start: {err}")
+        ready = json.loads(ready_line)
+        if not ready.get("ready"):
+            raise RuntimeError(f"StdioArkosBot({self.model}) unexpected handshake: {ready}")
+
+    def select_action(
+        self,
+        *,
+        game_id: str,
+        seat: int,
+        observation: dict[str, Any],
+        legal_actions: list[str],
+        history_keys: list[str],
+        config: dict[str, Any],
+    ) -> str:
+        assert self._proc.stdin is not None and self._proc.stdout is not None
+        req = {
+            "op": "act_from_history",
+            "game_id": game_id,
+            "seed": config["seed"],
+            "n_players": config["n_players"],
+            "ruleset": config["ruleset"],
+            "marine_draft": config["marine_draft"],
+            "peaceful": config["peaceful"],
+            "seat_maps": config["seat_maps"],
+            "promo_packs": list(config.get("promo_packs", ())),
+            "history_keys": history_keys,
+            "preset": self.preset,
+        }
+        self._proc.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
+        self._proc.stdin.flush()
+        resp_line = self._proc.stdout.readline()
+        if not resp_line:
+            raise RuntimeError(f"StdioArkosBot({self.model}) exited unexpectedly.")
+        resp = json.loads(resp_line)
+        if not resp.get("ok"):
+            raise RuntimeError(f"StdioArkosBot({self.model}) error: {resp.get('error')}")
+        return str(resp["chosen_key"])
+
+    def close(self) -> None:
+        if self._proc.poll() is None:
+            try:
+                assert self._proc.stdin is not None
+                self._proc.stdin.write(json.dumps({"op": "quit"}) + "\n")
+                self._proc.stdin.flush()
+                self._proc.wait(timeout=10)
+            except Exception:
+                self._proc.kill()
+        for s in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
 
 
 class HttpExternalBot(ExternalBot):
@@ -315,10 +424,10 @@ def run_paired_match(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Run paired 2P Ark Nova matches between Arkos and an external bot.")
-    ap.add_argument("--arkos-model", default="1.9-universal", help="Arkos model alias or .pt path")
+    ap = argparse.ArgumentParser(description="Run paired 2P Ark Nova matches between Arkos 2.0 / 1.9 and an external bot.")
+    ap.add_argument("--arkos-model", default="2.0", help="Arkos model alias or .pt path (default: 2.0)")
     ap.add_argument("--arkos-preset", default="low", help="Search preset for Bot A (low|medium|high|max|ultra)")
-    ap.add_argument("--opp-arkos-model", default=None, help="Optional second Arkos model as Bot B")
+    ap.add_argument("--opp-arkos-model", default=None, help="Optional second Arkos model as Bot B (e.g. 1.9-universal)")
     ap.add_argument("--opp-arkos-preset", default="low", help="Search preset for Bot B if using Arkos")
     ap.add_argument("--external-http", default=None, help="External HTTP Bot URL (POST /choose_action) as Bot B")
     ap.add_argument("--external-name", default="external-http-bot", help="Display name for external HTTP bot")
@@ -329,51 +438,61 @@ def main() -> None:
     ap.add_argument("--maps", default="map0,plana", help="Comma-separated map names")
     ap.add_argument("--device", default="auto", help="auto | cuda | cpu")
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--models-dir", default=None)
+    ap.add_argument("--no-download", action="store_true")
     ap.add_argument("--rs-pkg", default=None)
     ap.add_argument("--rs-repo", default=None)
     ap.add_argument("--out", default=None, help="Optional JSON report output path")
     args = ap.parse_args()
 
+    models_dir = Path(args.models_dir).expanduser().resolve() if args.models_dir else None
     eng_a = ArkosEngine(
         model=args.arkos_model,
         device=args.device,
         threads=args.threads,
+        models_dir=models_dir,
+        auto_download=(not args.no_download),
         rs_pkg_dir=args.rs_pkg,
         rs_repo_dir=args.rs_repo,
         default_preset=args.arkos_preset,
     )
     bot_a = ArkosBotAdapter(eng_a, preset=args.arkos_preset)
 
-    if args.external_http:
-        bot_b: ExternalBot = HttpExternalBot(args.external_http, name=args.external_name)
-    elif args.opp_arkos_model:
-        eng_b = ArkosEngine(
-            model=args.opp_arkos_model,
-            device=args.device,
-            threads=args.threads,
-            rs_pkg_dir=args.rs_pkg,
-            rs_repo_dir=args.rs_repo,
-            default_preset=args.opp_arkos_preset,
-        )
-        bot_b = ArkosBotAdapter(eng_b, preset=args.opp_arkos_preset)
-    else:
-        bot_b = RandomLegalBot(seed=args.seed_base)
+    stdio_b: StdioArkosBot | None = None
+    try:
+        if args.external_http:
+            bot_b: ExternalBot = HttpExternalBot(args.external_http, name=args.external_name)
+        elif args.opp_arkos_model:
+            stdio_b = StdioArkosBot(
+                args.opp_arkos_model,
+                preset=args.opp_arkos_preset,
+                device=args.device,
+                threads=args.threads,
+                models_dir=models_dir,
+                auto_download=(not args.no_download),
+            )
+            bot_b = stdio_b
+        else:
+            bot_b = RandomLegalBot(seed=args.seed_base)
 
-    map_list = [m.strip() for m in args.maps.split(",") if m.strip()]
-    report = run_paired_match(
-        eng_a,
-        bot_a,
-        bot_b,
-        num_deals=args.deals,
-        seed_base=args.seed_base,
-        ruleset=args.ruleset,
-        marine_draft=(args.ruleset == "marine" and not args.no_draft),
-        maps=map_list,
-    )
-    summary = {k: v for k, v in report.items() if k != "details"}
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
-    if args.out:
-        Path(args.out).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+        map_list = [m.strip() for m in args.maps.split(",") if m.strip()]
+        report = run_paired_match(
+            eng_a,
+            bot_a,
+            bot_b,
+            num_deals=args.deals,
+            seed_base=args.seed_base,
+            ruleset=args.ruleset,
+            marine_draft=(args.ruleset == "marine" and not args.no_draft),
+            maps=map_list,
+        )
+        summary = {k: v for k, v in report.items() if k != "details"}
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        if args.out:
+            Path(args.out).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    finally:
+        if stdio_b is not None:
+            stdio_b.close()
 
 
 if __name__ == "__main__":

@@ -635,6 +635,12 @@ pub fn glide_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
         let pos = hand.iter().position(|&c| c == cid).unwrap();
         hand.remove(pos);
         state.discard.push(cid);
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::PublicLeaveHand {
+                player: p,
+                card: cid,
+            }
+        });
     }
     for _ in 0..sea_count {
         state.push(Frame::MarineGlideReward { player: p });
@@ -737,6 +743,13 @@ pub fn pouch_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             hand.remove(pos);
         }
         state.players[p as usize].add_pouch_cards(source, chosen);
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::PouchTuck {
+                player: p,
+                source: Some(source),
+                count: chosen.len() as u8,
+            }
+        });
         E::gain(
             state,
             p,
@@ -780,12 +793,20 @@ pub fn hunter_proof_apply(state: &mut GameState, option: &ActionKey, data: &Game
         unreachable!()
     };
     if matches!(option, ActionKey::Reveal) {
-        let pl = &mut state.players[p as usize];
-        for &c in &pl.hand {
-            if !pl.public_hand.contains(&c) {
-                pl.public_hand.push(c);
+        {
+            let pl = &mut state.players[p as usize];
+            for &c in &pl.hand {
+                if !pl.public_hand.contains(&c) {
+                    pl.public_hand.push(c);
+                }
             }
         }
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::RevealAllHand {
+                player: p,
+                cards: state.players[p as usize].hand.clone(),
+            }
+        });
         E::run_hunter(state, p, count, data);
     }
 }

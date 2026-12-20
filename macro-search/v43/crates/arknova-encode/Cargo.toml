@@ -1,8 +1,0 @@
-[package]
-name = "arknova-encode"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-arknova-core = { path = "../arknova-core" }
-rayon.workspace = true

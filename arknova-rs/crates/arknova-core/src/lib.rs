@@ -12,6 +12,7 @@ pub mod hex;
 pub mod ids;
 pub mod marine;
 pub mod public_events;
+pub mod public_history;
 pub mod rng;
 pub mod scoring;
 pub mod sponsors;

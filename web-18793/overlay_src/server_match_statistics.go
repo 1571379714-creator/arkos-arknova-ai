@@ -11,19 +11,20 @@ import (
 )
 
 type PlayerStatistics struct {
-	Player         int            `json:"player"`
-	Actions        map[string]int `json:"actions"`
-	Decisions      int            `json:"decisions"`
-	UndoCount      int            `json:"undoCount"`
-	TimedDecisions int            `json:"timedDecisions"`
-	TotalMs        int64          `json:"totalMs"`
-	MaxMs          int64          `json:"maxMs"`
-	MedianMs       int64          `json:"medianMs"`
-	P90Ms          int64          `json:"p90Ms"`
-	MoneyGained    int            `json:"moneyGained"`
-	MoneySpent     int            `json:"moneySpent"`
-	AnimalsPlayed  int            `json:"animalsPlayed"`
-	SponsorsPlayed int            `json:"sponsorsPlayed"`
+	Player         int             `json:"player"`
+	Actions        map[string]int  `json:"actions"`
+	Decisions      int             `json:"decisions"`
+	UndoCount      int             `json:"undoCount"`
+	TimedDecisions int             `json:"timedDecisions"`
+	TotalMs        int64           `json:"totalMs"`
+	MaxMs          int64           `json:"maxMs"`
+	MedianMs       int64           `json:"medianMs"`
+	P90Ms          int64           `json:"p90Ms"`
+	MoneyGained    int             `json:"moneyGained"`
+	MoneySpent     int             `json:"moneySpent"`
+	AnimalsPlayed  int             `json:"animalsPlayed"`
+	SponsorsPlayed int             `json:"sponsorsPlayed"`
+	ArkNova        json.RawMessage `json:"arkNova,omitempty"`
 }
 
 func isMainActionKind(act string) bool {
@@ -167,5 +168,25 @@ func (s *Server) statistics(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	send(w, 200, map[string]any{"players": matchStatistics(hs, r.Events, r.DecisionTimings), "note": "行动与资源计数排除撤回分支；资源为每步净变化（不是完整总流水）。计时包含真实发生过的撤回等待、离席及机器人思考，不推测纯思考时间；旧版本缺失时间不补算。中位数采用较低中位数，P90采用最近秩。"})
+	rows := matchStatistics(hs, r.Events, r.DecisionTimings)
+	if normalizedRoomEngine(r.Engine) == "python" {
+		pw := r.pyWorker
+		if pw == nil {
+			pw = s.pyWorker
+		}
+		if pw != nil {
+			arkRows, aerr := pw.PythonMatchStatistics(r.Code)
+			if aerr != nil {
+				if _, rerr := pw.RebuildRoom(r.Code, r.Seed, roomSeatNames(r), r.Options, r.Events, r.PythonMergeEffects); rerr == nil {
+					arkRows, aerr = pw.PythonMatchStatistics(r.Code)
+				}
+			}
+			if aerr == nil && len(arkRows) == len(rows) {
+				for i := range rows {
+					rows[i].ArkNova = arkRows[i]
+				}
+			}
+		}
+	}
+	send(w, 200, map[string]any{"players": rows, "note": "终局统计完整对齐 Ark Nova Stat（62项单局指标 + 回合/资金转化效率与果断计数），均按有效分支（排除撤回）精确回放统计。计时包含真实发生过的撤回等待、离席及机器人思考；中位数采用较低中位数，P90采用最近秩。"})
 }

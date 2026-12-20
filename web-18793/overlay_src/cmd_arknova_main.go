@@ -75,10 +75,10 @@ func main() {
 	var u180Client *ppolive.Client
 	if *ppoDir != "" {
 		info = server.BotInfo{
-			ID:      "arkos-1.8-and-arkos-1.9-universal",
-			Name:    "Arkos 1.8（10图海洋轮抽 · Map0 3B / 10图 Map*-Pro 1B · v4.3）/ Arkos 1.9 Universal 600M（全模式）",
-			SHA256:  "a3c7a73d45f8e1f2ef9c9b4f9cc2087ad75c2fd8d698dceaf90980be9ee39baa",
-			Warning: "双人海洋轮抽 10 图（0/A/1a–8a，含异图）自动使用 Arkos 1.8（纯 Map0 用 Map0 3B，异图与其余 9 图全量配备 Map*-Pro 1B 专精 + MacroSearch v4.3 5 档）；其余 2–4 人全模式使用 Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP。",
+			ID:      "arkos-2.0-4.5b-and-arkos-1.9-universal",
+			Name:    "Arkos 2.0 v4（4.5B+CRN-RGSC 全25图含推广 · MacroSearch v4.3 + BeliefNet V1 + V_obs）/ Arkos 1.9 Universal 600M（多人/基础/和平）",
+			SHA256:  "arkos20-45b-multihead-v43-belief-t080-18796",
+			Warning: "独立 18796 后端：双人海洋轮抽全 25 图标准局（含无推广/任意推广卡组合）自动路由至 Arkos 2.0 v4 (4.5B + CRN-RGSC) + MacroSearch v4.3 + Learned BeliefNet V1 (T=0.80) + 零泄密 V_obs + ROCm HIP Graph（支持 5 档与 /hint 深度联动）；其余 3–4 人及基础/非轮抽/和平局自动路由至 Arkos 1.9 Universal 600M + v4.3 / v4.3-MP。",
 		}
 		u180Client = ppolive.New(*ppoDir, *ppoPython)
 		defer u180Client.Close()

@@ -13,8 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const DEFAULT_DATA_DIR: &str =
-    "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/research/python-marine-draft-20261114/data";
+pub const DEFAULT_DATA_DIR: &str = "oracle/python-marine-draft/data";
 
 /// Person sponsor card IDs in Marine Worlds + Promo #282 (from `marine_sponsors.py` & `promo.py`).
 const PERSON_SPONSOR_STRS: &[&str] = &[
@@ -614,6 +613,12 @@ pub struct GameData {
     pub initial_promo_deck_cards: Vec<CardId>,
     pub initial_final_deck: Vec<CardId>,
     pub initial_base_projects: Vec<CardId>,
+    /// All 17 `CardType::Endgame` card IDs sorted canonically by `lex_rank` (`"001".."017"`).
+    pub final_card_ids: Vec<CardId>,
+    /// O(1) lookup table indexed by `CardId::index()` (`0..N_CARDS`): `0..=16` for Endgame cards, `-1` otherwise.
+    pub final_card_slot_lut: Vec<i8>,
+    /// Precomputed 16-bit canonical belief tag masks indexed by `CardId::index()` (`0..N_CARDS`).
+    pub belief_tag_masks: Vec<u16>,
     pub maps: [Map0Def; MapId::COUNT],
     pub special: SpecialCardIds,
 }
@@ -649,6 +654,21 @@ impl GameData {
         self.cards[id.index()].lex_rank
     }
 
+    /// Canonical `0..17` slot index for an `Endgame` card (sorted by `lex_rank`), or `None`.
+    #[inline]
+    pub fn final_card_slot(&self, cid: CardId) -> Option<usize> {
+        self.final_card_slot_lut
+            .get(cid.index())
+            .copied()
+            .and_then(|s| if s >= 0 { Some(s as usize) } else { None })
+    }
+
+    /// Precomputed 16-bit canonical belief tag mask for a card (`0` for `CardId::NONE` and `Endgame`).
+    #[inline]
+    pub fn card_belief_tag_mask(&self, cid: CardId) -> u16 {
+        self.belief_tag_masks.get(cid.index()).copied().unwrap_or(0)
+    }
+
     pub fn std_shape_idx(kind: BuildingKind, size: u8) -> Option<usize> {
         match (kind, size) {
             (BuildingKind::Enclosure, 1) => Some(0),
@@ -672,10 +692,24 @@ static GLOBAL_DATA: OnceLock<GameData> = OnceLock::new();
 
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(p) = std::env::var("ARKNOVA_DATA_DIR") {
-        return PathBuf::from(p);
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
     }
     if let Ok(p) = std::env::var("ARKNOVA_ORACLE_ROOT") {
-        return PathBuf::from(p).join("data");
+        if !p.is_empty() {
+            return PathBuf::from(p).join("data");
+        }
+    }
+    let candidates = [
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../oracle/python-marine-draft/data"),
+        PathBuf::from("oracle/python-marine-draft/data"),
+        PathBuf::from("../oracle/python-marine-draft/data"),
+    ];
+    for cand in candidates {
+        if cand.is_dir() {
+            return cand;
+        }
     }
     PathBuf::from(DEFAULT_DATA_DIR)
 }
@@ -1914,6 +1948,26 @@ pub fn load_game_data(data_dir: &Path) -> Result<GameData, String> {
         c561: req_id("561"),
     };
 
+    // 5. Build canonical 17-way Endgame indices & 16-bit zoo-card belief tag masks.
+    let mut final_card_ids: Vec<CardId> = cards
+        .iter()
+        .skip(1)
+        .filter(|c| c.card_type == CardType::Endgame)
+        .map(|c| c.id)
+        .collect();
+    final_card_ids.sort_by_key(|&cid| cards[cid.index()].lex_rank);
+    if final_card_ids.len() != 17 {
+        return Err(format!(
+            "expected 17 Endgame cards in catalog, got {}",
+            final_card_ids.len()
+        ));
+    }
+    let mut final_card_slot_lut = vec![-1i8; cards.len()];
+    for (slot, &cid) in final_card_ids.iter().enumerate() {
+        final_card_slot_lut[cid.index()] = slot as i8;
+    }
+    let belief_tag_masks: Vec<u16> = cards.iter().map(compute_card_belief_tag_mask).collect();
+
     Ok(GameData {
         cards,
         str_to_id,
@@ -1921,7 +1975,103 @@ pub fn load_game_data(data_dir: &Path) -> Result<GameData, String> {
         initial_promo_deck_cards,
         initial_final_deck,
         initial_base_projects,
+        final_card_ids,
+        final_card_slot_lut,
+        belief_tag_masks,
         maps,
         special,
     })
+}
+
+/// Deterministic 16-bit canonical belief tag mask for zoo cards (shared 1:1 with Python BeliefNet):
+/// - Bits `0..5`: Continents (`Africa`, `Americas`, `Asia`, `Australia`, `Europe`)
+/// - Bits `5..12`: Animal categories (`Bird`, `Predator`, `Herbivore`, `Bear`, `Reptile`, `Primate`, `PettingOrSea`)
+/// - Bit `12`: `CardType::Sponsor`
+/// - Bit `13`: High-appeal Animal (`appeal >= 6`)
+/// - Bit `14`: Large Animal (`size >= 4`)
+/// - Bit `15`: Conservation / Reputation / Action-Boost / Marine Reef-Dweller / Project icon
+pub fn compute_card_belief_tag_mask(def: &CardDef) -> u16 {
+    if def.id.is_none() || def.card_type == CardType::Endgame {
+        return 0;
+    }
+    let mut m = 0u16;
+    if def.printed_icons[Icon::Africa as usize] > 0 {
+        m |= 1 << 0;
+    }
+    if def.printed_icons[Icon::Americas as usize] > 0 {
+        m |= 1 << 1;
+    }
+    if def.printed_icons[Icon::Asia as usize] > 0 {
+        m |= 1 << 2;
+    }
+    if def.printed_icons[Icon::Australia as usize] > 0 {
+        m |= 1 << 3;
+    }
+    if def.printed_icons[Icon::Europe as usize] > 0 {
+        m |= 1 << 4;
+    }
+    if def.printed_icons[Icon::Bird as usize] > 0 {
+        m |= 1 << 5;
+    }
+    if def.printed_icons[Icon::Predator as usize] > 0 {
+        m |= 1 << 6;
+    }
+    if def.printed_icons[Icon::Herbivore as usize] > 0 {
+        m |= 1 << 7;
+    }
+    if def.printed_icons[Icon::Bear as usize] > 0 {
+        m |= 1 << 8;
+    }
+    if def.printed_icons[Icon::Reptile as usize] > 0 {
+        m |= 1 << 9;
+    }
+    if def.printed_icons[Icon::Primate as usize] > 0 {
+        m |= 1 << 10;
+    }
+    if def.printed_icons[Icon::Pet as usize] > 0
+        || def.printed_icons[Icon::SeaAnimal as usize] > 0
+    {
+        m |= 1 << 11;
+    }
+    if def.card_type == CardType::Sponsor {
+        m |= 1 << 12;
+    }
+    if def.card_type == CardType::Animal && def.appeal >= 6 {
+        m |= 1 << 13;
+    }
+    if def.card_type == CardType::Animal && def.size >= 4 {
+        m |= 1 << 14;
+    }
+    let bit15 = match def.card_type {
+        CardType::Animal => {
+            def.conservation > 0
+                || def.reputation > 0
+                || def.reef_dweller
+                || def.marine_abilities.iter().any(|a| {
+                    matches!(
+                        a,
+                        AnimalAbility::Conservation(_)
+                            | AnimalAbility::Reputation(_)
+                            | AnimalAbility::Boost(_)
+                            | AnimalAbility::Action(_)
+                            | AnimalAbility::Multiplier(_)
+                            | AnimalAbility::Determination
+                            | AnimalAbility::Clever
+                            | AnimalAbility::ExtraShift
+                    )
+                })
+        }
+        CardType::Sponsor => {
+            def.conservation > 0
+                || def.reputation > 0
+                || def.printed_icons[Icon::Science as usize] > 0
+                || !def.tags.is_empty()
+        }
+        CardType::Project => true,
+        CardType::Endgame => false,
+    };
+    if bit15 {
+        m |= 1 << 15;
+    }
+    m
 }

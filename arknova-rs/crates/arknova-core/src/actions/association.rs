@@ -441,9 +441,15 @@ fn anything_possible(state: &GameState, frame: &Frame, data: &GameData) -> bool 
     else {
         return false;
     };
+    let player = &state.players[p as usize];
+    let can_extra_shift = side2
+        && player.has_track_tile(BonusTile::ExtraShift1)
+        && player.workers_out.iter().any(|&c| c > 0)
+        && (remaining >= 2 || variant == 2);
     !task_options(state, p, remaining, used, side2, variant, data).is_empty()
         || can_donate(state, p, used, donated, side2, variant, data)
         || can_take_card(state, p, used, donated, side2, variant)
+        || can_extra_shift
 }
 
 pub fn feasible(state: &GameState, p: u8, strength: i32, data: &GameData) -> bool {
@@ -591,6 +597,12 @@ pub fn apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                     .position(|&c| c == cid)
                     .expect("project not in hand");
                 hand.remove(idx);
+                crate::public_events::emit_if(state.probing_venom, || {
+                    crate::public_events::PublicEvent::PublicLeaveHand {
+                        player: p,
+                        card: cid,
+                    }
+                });
                 put_project_in_play(state, cid);
                 cid
             }

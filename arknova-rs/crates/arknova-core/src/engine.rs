@@ -40,6 +40,18 @@ pub fn new_game_with_seat_maps(
     data: &GameData,
     use_py_rng: bool,
 ) -> GameState {
+    new_game_with_seat_maps_and_promos(seed, seat_maps, 0b11, data, use_py_rng)
+}
+
+/// Start a new 2p Marine Worlds + Draft game with explicit promo-pack bitmask:
+/// bit 0 = `arcade` (`281`), bit 1 = `dice-tower-2024` (`282`, `561`).
+pub fn new_game_with_seat_maps_and_promos(
+    seed: u64,
+    seat_maps: [MapId; 2],
+    promo_mask: u8,
+    data: &GameData,
+    use_py_rng: bool,
+) -> GameState {
     let mut rng = if use_py_rng {
         GameRng::py_compat(seed)
     } else {
@@ -63,7 +75,13 @@ pub fn new_game_with_seat_maps(
         data.initial_marine_deck_base.len() + data.initial_promo_deck_cards.len(),
     );
     deck.extend_from_slice(&data.initial_marine_deck_base);
-    deck.extend_from_slice(&data.initial_promo_deck_cards);
+    if (promo_mask & 1) != 0 {
+        deck.push(data.special.c281);
+    }
+    if (promo_mask & 2) != 0 {
+        deck.push(data.special.c282);
+        deck.push(data.special.c561);
+    }
     rng.shuffle(&mut deck);
 
     let mut final_deck = data.initial_final_deck.clone();
@@ -269,11 +287,19 @@ fn harbor_options(state: &GameState, frame: &Frame, data: &GameData) -> Vec<Acti
 }
 
 fn apply_harbor(state: &mut GameState, p: u8, cid: CardId, data: &GameData) {
-    let player = &mut state.players[p as usize];
-    if let Some(pos) = player.hand.iter().position(|&c| c == cid) {
-        player.hand.remove(pos);
+    {
+        let player = &mut state.players[p as usize];
+        if let Some(pos) = player.hand.iter().position(|&c| c == cid) {
+            player.hand.remove(pos);
+        }
     }
     state.discard.push(cid);
+    crate::public_events::emit_if(state.probing_venom, || {
+        crate::public_events::PublicEvent::PublicLeaveHand {
+            player: p,
+            card: cid,
+        }
+    });
     state.turn_flags.harbor_used = true;
     E::gain(
         state,
@@ -313,11 +339,20 @@ fn return_stored_options(state: &GameState, frame: &Frame) -> SmallVec<[ActionKe
 }
 
 fn apply_return_stored(state: &mut GameState, p: u8, cid: CardId) {
-    let pl = &mut state.players[p as usize];
-    if let Some(pos) = pl.stored_cards.iter().position(|&c| c == cid) {
-        pl.stored_cards.remove(pos);
-    }
+    let remaining_stored = {
+        let pl = &mut state.players[p as usize];
+        if let Some(pos) = pl.stored_cards.iter().position(|&c| c == cid) {
+            pl.stored_cards.remove(pos);
+        }
+        pl.stored_cards.len() as u8
+    };
     E::to_hand(state, p, cid, false);
+    crate::public_events::emit_if(state.probing_venom, || {
+        crate::public_events::PublicEvent::StoreCardReturn {
+            player: p,
+            remaining_stored,
+        }
+    });
 }
 
 pub fn legal_options_inner(state: &GameState, extras: bool, data: &GameData) -> Vec<ActionKey> {
@@ -536,6 +571,7 @@ fn filter_marine_venom(
     }) {
         return options;
     }
+    let _pause = crate::public_events::pause_public_events();
     let at_root = matches!(state.stack.last(), Some(Frame::Turn { .. }));
     let player = &state.players[actor as usize];
     let can_pay = player.money >= T::VENOM_COST;
@@ -998,6 +1034,12 @@ fn pay_action_boost(state: &mut GameState, p: u8, x: i32, discard: Option<CardId
         let pos = player.hand.iter().position(|&c| c == cid).unwrap();
         player.hand.remove(pos);
         state.discard.push(cid);
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::PublicLeaveHand {
+                player: p,
+                card: cid,
+            }
+        });
         state.turn_flags.discard_boost = true;
         x + 1
     } else {
@@ -1560,6 +1602,12 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             for cid in old_hand {
                 if !keep.contains(&cid) {
                     state.discard.push(cid);
+                    crate::public_events::emit_if(state.probing_venom, || {
+                        crate::public_events::PublicEvent::PublicLeaveHand {
+                            player: p as u8,
+                            card: cid,
+                        }
+                    });
                 }
             }
             state.players[p].hand = keep.to_vec();
@@ -1892,10 +1940,19 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             let ActionKey::DiscardFinal(cid) = *option else {
                 panic!("illegal option {option:?} for DiscardFinal");
             };
-            let fcs = &mut state.players[frame.player() as usize].final_cards;
+            let p = frame.player();
+            let fcs = &mut state.players[p as usize].final_cards;
             let pos = fcs.iter().position(|&c| c == cid).unwrap();
             fcs.remove(pos);
             state.final_deck.insert(0, cid);
+            let fd_len = state.final_deck.len();
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::FinalDiscardToBottom {
+                    player: p,
+                    card: cid,
+                    final_deck_len_after: fd_len,
+                }
+            });
         }
         Frame::DiscardHand { .. } => {
             let ActionKey::Discard(cid) = *option else {
@@ -1921,7 +1978,12 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                 };
                 (player, done)
             };
-            let _ = p;
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::PublicLeaveHand {
+                    player: p,
+                    card: cid,
+                }
+            });
             if done {
                 state.stack.pop();
             }
@@ -2011,6 +2073,12 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                 let pos = hand.iter().position(|&c| c == cid).unwrap();
                 hand.remove(pos);
                 state.discard.push(cid);
+                crate::public_events::emit_if(state.probing_venom, || {
+                    crate::public_events::PublicEvent::PublicLeaveHand {
+                        player: p,
+                        card: cid,
+                    }
+                });
                 E::gain(
                     state,
                     p,
@@ -2045,6 +2113,12 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                     let pos = hand.iter().position(|&c| c == cid).unwrap();
                     hand.remove(pos);
                     state.discard.push(cid);
+                    crate::public_events::emit_if(state.probing_venom, || {
+                        crate::public_events::PublicEvent::PublicLeaveHand {
+                            player: p,
+                            card: cid,
+                        }
+                    });
                     if let Some(drawn) = E::draw_from_deck(state) {
                         E::to_hand(state, p, drawn, false);
                     }
@@ -2086,6 +2160,14 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                 let pos = fcs.iter().position(|&c| c == cid).unwrap();
                 fcs.remove(pos);
                 state.final_discard.push(cid);
+            }
+            if !chosen.is_empty() {
+                crate::public_events::emit_if(state.probing_venom, || {
+                    crate::public_events::PublicEvent::FinalDiscardToPile {
+                        player: p as u8,
+                        cards: chosen.to_vec(),
+                    }
+                });
             }
         }
         Frame::MarineUniversitySearch { .. } => {
@@ -2183,11 +2265,19 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             let frame = state.stack.pop().unwrap();
             let p = frame.player();
             if let ActionKey::Sell(cid) = *option {
-                let player = &mut state.players[p as usize];
-                if let Some(pos) = player.hand.iter().position(|&c| c == cid) {
-                    player.hand.remove(pos);
+                {
+                    let player = &mut state.players[p as usize];
+                    if let Some(pos) = player.hand.iter().position(|&c| c == cid) {
+                        player.hand.remove(pos);
+                    }
                 }
                 state.discard.push(cid);
+                crate::public_events::emit_if(state.probing_venom, || {
+                    crate::public_events::PublicEvent::PublicLeaveHand {
+                        player: p,
+                        card: cid,
+                    }
+                });
                 state.turn_flags.harbor_used = true;
                 E::gain(
                     state,
@@ -2209,6 +2299,9 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                     pl.hand.remove(pos);
                 }
                 pl.stored_cards.push(cid);
+                crate::public_events::emit_if(state.probing_venom, || {
+                    crate::public_events::PublicEvent::StoreCardTuck { player: p }
+                });
             }
         }
         Frame::MapContinentReward { .. } => {
@@ -2259,6 +2352,12 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                         let pos = hand.iter().position(|&c| c == cid).unwrap();
                         hand.remove(pos);
                         state.discard.push(cid);
+                        crate::public_events::emit_if(state.probing_venom, || {
+                            crate::public_events::PublicEvent::PublicLeaveHand {
+                                player: p,
+                                card: cid,
+                            }
+                        });
                         if let Some(drawn) = E::draw_from_deck(state) {
                             E::to_hand(state, p, drawn, false);
                         }
@@ -2813,6 +2912,9 @@ fn personal_setup(state: &mut GameState, data: &GameData) {
         let mut fcs = SmallVec::new();
         for _ in 0..2 {
             if let Some(c) = state.final_deck.pop() {
+                crate::public_events::emit_if(state.probing_venom, || {
+                    crate::public_events::PublicEvent::FinalDeckPopped
+                });
                 fcs.push(c);
             }
         }
@@ -2820,6 +2922,9 @@ fn personal_setup(state: &mut GameState, data: &GameData) {
         let mut hand = Vec::with_capacity(T::SETUP_DRAW);
         for _ in 0..T::SETUP_DRAW {
             if let Some(c) = state.deck.pop() {
+                crate::public_events::emit_if(state.probing_venom, || {
+                    crate::public_events::PublicEvent::DeckPopped
+                });
                 hand.push(c);
             }
         }

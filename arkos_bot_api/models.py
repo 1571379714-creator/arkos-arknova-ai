@@ -21,6 +21,7 @@ class ModelSpec:
     sha256: str
     subdir: str
     max_seats: int
+    engine_family: str
     description: str
 
     @property
@@ -29,6 +30,26 @@ class ModelSpec:
 
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
+    "2.0-4.5b": ModelSpec(
+        alias="2.0-4.5b",
+        release_tag="arkos-2.0",
+        filename="arkos_2.0_4.5b_multihead.pt",
+        sha256="27e47a526ba0c43d402d8f3cdb8afb1d2da08acceb840ca528df1a8e651a243a",
+        subdir="arkos-2.0",
+        max_seats=2,
+        engine_family="v20",
+        description="Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC, 2P Marine Draft all 25 maps, V_obs ECE=1.43% + Learned BeliefNet V1 T=0.80)",
+    ),
+    "2.0-4.5b-vobs": ModelSpec(
+        alias="2.0-4.5b-vobs",
+        release_tag="arkos-2.0",
+        filename="arkos_2.0_4.5b_vobs.pt",
+        sha256="0951e10f8be82d45fa3f290c592a7d702350ff4060a55c328946d7115bcac3f",
+        subdir="arkos-2.0",
+        max_seats=2,
+        engine_family="v20",
+        description="Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC, slim V_obs-only checkpoint without BeliefNet)",
+    ),
     "1.9-universal": ModelSpec(
         alias="1.9-universal",
         release_tag="arkos-1.9-universal",
@@ -36,57 +57,23 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         sha256="a3c7a73d45f8e1f2ef9c9b4f9cc2087ad75c2fd8d698dceaf90980be9ee39baa",
         subdir="arkos-1.9",
         max_seats=4,
-        description="Arkos 1.9 Universal 600M (2P/3P/4P x Base/Marine x 25 maps, V_obs zero-leak)",
-    ),
-    "1.8-omni-3b": ModelSpec(
-        alias="1.8-omni-3b",
-        release_tag="arkos-1.8",
-        filename="arkos_1.8_omni_3b.pt",
-        sha256="6c2cc000b735",
-        subdir="arkos-1.8",
-        max_seats=2,
-        description="Arkos 1.8 Omni 3B (2P Marine Draft 10-map universal base, M4 10.9M, V_obs)",
-    ),
-    "1.8-map0-3b": ModelSpec(
-        alias="1.8-map0-3b",
-        release_tag="arkos-1.8",
-        filename="arkos_1.8_map0_3b.pt",
-        sha256="1159df04e4f7",
-        subdir="arkos-1.8",
-        max_seats=2,
-        description="Arkos 1.8 Map0 3B (2P Marine Draft map0 champion, M3v3 6.0M, V_obs)",
-    ),
-    "1.8-map0-pro-1b": ModelSpec(
-        alias="1.8-map0-pro-1b",
-        release_tag="arkos-1.8",
-        filename="arkos_1.8_map0_pro_1b.pt",
-        sha256="8c5478b86563",
-        subdir="arkos-1.8",
-        max_seats=2,
-        description="Arkos 1.8 Map0-Pro 1B (2P Marine Draft map0 M4 specialist, V_obs)",
-    ),
-    "1.8-mapa-pro-1b": ModelSpec(
-        alias="1.8-mapa-pro-1b",
-        release_tag="arkos-1.8",
-        filename="arkos_1.8_mapa_pro_1b.pt",
-        sha256="7dae84f028ee",
-        subdir="arkos-1.8",
-        max_seats=2,
-        description="Arkos 1.8 MapA-Pro 1B (2P Marine Draft plana M4 specialist, V_obs)",
+        engine_family="v19",
+        description="Arkos 1.9 Universal 600M (2P/3P/4P x Base/Marine x all 25 maps, V_obs zero-leak)",
     ),
 }
 
 _ALIASES = {
+    "2.0": "2.0-4.5b",
+    "4.5b": "2.0-4.5b",
+    "arkos-2.0": "2.0-4.5b",
+    "2.0-multihead": "2.0-4.5b",
+    "flagship": "2.0-4.5b",
+    "2.0-vobs": "2.0-4.5b-vobs",
+    "4.5b-vobs": "2.0-4.5b-vobs",
     "1.9": "1.9-universal",
     "u19": "1.9-universal",
     "universal": "1.9-universal",
     "arkos-1.9": "1.9-universal",
-    "1.8": "1.8-omni-3b",
-    "1.8-omni": "1.8-omni-3b",
-    "omni": "1.8-omni-3b",
-    "map0": "1.8-map0-3b",
-    "map0-pro": "1.8-map0-pro-1b",
-    "mapa-pro": "1.8-mapa-pro-1b",
 }
 
 

@@ -1,4 +1,7 @@
 /target/
+/py_ext/
+/py_pkg/
+/pylibs/
 *.so
 *.pyd
 *.pyc

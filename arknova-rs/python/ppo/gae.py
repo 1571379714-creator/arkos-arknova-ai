@@ -171,8 +171,7 @@ def compute_turn_gae(
         compute_aux
         and float(aux_boot_weight) > 0.0
         and boot_turn_number is not None
-        and boot_aux_scalars is not None
-        and boot_aux_binary is not None
+        and (boot_aux_scalars is not None or boot_aux_binary is not None)
     )
     aux_valid = np.zeros(n_tot, dtype=np.float32) if compute_aux else None
     aux_scalars = np.zeros((n_tot, 5), dtype=np.float32) if compute_aux else None
@@ -218,10 +217,7 @@ def compute_turn_gae(
         bit5 = np.arange(5, dtype=np.uint8)[None, :]
         bit3 = np.arange(3, dtype=np.uint8)[None, :]
         if use_aux_boot:
-            assert boot_aux_scalars is not None and boot_aux_binary is not None and boot_turn_number is not None
-            slot_boot_sc = boot_aux_scalars.astype(np.float32, copy=False)
-            # #168 Guard #3: double-guard sigmoid targets strictly in [0, 1]
-            slot_boot_bin = np.clip(boot_aux_binary.astype(np.float32, copy=False), np.float32(0.0), np.float32(1.0))
+            assert boot_turn_number is not None
             slot_boot_actor = np.clip(boot_actor.astype(np.intp, copy=False), 0, 1)
             slot_boot_turn = boot_turn_number.astype(np.float32, copy=False)
             aux_boot_w = np.float32(aux_boot_weight)
@@ -229,21 +225,28 @@ def compute_turn_gae(
             # tick loop (#168 Guard #2 + #178 vectorization: replaces 64x per-tick `np.where` scatters!).
             env_idx = np.arange(n_envs, dtype=np.intp)
             opp_actor = 1 - slot_boot_actor
-            sc_rem = np.maximum(np.float32(0.0), slot_boot_sc[:, 4])
-            slot_boot_sc_seat = np.empty((n_envs, 2, 5), dtype=np.float32)
-            slot_boot_sc_seat[env_idx, slot_boot_actor, 0:4] = slot_boot_sc[:, 0:4]
-            slot_boot_sc_seat[env_idx, slot_boot_actor, 4] = sc_rem
-            slot_boot_sc_seat[env_idx, opp_actor, 0] = slot_boot_sc[:, 1]
-            slot_boot_sc_seat[env_idx, opp_actor, 1] = slot_boot_sc[:, 0]
-            slot_boot_sc_seat[env_idx, opp_actor, 2] = slot_boot_sc[:, 3]
-            slot_boot_sc_seat[env_idx, opp_actor, 3] = slot_boot_sc[:, 2]
-            slot_boot_sc_seat[env_idx, opp_actor, 4] = sc_rem
-            slot_boot_bin_seat = np.empty((n_envs, 2, 16), dtype=np.float32)
-            slot_boot_bin_seat[env_idx, slot_boot_actor] = slot_boot_bin
-            slot_boot_bin_seat[env_idx, opp_actor, 0:5] = slot_boot_bin[:, 5:10]
-            slot_boot_bin_seat[env_idx, opp_actor, 5:10] = slot_boot_bin[:, 0:5]
-            slot_boot_bin_seat[env_idx, opp_actor, 10:13] = slot_boot_bin[:, 13:16]
-            slot_boot_bin_seat[env_idx, opp_actor, 13:16] = slot_boot_bin[:, 10:13]
+            slot_boot_sc_seat: np.ndarray | None = None
+            if boot_aux_scalars is not None:
+                slot_boot_sc = boot_aux_scalars.astype(np.float32, copy=False)
+                sc_rem = np.maximum(np.float32(0.0), slot_boot_sc[:, 4])
+                slot_boot_sc_seat = np.empty((n_envs, 2, 5), dtype=np.float32)
+                slot_boot_sc_seat[env_idx, slot_boot_actor, 0:4] = slot_boot_sc[:, 0:4]
+                slot_boot_sc_seat[env_idx, slot_boot_actor, 4] = sc_rem
+                slot_boot_sc_seat[env_idx, opp_actor, 0] = slot_boot_sc[:, 1]
+                slot_boot_sc_seat[env_idx, opp_actor, 1] = slot_boot_sc[:, 0]
+                slot_boot_sc_seat[env_idx, opp_actor, 2] = slot_boot_sc[:, 3]
+                slot_boot_sc_seat[env_idx, opp_actor, 3] = slot_boot_sc[:, 2]
+                slot_boot_sc_seat[env_idx, opp_actor, 4] = sc_rem
+            slot_boot_bin_seat: np.ndarray | None = None
+            if boot_aux_binary is not None:
+                # #168 Guard #3: double-guard sigmoid targets strictly in [0, 1]
+                slot_boot_bin = np.clip(boot_aux_binary.astype(np.float32, copy=False), np.float32(0.0), np.float32(1.0))
+                slot_boot_bin_seat = np.empty((n_envs, 2, 16), dtype=np.float32)
+                slot_boot_bin_seat[env_idx, slot_boot_actor] = slot_boot_bin
+                slot_boot_bin_seat[env_idx, opp_actor, 0:5] = slot_boot_bin[:, 5:10]
+                slot_boot_bin_seat[env_idx, opp_actor, 5:10] = slot_boot_bin[:, 0:5]
+                slot_boot_bin_seat[env_idx, opp_actor, 10:13] = slot_boot_bin[:, 13:16]
+                slot_boot_bin_seat[env_idx, opp_actor, 13:16] = slot_boot_bin[:, 10:13]
             boot_mask_all = np.zeros(n_tot, dtype=bool)
 
     if compute_inc_aux:
@@ -527,13 +530,15 @@ def compute_turn_gae(
         s_b = slot_id[idx_b]
         a_b = np.clip(actor[idx_b].astype(np.intp), 0, 1)
         aux_valid[idx_b] = aux_boot_w
-        aux_scalars[idx_b] = slot_boot_sc_seat[s_b, a_b]
-        # #168 Guard #1: shift turns_rem by (boot_turn - turn_number[k]) / 30.0!
-        aux_scalars[idx_b, 4] += (
-            np.maximum(np.float32(0.0), slot_boot_turn[s_b] - turn_number[idx_b].astype(np.float32))
-            / np.float32(30.0)
-        )
-        aux_binary[idx_b] = slot_boot_bin_seat[s_b, a_b]
+        if slot_boot_sc_seat is not None:
+            aux_scalars[idx_b] = slot_boot_sc_seat[s_b, a_b]
+            # #168 Guard #1: shift turns_rem by (boot_turn - turn_number[k]) / 30.0!
+            aux_scalars[idx_b, 4] += (
+                np.maximum(np.float32(0.0), slot_boot_turn[s_b] - turn_number[idx_b].astype(np.float32))
+                / np.float32(30.0)
+            )
+        if slot_boot_bin_seat is not None:
+            aux_binary[idx_b] = slot_boot_bin_seat[s_b, a_b]
 
     return GaeResult(
         adv=adv,

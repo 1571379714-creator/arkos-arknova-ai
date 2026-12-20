@@ -369,6 +369,12 @@ pub fn apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             let hand = &mut state.players[p as usize].hand;
             let pos = hand.iter().position(|&c| c == card).unwrap();
             hand.remove(pos);
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::PublicLeaveHand {
+                    player: p,
+                    card,
+                }
+            });
             finish_play_step(state, p, card, discount, data);
         }
         ActionKey::SponsorPlayDisplay { folder, discount } => {
@@ -744,6 +750,12 @@ pub fn extra_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             let pos = hand.iter().position(|&c| c == d_cid).unwrap();
             hand.remove(pos);
             state.discard.push(d_cid);
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::PublicLeaveHand {
+                    player: p,
+                    card: d_cid,
+                }
+            });
             E::gain(
                 state,
                 p,
@@ -758,12 +770,24 @@ pub fn extra_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             let pos = hand.iter().position(|&c| c == d_cid).unwrap();
             hand.remove(pos);
             state.discard.push(d_cid);
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::PublicLeaveHand {
+                    player: p,
+                    card: d_cid,
+                }
+            });
         }
         ActionKey::SponsorDiscardSnap(d_cid, folder) => {
             let hand = &mut state.players[p as usize].hand;
             let pos = hand.iter().position(|&c| c == d_cid).unwrap();
             hand.remove(pos);
             state.discard.push(d_cid);
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::PublicLeaveHand {
+                    player: p,
+                    card: d_cid,
+                }
+            });
             if let Some(f) = folder {
                 let c = E::take_from_display(state, f as usize, data);
                 E::to_hand(state, p, c, true);
@@ -776,12 +800,24 @@ pub fn extra_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                 hand.remove(pos);
                 state.discard.push(d_cid);
             }
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::PublicLeaveHand {
+                    player: p,
+                    card: d_cid,
+                }
+            });
             state.players[p as usize].money -= sponsor_level(state, p, play_cid, data);
             {
                 let hand = &mut state.players[p as usize].hand;
                 let pos = hand.iter().position(|&c| c == play_cid).unwrap();
                 hand.remove(pos);
             }
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::PublicLeaveHand {
+                    player: p,
+                    card: play_cid,
+                }
+            });
             play_sponsor(state, p, play_cid, data);
         }
         _ => panic!("bad option {option:?} for SponsorsExtra"),
@@ -923,6 +959,12 @@ pub fn paid_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             let pos = hand.iter().position(|&c| c == card).unwrap();
             hand.remove(pos);
         }
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::PublicLeaveHand {
+                player: p,
+                card,
+            }
+        });
         play_sponsor(state, p, card, data);
     }
 }

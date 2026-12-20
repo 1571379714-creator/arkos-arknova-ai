@@ -6,8 +6,10 @@ use arknova_core::determinize;
 use arknova_core::engine;
 use arknova_core::hex::Zoo;
 use arknova_core::ids::{
-    BuildingKind, CardId, Continent, Icon, MapId, SupportRow, Terrain, University,
+    BuildingKind, CardId, Continent, Icon, MapId, SupportRow, Terrain, University, N_PLAYERS,
 };
+use arknova_core::public_events::{self, PublicKnowledgeTracker};
+use arknova_core::public_history::{PublicHistoryTracker, PublicPreSnap, PUB_HISTORY_DIM};
 use arknova_core::rng::{GameRng, PyMt19937};
 use arknova_core::scoring;
 use arknova_core::state::GameState;
@@ -115,6 +117,112 @@ pub(crate) fn encoded_batch_to_pydict<'py>(
 #[pyfunction]
 fn v17_words() -> Vec<&'static str> {
     EV::WORDS.to_vec()
+}
+
+/// Canonical sorted list of all 17 Endgame scoring card IDs (`CardId.0` integers, sorted by `lex_rank`).
+#[pyfunction]
+fn final_card_ids() -> Vec<u16> {
+    game_data().final_card_ids.iter().map(|c| c.0).collect()
+}
+
+/// Precomputed 16-bit canonical zoo-card belief tag masks (`uint16[num_cards + 1]`, indexed by `CardId.0`).
+#[pyfunction]
+fn card_belief_tag_masks<'py>(py: Python<'py>) -> Bound<'py, PyArray1<u16>> {
+    PyArray1::from_slice(py, &game_data().belief_tag_masks)
+}
+
+/// Fixed feature dimension (`128`) of the strictly public opponent action-history vector.
+#[pyfunction]
+fn pub_history_dim() -> usize {
+    PUB_HISTORY_DIM
+}
+
+/// Exact reverse-scan computation of `opp_next_turn_action[0..T]` across SelfPlay & VsOpponent slots
+/// (zero off-by-one, zero cross-episode bleed; output values in `{-1, 0, 1, 2, 3, 4}`).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn compute_opp_next_turn_targets<'py>(
+    py: Python<'py>,
+    slot_id: PyReadonlyArray1<'_, i32>,
+    episode_id: PyReadonlyArray1<'_, u64>,
+    actor: PyReadonlyArray1<'_, u8>,
+    done: PyReadonlyArray1<'_, u8>,
+    truncated: PyReadonlyArray1<'_, u8>,
+    step_turn_action: PyReadonlyArray1<'_, i8>,
+    opp_turn_after: PyReadonlyArray1<'_, i8>,
+) -> PyResult<Bound<'py, PyArray1<i8>>> {
+    let s_vec: Vec<i32>;
+    let e_vec: Vec<u64>;
+    let a_vec: Vec<u8>;
+    let d_vec: Vec<u8>;
+    let tr_vec: Vec<u8>;
+    let st_vec: Vec<i8>;
+    let ot_vec: Vec<i8>;
+    let s_sl = match slot_id.as_slice() {
+        Ok(x) => x,
+        Err(_) => {
+            s_vec = slot_id.as_array().iter().copied().collect();
+            &s_vec
+        }
+    };
+    let e_sl = match episode_id.as_slice() {
+        Ok(x) => x,
+        Err(_) => {
+            e_vec = episode_id.as_array().iter().copied().collect();
+            &e_vec
+        }
+    };
+    let a_sl = match actor.as_slice() {
+        Ok(x) => x,
+        Err(_) => {
+            a_vec = actor.as_array().iter().copied().collect();
+            &a_vec
+        }
+    };
+    let d_sl = match done.as_slice() {
+        Ok(x) => x,
+        Err(_) => {
+            d_vec = done.as_array().iter().copied().collect();
+            &d_vec
+        }
+    };
+    let tr_sl = match truncated.as_slice() {
+        Ok(x) => x,
+        Err(_) => {
+            tr_vec = truncated.as_array().iter().copied().collect();
+            &tr_vec
+        }
+    };
+    let st_sl = match step_turn_action.as_slice() {
+        Ok(x) => x,
+        Err(_) => {
+            st_vec = step_turn_action.as_array().iter().copied().collect();
+            &st_vec
+        }
+    };
+    let ot_sl = match opp_turn_after.as_slice() {
+        Ok(x) => x,
+        Err(_) => {
+            ot_vec = opp_turn_after.as_array().iter().copied().collect();
+            &ot_vec
+        }
+    };
+    let n = s_sl.len();
+    if e_sl.len() != n
+        || a_sl.len() != n
+        || d_sl.len() != n
+        || tr_sl.len() != n
+        || st_sl.len() != n
+        || ot_sl.len() != n
+    {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "all input arrays to compute_opp_next_turn_targets must have identical length",
+        ));
+    }
+    let out = arknova_search::compute_opp_next_turn_targets(
+        s_sl, e_sl, a_sl, d_sl, tr_sl, st_sl, ot_sl,
+    );
+    Ok(PyArray1::from_vec(py, out))
 }
 
 #[pyfunction]
@@ -261,21 +369,26 @@ fn rng_probe(seed: u64) -> (Vec<u32>, Vec<usize>, Vec<Vec<usize>>, Vec<usize>) {
     (u32s, rbs, shufs, choices)
 }
 
-/// Step-by-step parity environment wrapping `arknova_core::state::GameState`.
+/// Step-by-step parity environment wrapping `arknova_core::state::GameState` plus
+/// per-seat `PublicKnowledgeTracker`s (`Public-Info v2 + Plan11Stored`).
 #[pyclass]
-struct ParityEnv {
-    state: GameState,
+pub(crate) struct ParityEnv {
+    pub(crate) state: GameState,
+    pub(crate) knowledge: [PublicKnowledgeTracker; N_PLAYERS],
+    pub(crate) history: PublicHistoryTracker,
 }
 
 #[pymethods]
 impl ParityEnv {
     #[new]
-    #[pyo3(signature = (seed=0, use_py_rng=true, map_name="map0", seat_maps=None))]
+    #[pyo3(signature = (seed=0, use_py_rng=true, map_name="map0", seat_maps=None, promo_packs=None, merge_effect_choices=false))]
     fn new(
         seed: u64,
         use_py_rng: bool,
         map_name: &str,
         seat_maps: Option<(String, String)>,
+        promo_packs: Option<Vec<String>>,
+        merge_effect_choices: bool,
     ) -> PyResult<Self> {
         let gd = game_data();
         let sm = if let Some((m0, m1)) = seat_maps {
@@ -292,8 +405,38 @@ impl ParityEnv {
             })?;
             [map_id, map_id]
         };
+        let promo_mask: u8 = match promo_packs {
+            None => 0b11,
+            Some(packs) => {
+                let mut m: u8 = 0;
+                for raw in packs {
+                    match raw.trim().to_ascii_lowercase().as_str() {
+                        "" | "none" => {}
+                        "all" => m |= 0b11,
+                        "arcade" => m |= 0b01,
+                        "dice-tower-2024" => m |= 0b10,
+                        other => {
+                            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                                "unknown promo pack '{other}'"
+                            )));
+                        }
+                    }
+                }
+                m
+            }
+        };
+        let (mut state, init_evs) = public_events::capture_public_events_ret(|| {
+            engine::new_game_with_seat_maps_and_promos(seed, sm, promo_mask, gd, use_py_rng)
+        });
+        state.merge_effect_choices = merge_effect_choices;
+        let mut knowledge = [PublicKnowledgeTracker::new(0), PublicKnowledgeTracker::new(1)];
+        for tk in &mut knowledge {
+            tk.observe_all(&init_evs);
+        }
         Ok(Self {
-            state: engine::new_game_with_seat_maps(seed, sm, gd, use_py_rng),
+            state,
+            knowledge,
+            history: PublicHistoryTracker::new(),
         })
     }
 
@@ -324,10 +467,113 @@ impl ParityEnv {
             .collect()
     }
 
+    fn n_players(&self) -> usize {
+        N_PLAYERS
+    }
+
+    fn is_end_triggered(&self) -> bool {
+        self.state.end_by.is_some()
+    }
+
+    fn break_pos(&self) -> i32 {
+        self.state.break_pos
+    }
+
+    fn total_turns(&self) -> i32 {
+        (self.state.players[0].turns_taken + self.state.players[1].turns_taken) as i32
+    }
+
+    fn step(&mut self, idx: usize) -> PyResult<()> {
+        if self.state.over {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err("game is over"));
+        }
+        let gd = game_data();
+        let opts = engine::legal_options(&self.state, gd);
+        if idx >= opts.len() {
+            return Err(pyo3::exceptions::PyIndexError::new_err(format!(
+                "action index {idx} out of range for {} legal options",
+                opts.len()
+            )));
+        }
+        let actor = engine::to_move(&self.state);
+        let snap = PublicPreSnap::capture(&self.state, actor);
+        let evs = public_events::capture_public_events(|| {
+            engine::step_trusted(&mut self.state, &opts[idx], gd);
+        });
+        self.history
+            .record_public_action_snap(actor, &snap, &opts[idx], &self.state, gd);
+        for tk in &mut self.knowledge {
+            tk.observe_all(&evs);
+        }
+        Ok(())
+    }
+
+    /// Mirror `py_room_worker._bring_frame_to_top` for simultaneous per-seat stack blocks
+    /// (`action_draft`, `setup_keep`, `discard_hand`, `discard_final`) so chronological
+    /// multi-client replay and out-of-order simultaneous queries stay 100% bit-exact.
+    fn bring_simultaneous_to_top(&mut self, seat: u8) -> bool {
+        if self.state.over || self.state.stack.is_empty() {
+            return false;
+        }
+        let top_kind = self.state.stack.last().unwrap().kind_str();
+        if !matches!(
+            top_kind,
+            "action_draft" | "setup_keep" | "discard_hand" | "discard_final"
+        ) {
+            return self.state.stack.last().unwrap().player() == seat;
+        }
+        if self.state.stack.last().unwrap().player() == seat {
+            return true;
+        }
+        let mut idx = self.state.stack.len();
+        while idx > 0 {
+            idx -= 1;
+            let f = &self.state.stack[idx];
+            if f.kind_str() != top_kind {
+                break;
+            }
+            if f.player() == seat {
+                let frame = self.state.stack.remove(idx);
+                self.state.stack.push(frame);
+                return true;
+            }
+        }
+        false
+    }
+
     fn step_by_key_json(&mut self, key_json: &str) -> PyResult<()> {
         let gd = game_data();
-        engine::step_by_key_json(&mut self.state, key_json, gd)
-            .map_err(pyo3::exceptions::PyValueError::new_err)
+        let actor = engine::to_move(&self.state);
+        let snap = PublicPreSnap::capture(&self.state, actor);
+        let matched_opt = engine::legal_options(&self.state, gd)
+            .into_iter()
+            .find(|k| k.to_canonical_json(gd) == key_json);
+        let (res, evs) = public_events::capture_public_events_ret(|| {
+            if let Some(ref opt) = matched_opt {
+                engine::step_trusted(&mut self.state, opt, gd);
+                Ok(())
+            } else {
+                engine::step_by_key_json(&mut self.state, key_json, gd)
+            }
+        });
+        res.map_err(pyo3::exceptions::PyValueError::new_err)?;
+        if let Some(ref opt) = matched_opt {
+            self.history
+                .record_public_action_snap(actor, &snap, opt, &self.state, gd);
+        }
+        for tk in &mut self.knowledge {
+            tk.observe_all(&evs);
+        }
+        Ok(())
+    }
+
+    fn pub_history<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f32>> {
+        let mut h = [0.0f32; PUB_HISTORY_DIM];
+        if !self.state.over {
+            let actor = engine::to_move(&self.state);
+            self.history.encode_for_actor(actor, &self.state, &mut h);
+        }
+        PyArray1::from_slice(py, &h)
     }
 
     fn snapshot_json(&self) -> String {
@@ -358,6 +604,8 @@ impl ParityEnv {
     fn clone_env(&self) -> Self {
         Self {
             state: self.state.clone(),
+            knowledge: self.knowledge.clone(),
+            history: self.history.clone(),
         }
     }
 
@@ -366,6 +614,8 @@ impl ParityEnv {
         let mut rng = GameRng::fast(det_seed);
         Self {
             state: determinize::determinize(&self.state, actor, &mut rng, gd),
+            knowledge: self.knowledge.clone(),
+            history: self.history.clone(),
         }
     }
 
@@ -787,6 +1037,8 @@ fn arknova_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<search_bindings::PyGumbelBatchPool>()?;
     m.add_class::<search_bindings::PyReplayBuffer>()?;
     m.add_class::<search_bindings::PyHeadToHeadRunner>()?;
+    m.add_class::<search_bindings::PyMacroSearcher>()?;
+    m.add_class::<search_bindings::PyMacroH2HRunner>()?;
     m.add_class::<ppo_bindings::PyPpoVecEnv>()?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(slice_scope, m)?)?;
@@ -804,6 +1056,11 @@ fn arknova_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bench_rollout, m)?)?;
     m.add_function(wrap_pyfunction!(bench_clone, m)?)?;
     m.add_function(wrap_pyfunction!(v17_words, m)?)?;
+    m.add_function(wrap_pyfunction!(final_card_ids, m)?)?;
+    m.add_function(wrap_pyfunction!(card_belief_tag_masks, m)?)?;
+    m.add_function(wrap_pyfunction!(pub_history_dim, m)?)?;
+    m.add_function(wrap_pyfunction!(compute_opp_next_turn_targets, m)?)?;
     m.add_function(wrap_pyfunction!(encode_v17_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(search_bindings::encode_root_determinizations, m)?)?;
     Ok(())
 }

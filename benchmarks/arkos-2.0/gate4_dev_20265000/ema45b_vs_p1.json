@@ -1,0 +1,1239 @@
+{
+  "/root/arknova-rs/runs/_ext_opps/P1_no_sp.pt": {
+    "n_deals": 2500,
+    "n_games": 5000,
+    "wins": 3315,
+    "losses": 1648,
+    "ties": 37,
+    "failed": 0,
+    "truncated": 0,
+    "win_rate": 0.6667,
+    "wr_ci95_lo": 0.6541023725981094,
+    "wr_ci95_hi": 0.6792976274018905,
+    "p_wr": 2.616333469195157e-148,
+    "paired_vp": 9.7316,
+    "se_vp": 0.3152980648908102,
+    "vp_ci95_lo": 9.113615792814013,
+    "vp_ci95_hi": 10.349584207185988,
+    "t_vp": 30.864762850257637,
+    "p_vp": 3.550321023334912e-209,
+    "audit": {
+      "avg_vp": 16.27,
+      "avg_turns": 32.27,
+      "ef": 4.0366,
+      "enc_sizes_avg": [
+        0.23,
+        3.97,
+        0.49,
+        0.69,
+        0.01
+      ],
+      "pavilion_avg": 2.48,
+      "pavilion_share": 0.218,
+      "kiosk_avg": 1.4,
+      "special_avg": 2.09,
+      "upgrade_rates": [
+        0.998,
+        0.089,
+        0.996,
+        0.962,
+        0.809
+      ],
+      "up_sponsors": 0.809,
+      "animals_avg": 9.3,
+      "sponsors_avg": 6.08,
+      "projects_avg": 3.03,
+      "greedy_share_cards": 0.1954,
+      "rhythm": {
+        "t10_appeal": 8.54,
+        "t10_cons": 0.58,
+        "bk2_turn": 12.14,
+        "bk2_appeal": 11.41,
+        "bk2_cons": 0.89,
+        "first_proj_turn": 16.04,
+        "first_upg_turn": 6.49
+      }
+    },
+    "by_map": {
+      "map0": {
+        "games": 200,
+        "wins": 123,
+        "losses": 76,
+        "ties": 1,
+        "win_rate": 0.6175,
+        "se_wr": 0.0354,
+        "vp_margin": 5.51,
+        "se_vp": 1.63,
+        "audit": {
+          "avg_vp": 13.38,
+          "avg_turns": 30.69,
+          "ef": 4.1504,
+          "enc_sizes_avg": [
+            0.64,
+            3.67,
+            0.68,
+            0.64,
+            0.01
+          ],
+          "pavilion_avg": 3.96,
+          "pavilion_share": 0.292,
+          "kiosk_avg": 1.97,
+          "special_avg": 2.01,
+          "upgrade_rates": [
+            1.0,
+            0.315,
+            1.0,
+            0.97,
+            0.615
+          ],
+          "up_sponsors": 0.615,
+          "animals_avg": 8.47,
+          "sponsors_avg": 5.21,
+          "projects_avg": 2.63,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.22,
+            "t10_cons": 0.74,
+            "bk2_turn": 13.65,
+            "bk2_appeal": 12.96,
+            "bk2_cons": 1.75,
+            "first_proj_turn": 15.87,
+            "first_upg_turn": 5.66
+          }
+        }
+      },
+      "plan1": {
+        "games": 200,
+        "wins": 138,
+        "losses": 59,
+        "ties": 3,
+        "win_rate": 0.6975,
+        "se_wr": 0.0314,
+        "vp_margin": 9.68,
+        "se_vp": 1.42,
+        "audit": {
+          "avg_vp": 16.84,
+          "avg_turns": 32.9,
+          "ef": 3.9777,
+          "enc_sizes_avg": [
+            0.12,
+            4.01,
+            0.49,
+            0.83,
+            0.01
+          ],
+          "pavilion_avg": 1.97,
+          "pavilion_share": 0.191,
+          "kiosk_avg": 0.84,
+          "special_avg": 2.04,
+          "upgrade_rates": [
+            1.0,
+            0.03,
+            1.0,
+            0.975,
+            0.9
+          ],
+          "up_sponsors": 0.9,
+          "animals_avg": 9.58,
+          "sponsors_avg": 6.03,
+          "projects_avg": 2.94,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.13,
+            "t10_cons": 0.53,
+            "bk2_turn": 11.24,
+            "bk2_appeal": 9.79,
+            "bk2_cons": 0.62,
+            "first_proj_turn": 15.96,
+            "first_upg_turn": 5.93
+          }
+        }
+      },
+      "plan10": {
+        "games": 200,
+        "wins": 151,
+        "losses": 47,
+        "ties": 2,
+        "win_rate": 0.76,
+        "se_wr": 0.0295,
+        "vp_margin": 15.06,
+        "se_vp": 1.58,
+        "audit": {
+          "avg_vp": 18.73,
+          "avg_turns": 33.28,
+          "ef": 3.9877,
+          "enc_sizes_avg": [
+            0.14,
+            4.23,
+            0.34,
+            0.57,
+            0.0
+          ],
+          "pavilion_avg": 2.29,
+          "pavilion_share": 0.213,
+          "kiosk_avg": 0.96,
+          "special_avg": 2.18,
+          "upgrade_rates": [
+            0.99,
+            0.01,
+            0.985,
+            0.94,
+            0.8
+          ],
+          "up_sponsors": 0.8,
+          "animals_avg": 11.71,
+          "sponsors_avg": 6.27,
+          "projects_avg": 3.5,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 9.12,
+            "t10_cons": 0.7,
+            "bk2_turn": 13.09,
+            "bk2_appeal": 12.88,
+            "bk2_cons": 1.17,
+            "first_proj_turn": 14.13,
+            "first_upg_turn": 7.55
+          }
+        }
+      },
+      "plan11": {
+        "games": 200,
+        "wins": 145,
+        "losses": 54,
+        "ties": 1,
+        "win_rate": 0.7275,
+        "se_wr": 0.0304,
+        "vp_margin": 13.24,
+        "se_vp": 1.45,
+        "audit": {
+          "avg_vp": 16.39,
+          "avg_turns": 34.17,
+          "ef": 3.8159,
+          "enc_sizes_avg": [
+            0.08,
+            4.71,
+            0.52,
+            0.57,
+            0.01
+          ],
+          "pavilion_avg": 2.1,
+          "pavilion_share": 0.192,
+          "kiosk_avg": 1.07,
+          "special_avg": 1.9,
+          "upgrade_rates": [
+            1.0,
+            0.055,
+            0.995,
+            1.0,
+            0.88
+          ],
+          "up_sponsors": 0.88,
+          "animals_avg": 9.59,
+          "sponsors_avg": 5.49,
+          "projects_avg": 3.56,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.95,
+            "t10_cons": 0.54,
+            "bk2_turn": 12.04,
+            "bk2_appeal": 11.12,
+            "bk2_cons": 0.85,
+            "first_proj_turn": 15.84,
+            "first_upg_turn": 6.54
+          }
+        }
+      },
+      "plan12": {
+        "games": 200,
+        "wins": 145,
+        "losses": 53,
+        "ties": 2,
+        "win_rate": 0.73,
+        "se_wr": 0.0286,
+        "vp_margin": 13.95,
+        "se_vp": 1.68,
+        "audit": {
+          "avg_vp": 17.51,
+          "avg_turns": 32.84,
+          "ef": 4.0052,
+          "enc_sizes_avg": [
+            0.06,
+            4.28,
+            0.51,
+            0.62,
+            0.01
+          ],
+          "pavilion_avg": 1.7,
+          "pavilion_share": 0.166,
+          "kiosk_avg": 1.09,
+          "special_avg": 1.95,
+          "upgrade_rates": [
+            0.995,
+            0.005,
+            0.995,
+            0.95,
+            0.655
+          ],
+          "up_sponsors": 0.655,
+          "animals_avg": 9.22,
+          "sponsors_avg": 5.93,
+          "projects_avg": 3.21,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.56,
+            "t10_cons": 0.58,
+            "bk2_turn": 11.81,
+            "bk2_appeal": 10.72,
+            "bk2_cons": 0.71,
+            "first_proj_turn": 15.44,
+            "first_upg_turn": 6.76
+          }
+        }
+      },
+      "plan13": {
+        "games": 200,
+        "wins": 112,
+        "losses": 87,
+        "ties": 1,
+        "win_rate": 0.5625,
+        "se_wr": 0.0328,
+        "vp_margin": 5.65,
+        "se_vp": 1.33,
+        "audit": {
+          "avg_vp": 16.43,
+          "avg_turns": 33.73,
+          "ef": 3.8667,
+          "enc_sizes_avg": [
+            0.97,
+            2.26,
+            0.77,
+            0.85,
+            0.01
+          ],
+          "pavilion_avg": 5.46,
+          "pavilion_share": 0.351,
+          "kiosk_avg": 2.83,
+          "special_avg": 2.4,
+          "upgrade_rates": [
+            0.995,
+            0.55,
+            0.995,
+            0.87,
+            0.42
+          ],
+          "up_sponsors": 0.42,
+          "animals_avg": 8.81,
+          "sponsors_avg": 5.99,
+          "projects_avg": 2.6,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.04,
+            "t10_cons": 0.4,
+            "bk2_turn": 12.62,
+            "bk2_appeal": 11.46,
+            "bk2_cons": 0.58,
+            "first_proj_turn": 18.75,
+            "first_upg_turn": 7.29
+          }
+        }
+      },
+      "plan14": {
+        "games": 200,
+        "wins": 153,
+        "losses": 45,
+        "ties": 2,
+        "win_rate": 0.77,
+        "se_wr": 0.0294,
+        "vp_margin": 16.94,
+        "se_vp": 1.63,
+        "audit": {
+          "avg_vp": 18.3,
+          "avg_turns": 32.7,
+          "ef": 4.046,
+          "enc_sizes_avg": [
+            0.12,
+            3.92,
+            0.36,
+            0.79,
+            0.01
+          ],
+          "pavilion_avg": 2.33,
+          "pavilion_share": 0.216,
+          "kiosk_avg": 1.1,
+          "special_avg": 2.15,
+          "upgrade_rates": [
+            1.0,
+            0.005,
+            1.0,
+            0.935,
+            0.885
+          ],
+          "up_sponsors": 0.885,
+          "animals_avg": 9.01,
+          "sponsors_avg": 7.07,
+          "projects_avg": 2.75,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.04,
+            "t10_cons": 0.42,
+            "bk2_turn": 12.91,
+            "bk2_appeal": 11.98,
+            "bk2_cons": 0.94,
+            "first_proj_turn": 16.95,
+            "first_upg_turn": 7.12
+          }
+        }
+      },
+      "plan1a": {
+        "games": 200,
+        "wins": 126,
+        "losses": 72,
+        "ties": 2,
+        "win_rate": 0.635,
+        "se_wr": 0.0311,
+        "vp_margin": 7.07,
+        "se_vp": 1.62,
+        "audit": {
+          "avg_vp": 14.75,
+          "avg_turns": 32.15,
+          "ef": 4.0053,
+          "enc_sizes_avg": [
+            0.1,
+            4.13,
+            0.43,
+            0.91,
+            0.01
+          ],
+          "pavilion_avg": 1.6,
+          "pavilion_share": 0.159,
+          "kiosk_avg": 0.88,
+          "special_avg": 2.02,
+          "upgrade_rates": [
+            0.995,
+            0.005,
+            1.0,
+            0.96,
+            0.92
+          ],
+          "up_sponsors": 0.92,
+          "animals_avg": 9.4,
+          "sponsors_avg": 5.92,
+          "projects_avg": 3.02,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.98,
+            "t10_cons": 0.58,
+            "bk2_turn": 11.22,
+            "bk2_appeal": 10.86,
+            "bk2_cons": 0.66,
+            "first_proj_turn": 15.54,
+            "first_upg_turn": 6.49
+          }
+        }
+      },
+      "plan2": {
+        "games": 200,
+        "wins": 129,
+        "losses": 69,
+        "ties": 2,
+        "win_rate": 0.65,
+        "se_wr": 0.0299,
+        "vp_margin": 9.19,
+        "se_vp": 1.45,
+        "audit": {
+          "avg_vp": 16.97,
+          "avg_turns": 31.24,
+          "ef": 4.1924,
+          "enc_sizes_avg": [
+            0.21,
+            4.33,
+            0.34,
+            0.44,
+            0.01
+          ],
+          "pavilion_avg": 1.99,
+          "pavilion_share": 0.193,
+          "kiosk_avg": 1.15,
+          "special_avg": 1.84,
+          "upgrade_rates": [
+            1.0,
+            0.01,
+            0.99,
+            0.99,
+            0.97
+          ],
+          "up_sponsors": 0.97,
+          "animals_avg": 8.78,
+          "sponsors_avg": 6.08,
+          "projects_avg": 3.27,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.01,
+            "t10_cons": 0.38,
+            "bk2_turn": 11.54,
+            "bk2_appeal": 9.75,
+            "bk2_cons": 0.47,
+            "first_proj_turn": 15.79,
+            "first_upg_turn": 6.7
+          }
+        }
+      },
+      "plan2a": {
+        "games": 200,
+        "wins": 124,
+        "losses": 74,
+        "ties": 2,
+        "win_rate": 0.625,
+        "se_wr": 0.033,
+        "vp_margin": 6.55,
+        "se_vp": 1.5,
+        "audit": {
+          "avg_vp": 15.53,
+          "avg_turns": 31.89,
+          "ef": 4.0623,
+          "enc_sizes_avg": [
+            0.29,
+            4.21,
+            0.24,
+            0.44,
+            0.01
+          ],
+          "pavilion_avg": 2.27,
+          "pavilion_share": 0.213,
+          "kiosk_avg": 1.08,
+          "special_avg": 2.1,
+          "upgrade_rates": [
+            1.0,
+            0.055,
+            1.0,
+            0.985,
+            0.91
+          ],
+          "up_sponsors": 0.91,
+          "animals_avg": 8.96,
+          "sponsors_avg": 6.5,
+          "projects_avg": 2.96,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 7.62,
+            "t10_cons": 0.47,
+            "bk2_turn": 12.07,
+            "bk2_appeal": 10.08,
+            "bk2_cons": 0.56,
+            "first_proj_turn": 16.63,
+            "first_upg_turn": 6.28
+          }
+        }
+      },
+      "plan3": {
+        "games": 200,
+        "wins": 128,
+        "losses": 69,
+        "ties": 3,
+        "win_rate": 0.6475,
+        "se_wr": 0.031,
+        "vp_margin": 6.96,
+        "se_vp": 1.46,
+        "audit": {
+          "avg_vp": 16.09,
+          "avg_turns": 31.86,
+          "ef": 4.0837,
+          "enc_sizes_avg": [
+            0.43,
+            3.9,
+            0.53,
+            0.77,
+            0.0
+          ],
+          "pavilion_avg": 3.12,
+          "pavilion_share": 0.249,
+          "kiosk_avg": 1.61,
+          "special_avg": 2.2,
+          "upgrade_rates": [
+            0.995,
+            0.19,
+            0.985,
+            0.93,
+            0.695
+          ],
+          "up_sponsors": 0.695,
+          "animals_avg": 9.44,
+          "sponsors_avg": 6.28,
+          "projects_avg": 2.88,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.37,
+            "t10_cons": 0.64,
+            "bk2_turn": 12.88,
+            "bk2_appeal": 12.75,
+            "bk2_cons": 1.1,
+            "first_proj_turn": 16.82,
+            "first_upg_turn": 6.37
+          }
+        }
+      },
+      "plan3a": {
+        "games": 200,
+        "wins": 120,
+        "losses": 78,
+        "ties": 2,
+        "win_rate": 0.605,
+        "se_wr": 0.0337,
+        "vp_margin": 5.16,
+        "se_vp": 1.51,
+        "audit": {
+          "avg_vp": 15.56,
+          "avg_turns": 31.73,
+          "ef": 4.0827,
+          "enc_sizes_avg": [
+            0.55,
+            3.77,
+            0.58,
+            0.64,
+            0.0
+          ],
+          "pavilion_avg": 3.5,
+          "pavilion_share": 0.268,
+          "kiosk_avg": 1.69,
+          "special_avg": 2.33,
+          "upgrade_rates": [
+            1.0,
+            0.265,
+            0.99,
+            0.935,
+            0.65
+          ],
+          "up_sponsors": 0.65,
+          "animals_avg": 9.53,
+          "sponsors_avg": 6.32,
+          "projects_avg": 2.75,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 9.06,
+            "t10_cons": 0.59,
+            "bk2_turn": 12.17,
+            "bk2_appeal": 12.21,
+            "bk2_cons": 0.81,
+            "first_proj_turn": 16.17,
+            "first_upg_turn": 6.25
+          }
+        }
+      },
+      "plan4": {
+        "games": 200,
+        "wins": 140,
+        "losses": 60,
+        "ties": 0,
+        "win_rate": 0.7,
+        "se_wr": 0.0318,
+        "vp_margin": 11.44,
+        "se_vp": 1.65,
+        "audit": {
+          "avg_vp": 16.22,
+          "avg_turns": 32.22,
+          "ef": 4.0422,
+          "enc_sizes_avg": [
+            0.12,
+            4.12,
+            0.45,
+            0.59,
+            0.01
+          ],
+          "pavilion_avg": 2.37,
+          "pavilion_share": 0.22,
+          "kiosk_avg": 0.99,
+          "special_avg": 2.12,
+          "upgrade_rates": [
+            1.0,
+            0.065,
+            1.0,
+            0.985,
+            0.82
+          ],
+          "up_sponsors": 0.82,
+          "animals_avg": 9.49,
+          "sponsors_avg": 5.83,
+          "projects_avg": 3.06,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.36,
+            "t10_cons": 0.62,
+            "bk2_turn": 10.87,
+            "bk2_appeal": 9.55,
+            "bk2_cons": 0.6,
+            "first_proj_turn": 15.94,
+            "first_upg_turn": 6.32
+          }
+        }
+      },
+      "plan4a": {
+        "games": 200,
+        "wins": 119,
+        "losses": 79,
+        "ties": 2,
+        "win_rate": 0.6,
+        "se_wr": 0.0316,
+        "vp_margin": 7.38,
+        "se_vp": 1.5,
+        "audit": {
+          "avg_vp": 15.24,
+          "avg_turns": 31.66,
+          "ef": 4.0829,
+          "enc_sizes_avg": [
+            0.2,
+            3.94,
+            0.43,
+            0.57,
+            0.0
+          ],
+          "pavilion_avg": 2.69,
+          "pavilion_share": 0.242,
+          "kiosk_avg": 0.98,
+          "special_avg": 2.31,
+          "upgrade_rates": [
+            1.0,
+            0.09,
+            1.0,
+            0.98,
+            0.825
+          ],
+          "up_sponsors": 0.825,
+          "animals_avg": 9.23,
+          "sponsors_avg": 6.07,
+          "projects_avg": 3.03,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.76,
+            "t10_cons": 0.6,
+            "bk2_turn": 11.35,
+            "bk2_appeal": 10.32,
+            "bk2_cons": 0.76,
+            "first_proj_turn": 15.57,
+            "first_upg_turn": 6.65
+          }
+        }
+      },
+      "plan5": {
+        "games": 200,
+        "wins": 123,
+        "losses": 75,
+        "ties": 2,
+        "win_rate": 0.62,
+        "se_wr": 0.0344,
+        "vp_margin": 8.18,
+        "se_vp": 1.48,
+        "audit": {
+          "avg_vp": 15.27,
+          "avg_turns": 32.2,
+          "ef": 4.0144,
+          "enc_sizes_avg": [
+            0.05,
+            4.17,
+            0.39,
+            0.71,
+            0.0
+          ],
+          "pavilion_avg": 2.04,
+          "pavilion_share": 0.2,
+          "kiosk_avg": 0.7,
+          "special_avg": 2.11,
+          "upgrade_rates": [
+            0.995,
+            0.005,
+            0.995,
+            0.975,
+            0.905
+          ],
+          "up_sponsors": 0.905,
+          "animals_avg": 9.37,
+          "sponsors_avg": 6.12,
+          "projects_avg": 3.08,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.56,
+            "t10_cons": 0.61,
+            "bk2_turn": 11.23,
+            "bk2_appeal": 10.4,
+            "bk2_cons": 0.72,
+            "first_proj_turn": 15.69,
+            "first_upg_turn": 6.47
+          }
+        }
+      },
+      "plan5a": {
+        "games": 200,
+        "wins": 138,
+        "losses": 60,
+        "ties": 2,
+        "win_rate": 0.695,
+        "se_wr": 0.0334,
+        "vp_margin": 11.94,
+        "se_vp": 1.46,
+        "audit": {
+          "avg_vp": 17.14,
+          "avg_turns": 31.95,
+          "ef": 4.1041,
+          "enc_sizes_avg": [
+            0.14,
+            4.01,
+            0.51,
+            0.7,
+            0.0
+          ],
+          "pavilion_avg": 2.42,
+          "pavilion_share": 0.224,
+          "kiosk_avg": 0.95,
+          "special_avg": 2.06,
+          "upgrade_rates": [
+            1.0,
+            0.035,
+            1.0,
+            0.955,
+            0.875
+          ],
+          "up_sponsors": 0.875,
+          "animals_avg": 9.18,
+          "sponsors_avg": 6.39,
+          "projects_avg": 3.13,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 9.46,
+            "t10_cons": 0.55,
+            "bk2_turn": 11.4,
+            "bk2_appeal": 11.41,
+            "bk2_cons": 0.66,
+            "first_proj_turn": 15.44,
+            "first_upg_turn": 6.57
+          }
+        }
+      },
+      "plan6": {
+        "games": 200,
+        "wins": 148,
+        "losses": 51,
+        "ties": 1,
+        "win_rate": 0.7425,
+        "se_wr": 0.0287,
+        "vp_margin": 14.64,
+        "se_vp": 1.63,
+        "audit": {
+          "avg_vp": 17.25,
+          "avg_turns": 32.12,
+          "ef": 4.0858,
+          "enc_sizes_avg": [
+            0.17,
+            4.22,
+            0.45,
+            0.64,
+            0.01
+          ],
+          "pavilion_avg": 1.72,
+          "pavilion_share": 0.171,
+          "kiosk_avg": 0.86,
+          "special_avg": 2.0,
+          "upgrade_rates": [
+            1.0,
+            0.015,
+            1.0,
+            0.985,
+            0.905
+          ],
+          "up_sponsors": 0.905,
+          "animals_avg": 9.38,
+          "sponsors_avg": 5.86,
+          "projects_avg": 3.24,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 7.78,
+            "t10_cons": 0.68,
+            "bk2_turn": 12.36,
+            "bk2_appeal": 11.47,
+            "bk2_cons": 1.0,
+            "first_proj_turn": 15.54,
+            "first_upg_turn": 5.28
+          }
+        }
+      },
+      "plan6a": {
+        "games": 200,
+        "wins": 120,
+        "losses": 79,
+        "ties": 1,
+        "win_rate": 0.6025,
+        "se_wr": 0.0326,
+        "vp_margin": 9.44,
+        "se_vp": 1.65,
+        "audit": {
+          "avg_vp": 14.78,
+          "avg_turns": 32.47,
+          "ef": 3.9666,
+          "enc_sizes_avg": [
+            0.21,
+            4.02,
+            0.45,
+            0.81,
+            0.01
+          ],
+          "pavilion_avg": 2.1,
+          "pavilion_share": 0.199,
+          "kiosk_avg": 0.89,
+          "special_avg": 2.05,
+          "upgrade_rates": [
+            1.0,
+            0.025,
+            1.0,
+            0.97,
+            0.905
+          ],
+          "up_sponsors": 0.905,
+          "animals_avg": 9.41,
+          "sponsors_avg": 5.87,
+          "projects_avg": 2.99,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.88,
+            "t10_cons": 0.61,
+            "bk2_turn": 11.66,
+            "bk2_appeal": 11.04,
+            "bk2_cons": 0.7,
+            "first_proj_turn": 16.02,
+            "first_upg_turn": 6.11
+          }
+        }
+      },
+      "plan7": {
+        "games": 200,
+        "wins": 128,
+        "losses": 70,
+        "ties": 2,
+        "win_rate": 0.645,
+        "se_wr": 0.0359,
+        "vp_margin": 8.12,
+        "se_vp": 1.69,
+        "audit": {
+          "avg_vp": 16.23,
+          "avg_turns": 31.88,
+          "ef": 4.085,
+          "enc_sizes_avg": [
+            0.3,
+            3.79,
+            0.43,
+            1.01,
+            0.01
+          ],
+          "pavilion_avg": 2.94,
+          "pavilion_share": 0.204,
+          "kiosk_avg": 3.92,
+          "special_avg": 1.96,
+          "upgrade_rates": [
+            1.0,
+            0.185,
+            0.985,
+            0.96,
+            0.72
+          ],
+          "up_sponsors": 0.72,
+          "animals_avg": 9.1,
+          "sponsors_avg": 5.87,
+          "projects_avg": 3.03,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.92,
+            "t10_cons": 0.54,
+            "bk2_turn": 11.95,
+            "bk2_appeal": 11.28,
+            "bk2_cons": 0.7,
+            "first_proj_turn": 15.89,
+            "first_upg_turn": 6.99
+          }
+        }
+      },
+      "plan7a": {
+        "games": 200,
+        "wins": 125,
+        "losses": 74,
+        "ties": 1,
+        "win_rate": 0.6275,
+        "se_wr": 0.0336,
+        "vp_margin": 5.97,
+        "se_vp": 1.53,
+        "audit": {
+          "avg_vp": 15.71,
+          "avg_turns": 32.15,
+          "ef": 4.0352,
+          "enc_sizes_avg": [
+            0.31,
+            4.05,
+            0.38,
+            0.77,
+            0.01
+          ],
+          "pavilion_avg": 2.99,
+          "pavilion_share": 0.208,
+          "kiosk_avg": 3.72,
+          "special_avg": 2.15,
+          "upgrade_rates": [
+            1.0,
+            0.175,
+            1.0,
+            0.99,
+            0.765
+          ],
+          "up_sponsors": 0.765,
+          "animals_avg": 9.27,
+          "sponsors_avg": 6.07,
+          "projects_avg": 3.0,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.22,
+            "t10_cons": 0.46,
+            "bk2_turn": 12.23,
+            "bk2_appeal": 11.05,
+            "bk2_cons": 0.65,
+            "first_proj_turn": 16.84,
+            "first_upg_turn": 5.67
+          }
+        }
+      },
+      "plan8": {
+        "games": 200,
+        "wins": 130,
+        "losses": 69,
+        "ties": 1,
+        "win_rate": 0.6525,
+        "se_wr": 0.031,
+        "vp_margin": 8.39,
+        "se_vp": 1.73,
+        "audit": {
+          "avg_vp": 16.23,
+          "avg_turns": 34.38,
+          "ef": 3.7878,
+          "enc_sizes_avg": [
+            0.1,
+            3.98,
+            0.45,
+            0.7,
+            0.0
+          ],
+          "pavilion_avg": 2.42,
+          "pavilion_share": 0.226,
+          "kiosk_avg": 0.97,
+          "special_avg": 2.06,
+          "upgrade_rates": [
+            0.995,
+            0.02,
+            1.0,
+            0.98,
+            0.92
+          ],
+          "up_sponsors": 0.92,
+          "animals_avg": 9.06,
+          "sponsors_avg": 7.51,
+          "projects_avg": 2.93,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 7.82,
+            "t10_cons": 0.47,
+            "bk2_turn": 12.99,
+            "bk2_appeal": 11.47,
+            "bk2_cons": 0.95,
+            "first_proj_turn": 17.38,
+            "first_upg_turn": 6.47
+          }
+        }
+      },
+      "plan8a": {
+        "games": 200,
+        "wins": 139,
+        "losses": 61,
+        "ties": 0,
+        "win_rate": 0.695,
+        "se_wr": 0.0325,
+        "vp_margin": 11.13,
+        "se_vp": 1.51,
+        "audit": {
+          "avg_vp": 18.14,
+          "avg_turns": 33.69,
+          "ef": 3.923,
+          "enc_sizes_avg": [
+            0.14,
+            3.94,
+            0.44,
+            0.48,
+            0.0
+          ],
+          "pavilion_avg": 2.08,
+          "pavilion_share": 0.199,
+          "kiosk_avg": 1.11,
+          "special_avg": 2.25,
+          "upgrade_rates": [
+            1.0,
+            0.01,
+            1.0,
+            0.975,
+            0.93
+          ],
+          "up_sponsors": 0.93,
+          "animals_avg": 9.28,
+          "sponsors_avg": 7.01,
+          "projects_avg": 2.96,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 7.53,
+            "t10_cons": 0.49,
+            "bk2_turn": 13.16,
+            "bk2_appeal": 11.59,
+            "bk2_cons": 1.04,
+            "first_proj_turn": 17.09,
+            "first_upg_turn": 6.0
+          }
+        }
+      },
+      "plan9": {
+        "games": 200,
+        "wins": 142,
+        "losses": 58,
+        "ties": 0,
+        "win_rate": 0.71,
+        "se_wr": 0.0311,
+        "vp_margin": 13.2,
+        "se_vp": 1.57,
+        "audit": {
+          "avg_vp": 18.3,
+          "avg_turns": 32.98,
+          "ef": 4.0114,
+          "enc_sizes_avg": [
+            0.09,
+            4.04,
+            0.54,
+            0.66,
+            0.01
+          ],
+          "pavilion_avg": 1.62,
+          "pavilion_share": 0.166,
+          "kiosk_avg": 0.81,
+          "special_avg": 2.02,
+          "upgrade_rates": [
+            1.0,
+            0.0,
+            1.0,
+            0.95,
+            0.895
+          ],
+          "up_sponsors": 0.895,
+          "animals_avg": 9.47,
+          "sponsors_avg": 6.3,
+          "projects_avg": 3.02,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 9.49,
+            "t10_cons": 0.6,
+            "bk2_turn": 12.04,
+            "bk2_appeal": 11.6,
+            "bk2_cons": 0.79,
+            "first_proj_turn": 16.62,
+            "first_upg_turn": 7.07
+          }
+        }
+      },
+      "plana": {
+        "games": 200,
+        "wins": 127,
+        "losses": 73,
+        "ties": 0,
+        "win_rate": 0.635,
+        "se_wr": 0.0325,
+        "vp_margin": 6.9,
+        "se_vp": 1.41,
+        "audit": {
+          "avg_vp": 14.59,
+          "avg_turns": 28.14,
+          "ef": 4.5705,
+          "enc_sizes_avg": [
+            0.22,
+            3.23,
+            1.23,
+            0.82,
+            0.01
+          ],
+          "pavilion_avg": 2.58,
+          "pavilion_share": 0.215,
+          "kiosk_avg": 1.99,
+          "special_avg": 1.94,
+          "upgrade_rates": [
+            1.0,
+            0.09,
+            0.995,
+            1.0,
+            0.88
+          ],
+          "up_sponsors": 0.88,
+          "animals_avg": 8.24,
+          "sponsors_avg": 4.47,
+          "projects_avg": 2.87,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 9.74,
+            "t10_cons": 0.84,
+            "bk2_turn": 14.04,
+            "bk2_appeal": 16.7,
+            "bk2_cons": 2.88,
+            "first_proj_turn": 14.51,
+            "first_upg_turn": 7.05
+          }
+        }
+      },
+      "plant1": {
+        "games": 200,
+        "wins": 142,
+        "losses": 56,
+        "ties": 2,
+        "win_rate": 0.715,
+        "se_wr": 0.0284,
+        "vp_margin": 11.59,
+        "se_vp": 1.55,
+        "audit": {
+          "avg_vp": 15.13,
+          "avg_turns": 31.82,
+          "ef": 4.0588,
+          "enc_sizes_avg": [
+            0.09,
+            4.28,
+            0.38,
+            0.68,
+            0.0
+          ],
+          "pavilion_avg": 1.77,
+          "pavilion_share": 0.176,
+          "kiosk_avg": 0.71,
+          "special_avg": 2.16,
+          "upgrade_rates": [
+            1.0,
+            0.005,
+            0.99,
+            0.905,
+            0.585
+          ],
+          "up_sponsors": 0.585,
+          "animals_avg": 9.6,
+          "sponsors_avg": 5.65,
+          "projects_avg": 3.29,
+          "greedy_share_cards": null,
+          "rhythm": {
+            "t10_appeal": 8.89,
+            "t10_cons": 0.76,
+            "bk2_turn": 11.03,
+            "bk2_appeal": 10.94,
+            "bk2_cons": 0.6,
+            "first_proj_turn": 14.67,
+            "first_upg_turn": 6.7
+          }
+        }
+      }
+    },
+    "elapsed_s": 52.71,
+    "backend": "rust_h2h",
+    "opponent": "/root/arknova-rs/runs/_ext_opps/P1_no_sp.pt",
+    "opponent_path": "/root/arknova-rs/runs/_ext_opps/P1_no_sp.pt"
+  }
+}

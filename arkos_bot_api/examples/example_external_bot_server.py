@@ -1,13 +1,13 @@
 """Minimal template showing how ANY third-party Ark Nova AI (e.g. collinfeng/ark-nova-ai)
 can expose a single HTTP endpoint (`POST /choose_action`) to play paired mirror matches
-against Arkos 1.8 / 1.9 Universal via `python -m arkos_bot_api.match_runner`.
+against Arkos 2.0 (4.5B + BeliefNet V1) or Arkos 1.9 Universal via `python -m arkos_bot_api.match_runner`.
 
 Run this example server:
   python arkos_bot_api/examples/example_external_bot_server.py --port 9000
 
-Then pit it against Arkos 1.9 Universal (paired mirror deals):
+Then pit it against Arkos 2.0 4.5B (paired mirror deals):
   python -m arkos_bot_api.match_runner \
-    --arkos-model 1.9-universal --arkos-preset high \
+    --arkos-model 2.0 --arkos-preset high \
     --external-http http://127.0.0.1:9000/choose_action \
     --external-name my-custom-ai --deals 10 --maps map0,plana
 """

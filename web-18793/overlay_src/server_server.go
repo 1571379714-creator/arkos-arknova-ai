@@ -194,7 +194,8 @@ func normalizedBotPolicy(eng, raw string) string {
 
 func isValidBotBudget(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "fast", "standard", "deep", "low", "medium", "high", "max", "ultra":
+	case "fast", "standard", "deep", "low", "medium", "high", "max", "ultra",
+		"greedy", "light", "v43_fast", "v43_pro", "v43_titan", "titan":
 		return true
 	default:
 		return false
@@ -202,11 +203,20 @@ func isValidBotBudget(raw string) bool {
 }
 
 func normalizedBotBudget(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if isValidBotBudget(s) {
-		return s
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "low", "fast", "greedy":
+		return "low"
+	case "medium", "light":
+		return "medium"
+	case "high", "standard", "v43_fast":
+		return "high"
+	case "max", "v43_pro":
+		return "max"
+	case "ultra", "deep", "v43_titan", "titan":
+		return "ultra"
+	default:
+		return "ultra"
 	}
-	return "deep"
 }
 
 func normalizedBotCompute(raw string) string {
@@ -545,15 +555,16 @@ func (w *PyWorker) PythonAdvice(code string, seat int, policy string, budget str
 	return resp.Method, resp.Command, resp.Summary, nil
 }
 
-func (w *PyWorker) PythonAnalysis(code string, seat int, names []string) (TrainingAnalysis, error) {
+func (w *PyWorker) PythonAnalysis(code string, seat int, names []string, compute string) (TrainingAnalysis, error) {
 	var resp struct {
 		Analysis TrainingAnalysis `json:"analysis"`
 	}
 	err := w.ask(map[string]any{
-		"op":    "ppo_analysis",
-		"code":  code,
-		"seat":  seat,
-		"names": names,
+		"op":      "ppo_analysis",
+		"code":    code,
+		"seat":    seat,
+		"names":   names,
+		"compute": normalizedBotCompute(compute),
 	}, &resp)
 	if err != nil {
 		return TrainingAnalysis{}, err
@@ -561,21 +572,38 @@ func (w *PyWorker) PythonAnalysis(code string, seat int, names []string) (Traini
 	return resp.Analysis, nil
 }
 
-func (w *PyWorker) PythonHint(code string, seat int, turn int, topK int) (game.Advice, error) {
+func (w *PyWorker) PythonHint(code string, seat int, turn int, topK int, budget string, compute string) (game.Advice, json.RawMessage, error) {
 	var resp struct {
-		Advice game.Advice `json:"advice"`
+		Advice   game.Advice     `json:"advice"`
+		HintMeta json.RawMessage `json:"hintMeta,omitempty"`
 	}
 	err := w.ask(map[string]any{
-		"op":   "ppo_hint",
-		"code": code,
-		"seat": seat,
-		"turn": turn,
-		"topK": topK,
+		"op":      "ppo_hint",
+		"code":    code,
+		"seat":    seat,
+		"turn":    turn,
+		"topK":    topK,
+		"budget":  normalizedBotBudget(budget),
+		"compute": normalizedBotCompute(compute),
 	}, &resp)
 	if err != nil {
-		return game.Advice{}, err
+		return game.Advice{}, nil, err
 	}
-	return resp.Advice, nil
+	return resp.Advice, resp.HintMeta, nil
+}
+
+func (w *PyWorker) PythonMatchStatistics(code string) ([]json.RawMessage, error) {
+	var resp struct {
+		Players []json.RawMessage `json:"players"`
+	}
+	err := w.ask(map[string]any{
+		"op":   "match_statistics",
+		"code": code,
+	}, &resp)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Players, nil
 }
 
 func (w *PyWorker) AiAssistStep(code string, seat int) (bool, game.Command, string, *AiAssistVisual, error) {
@@ -721,6 +749,7 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 		send(w, 200, map[string]any{
 			"ok":                true,
 			"staging":           true,
+			"backendId":         "arkos-2.0-18796",
 			"initialReputation": game.InitialReputation,
 			"reputationRuleId":  game.ReputationRuleID,
 			"rulesVersion":      game.RulesVersion,
@@ -731,18 +760,93 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 			"pythonWorkerReady": s.pyWorker != nil,
 			"defaultEngine":     s.defaultEngine,
 			"u180Ready":         s.u180Eligible != nil && s.u180Advisor != nil,
-			"features":          map[string]bool{"timeoutAI": true, "hostKick": true, "matchStatistics": true, "pythonEngine": s.pyWorker != nil},
+			"features": map[string]bool{
+				"timeoutAI":       true,
+				"hostKick":        true,
+				"matchStatistics": true,
+				"pythonEngine":    s.pyWorker != nil,
+				"arkos20":         true,
+				"learnedBelief":   true,
+				"hintBudgetLink":  true,
+			},
 		})
 	})
 	s.mux.HandleFunc("GET /api/staging-info", func(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, map[string]any{
 			"ok":                  true,
 			"staging":             true,
+			"backendId":           "arkos-2.0-18796",
 			"engines":             []string{"go", "python"},
 			"botPolicies":         map[string][]string{"go": {"go-h", "go-u180"}, "python": {"python-ppo", "python-heuristic"}},
 			"pythonNativeHExists": false,
 			"pythonWorkerReady":   s.pyWorker != nil,
 			"u180Ready":           s.u180Eligible != nil && s.u180Advisor != nil,
+			"hintSupportsBudget":  true,
+			"hintQueryParams":     []string{"budget", "compute", "topK"},
+			"activeModels": map[string]any{
+				"p2MarineDraftAll25": map[string]any{
+					"id":               "arkos-2.0-4.5b-multihead",
+					"name":             "Arkos 2.0 v4 (4.5B + CRN-RGSC) + MacroSearch v4.3 + Learned BeliefNet V1",
+					"maxSeats":         2,
+					"maps":             "all25",
+					"supportsPromo":    true,
+					"beliefFinalTemp":  0.80,
+					"hasVObs":          true,
+					"hasLearnedBelief": true,
+					"hasHipGraph":      true,
+				},
+				"universal": map[string]any{
+					"id":               "arkos-1.9-universal-600m",
+					"name":             "Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP",
+					"maxSeats":         4,
+					"maps":             "all25",
+					"hasVObs":          true,
+					"hasLearnedBelief": false,
+					"hasHipGraph":      false,
+				},
+			},
+			"budgetTiers": []map[string]any{
+				{
+					"value":        "low",
+					"aliases":      []string{"greedy", "fast"},
+					"arkos20Label": "low · 0-sim 直出 (Arkos 2.0 4.5B + V_obs)",
+					"u19Label":     "low · 无搜索 (Arkos 1.9 直出)",
+					"gpuRef":       "<0.01s/步（瞬出）",
+					"cpuRef":       "<0.1s/步（瞬出）",
+				},
+				{
+					"value":        "medium",
+					"aliases":      []string{"light", "macrofast"},
+					"arkos20Label": "medium · v4.3-Light + BeliefNet V1",
+					"u19Label":     "medium · macrofast",
+					"gpuRef":       "~0.08–0.2s/步（HIP Graph）",
+					"cpuRef":       "约 1–3s/步（可用）",
+				},
+				{
+					"value":        "high",
+					"aliases":      []string{"v43_fast", "standard"},
+					"arkos20Label": "high · v4.3-Fast + BeliefNet V1 (2.5s cap)",
+					"u19Label":     "high · macropro",
+					"gpuRef":       "~0.2–0.6s/步（HIP Graph）",
+					"cpuRef":       "约 8–18s/步",
+				},
+				{
+					"value":        "max",
+					"aliases":      []string{"v43_pro", "studentt_v64"},
+					"arkos20Label": "max · v4.3-Pro + BeliefNet V1",
+					"u19Label":     "max · studentT_v64",
+					"gpuRef":       "~0.4–1.0s/步（HIP Graph）",
+					"cpuRef":       "约 20–45s/步",
+				},
+				{
+					"value":        "ultra",
+					"aliases":      []string{"v43_titan", "titan", "deep"},
+					"arkos20Label": "ultra · v4.3-Titan + BeliefNet V1 (4.5B 旗舰)",
+					"u19Label":     "ultra · Gen4_Titan",
+					"gpuRef":       "~0.7–1.5s/步（HIP Graph）",
+					"cpuRef":       "约 35–80s/步（慢棋）",
+				},
+			},
 		})
 	})
 	s.mux.HandleFunc("GET /staging-controls.js", func(w http.ResponseWriter, r *http.Request) {
@@ -2485,7 +2589,7 @@ const stagingControlsJS = `(function () {
   var POLICY_LABELS = {
     "go-h": "go-h (legacy-full R3)",
     "go-u180": "go-u180 (map0+轮抽)",
-    "python-ppo": "python-ppo (Arkos 1.8 · MacroSearch v4.3 · Arkos 1.9 Universal 600M)",
+    "python-ppo": "python-ppo (Arkos 2.0 4.5B + MacroSearch v4.3 + BeliefNet V1 / Arkos 1.9 Universal 600M)",
     "python-heuristic": "Python 启发式 Greedy（支持推广卡）",
     "go-h-bridge": "Go H 桥接（旧房间，仅部分阶段）"
   };
@@ -3030,7 +3134,7 @@ const stagingControlsJS = `(function () {
     if (!settings) return;
     var eng = currentRoom ? (currentRoom.engine || "go") : selectedEngine;
     var pol = currentRoom ? (currentRoom.botPolicy || POLICIES[eng][0]) : selectedPolicy;
-    var nextText = "当前开局引擎：" + eng.toUpperCase() + " · 机器人：" + (POLICY_LABELS[pol] || pol) + "。双人海洋轮抽 10 图（0/A/1a–8a，含异图）自动使用 Arkos 1.8（纯 Map0 用 Map0 3B，异图与其余 9 图全部接入 Map*-Pro 1B 专精，支持 MacroSearch v4.3 / Gen4_Titan 5 档与 GPU boost / 纯CPU）；其余 2–4 人全模式接入 Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP 搜索；如需启发式可在右上「菜单」切换为 Python 启发式 Greedy。";
+    var nextText = "当前开局引擎：" + eng.toUpperCase() + " · 机器人：" + (POLICY_LABELS[pol] || pol) + "。双人海洋轮抽全 25 图标准局自动使用 Arkos 2.0 v4 (4.5B + CRN-RGSC) + MacroSearch v4.3 + Learned BeliefNet V1 (T=0.80) + 零泄密 V_obs（5 档与 GPU boost / 纯CPU）；其余 3–4 人及基础/非轮抽/和平局自动接入 Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP；如需启发式可在右上「菜单」切换为 Python 启发式 Greedy。";
     var note = document.getElementById("ark-staging-lobby-note");
     if (!note) {
       note = document.createElement("p");

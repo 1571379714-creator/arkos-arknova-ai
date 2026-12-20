@@ -2073,6 +2073,11 @@ pub struct GameState {
 
 impl GameState {
     #[inline]
+    pub const fn n_players(&self) -> usize {
+        N_PLAYERS
+    }
+
+    #[inline]
     pub fn map_id_for(&self, seat: u8) -> MapId {
         self.seat_maps[seat as usize]
     }

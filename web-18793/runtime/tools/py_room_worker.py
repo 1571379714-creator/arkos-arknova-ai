@@ -38,6 +38,7 @@ def _default_oracle_root() -> Path:
 
 
 RESEARCH_ROOT = _default_oracle_root()
+# Prefer web-18793/runtime (Parity-patched arknova) ahead of frozen oracle fallback
 for _p in (str(RESEARCH_ROOT), str(ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -53,32 +54,85 @@ _LEGACY_ROCM_SH = (
 )
 ROCM_ENV_SH = Path(os.environ.get("ARKNOVA_ROCM_ENV_SH", str(_LEGACY_ROCM_SH)))
 
+# Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC, arkos_2.0_4.5b_multihead.pt, encode_version=18, max_seats=2, v19_map_features=True)
+# + MacroSearch v4.3 + Learned BeliefNet V1 (17-way BeliefFinal T=0.80 min_turn=10 + 16-way BeliefHand beta=0.35, s2=False) + Zero-Leak V_obs:
+# scoped to 2-player Marine Worlds Action Draft across ALL 25 maps (symmetric & asymmetric matchups, with or without promo packs).
+ARKOS_20_DIR = Path(
+    os.environ.get("ARKNOVA_ARKOS20_DIR", str(REPO_ROOT / "models" / "arkos-2.0"))
+)
+ARKOS_20_CHECKPOINT = Path(
+    os.environ.get(
+        "ARKNOVA_ARKOS20_CKPT",
+        str(ARKOS_20_DIR / "arkos_2.0_4.5b_multihead.pt"),
+    )
+)
+ARKOS_20_WSL_CHECKPOINT = os.environ.get(
+    "ARKNOVA_ARKOS20_WSL_CKPT",
+    str(ARKOS_20_CHECKPOINT),
+)
+ARKOS_20_SENTINEL_PATH = Path("__arkos20_45b_multihead__")
+WSL_ARKOS20_SCRIPT = Path(__file__).resolve().parent / "py_arkos20_wsl_worker.py"
+ARKOS_20_MAPS: frozenset[str] = frozenset({
+    "map0", "plana",
+    "plan1a", "plan2a", "plan3a", "plan4a", "plan5a", "plan6a", "plan7a", "plan8a",
+    "plan1", "plan2", "plan3", "plan4", "plan5", "plan6", "plan7", "plan8",
+    "plant1", "plan9", "plan10", "plan11", "plan12", "plan13", "plan14",
+})
+
 # Arkos 1.9 Universal 600M (18.73M EMA, encode_version=18, max_seats=4, assume_full_seats=False, calibrated zero-leak V_obs)
 # + MacroSearch v4.3 (2P) / v4.3-MP (3P/4P):
-# universal AI across all non-Arkos-1.8 2-4p / base / marine / draft / peaceful / promo-card / 25-map rooms (native GPU/CPU or WSL2).
+# universal AI across all non-Arkos-2.0 rooms (3P/4P all modes, plus 2P base / no-draft / peaceful).
 ARKOS_19_DIR = Path(
     os.environ.get("ARKNOVA_ARKOS19_DIR", str(REPO_ROOT / "models" / "arkos-1.9"))
 )
 ARKOS_19_UNIVERSAL_600M = ARKOS_19_DIR / "arkos_1.9_universal_600m.pt"
 WSL_U19_SCRIPT = Path(__file__).resolve().parent / "py_u19_wsl_worker.py"
 
-# Legacy Arkos 1.6 Universal 289M (v16, retained as backward-compatible checkpoint constant only).
-PPO_289M_CHECKPOINT = (
-    RESEARCH_EXPERIMENTS_DIR
-    / "py-20m-mix25-u24k-cont-fp32-20261125" / "ema_289M.pt"
-)
-ARKOS_16_UNIVERSAL_289M = PPO_289M_CHECKPOINT
 
-# Arkos 1.8 (M4 10.9M, encode_version=18, Policy + V_world + calibrated V_obs)
-# + MacroSearch v4.3 (Gen4_Titan / StudentT_V64 / MacroPro / MacroFast / Direct):
-# scoped to 2-player Marine Worlds Action Draft across all 10 tournament maps (0 / A / 1a–8a, including asymmetric matchups).
-ARKOS_18_DIR = Path(
-    os.environ.get("ARKNOVA_ARKOS18_DIR", str(REPO_ROOT / "models" / "arkos-1.8"))
-)
+def _default_rs_v20_roots() -> tuple[Path, Path]:
+    repo = Path(
+        os.environ.get("ARKNOVA_RS_V20_ROOT")
+        or os.environ.get("ARKOS_RS_V20_REPO")
+        or str(REPO_ROOT / "arknova-rs")
+    ).expanduser().resolve()
+    env_pkg = os.environ.get("ARKNOVA_RS_V20_PKG") or os.environ.get("ARKOS_RS_V20_PKG")
+    if env_pkg:
+        return repo, Path(env_pkg).expanduser().resolve()
+    for sub in ("py_ext", "pylibs", "py_pkg"):
+        if (repo / sub).is_dir():
+            return repo, (repo / sub).resolve()
+    return repo, (repo / "py_ext").resolve()
+
+
+def _default_rs_v19_roots() -> tuple[Path, Path]:
+    repo = Path(
+        os.environ.get("ARKNOVA_RS_U19_V43_ROOT")
+        or os.environ.get("ARKOS_RS_V19_REPO")
+        or str(REPO_ROOT / "macro-search" / "v43-mp")
+    ).expanduser().resolve()
+    env_pkg = (
+        os.environ.get("ARKNOVA_RS_U19_V43_PKG")
+        or os.environ.get("ARKOS_RS_V19_PKG")
+        or os.environ.get("ARKOS_RS_PKG")
+    )
+    if env_pkg:
+        return repo, Path(env_pkg).expanduser().resolve()
+    for sub in ("pylibs", "py_pkg"):
+        if (repo / sub).is_dir():
+            return repo, (repo / sub).resolve()
+    return repo, (repo / "pylibs").resolve()
+
+
+RS_V20_REPO_ROOT, RS_V20_PKG_ROOT = _default_rs_v20_roots()
+RS_V19_REPO_ROOT, RS_V19_PKG_ROOT = _default_rs_v19_roots()
+
+# Legacy backward-compatible constants retained only so older references do not break imports
+PPO_289M_CHECKPOINT = RESEARCH_EXPERIMENTS_DIR / "py-20m-mix25-u24k-cont-fp32-20261125" / "ema_289M.pt"
+ARKOS_16_UNIVERSAL_289M = PPO_289M_CHECKPOINT
+ARKOS_18_DIR = REPO_ROOT / "models" / "arkos-1.8"
 ARKOS_18_OMNI_3B = ARKOS_18_DIR / "arkos_1.8_omni_3b.pt"
 ARKOS_18_MAP0_3B = ARKOS_18_DIR / "arkos_1.8_map0_3b.pt"
 ARKOS_18_MAP0_PRO_1B = ARKOS_18_DIR / "arkos_1.8_map0_pro_1b.pt"
-# Python map_name -> (filename_slug, display_label) for the 10 Arkos 1.8 tournament maps
 ARKOS_18_MAPS: dict[str, tuple[str, str]] = {
     "map0": ("map0", "Map0"),
     "plana": ("mapa", "MapA"),
@@ -91,49 +145,14 @@ ARKOS_18_MAPS: dict[str, tuple[str, str]] = {
     "plan7a": ("map7a", "Map7A"),
     "plan8a": ("map8a", "Map8A"),
 }
-# Backward-compatible aliases (Map0 uses Arkos 1.8 Map0 3B, M3v3 + calibrated V_obs)
-PPO_3000M_CHECKPOINT = ARKOS_18_MAP0_3B if ARKOS_18_MAP0_3B.is_file() else ARKOS_18_OMNI_3B
-PPO_2000M_CHECKPOINT = PPO_3000M_CHECKPOINT
-PPO_1400M_CHECKPOINT = PPO_3000M_CHECKPOINT
-
-
-def _default_rs_repo_root() -> Path:
-    for env_key in ("ARKNOVA_RS_U19_V43_ROOT", "ARKNOVA_RS_ROOT"):
-        val = os.environ.get(env_key)
-        if val:
-            return Path(val).expanduser().resolve()
-    bundled = REPO_ROOT / "macro-search" / "v43-mp"
-    if bundled.is_dir():
-        return bundled
-    if len(ROOT.parents) > 2:
-        legacy = ROOT.parents[2] / "research" / "arknova-rs"
-        if legacy.is_dir():
-            return legacy
-    return bundled
-
-
-def _default_rs_pkg_root(rs_repo: Path) -> Path:
-    for env_key in ("ARKNOVA_RS_U19_V43_PKG", "ARKNOVA_RS_V43_PKG", "ARKNOVA_RS_V41_PKG", "ARKOS_RS_PKG"):
-        val = os.environ.get(env_key)
-        if val:
-            return Path(val).expanduser().resolve()
-    for sub in ("pylibs", "py_pkg"):
-        cand = rs_repo / sub
-        if cand.is_dir():
-            return cand
-    return rs_repo / "pylibs"
-
-
-RS_REPO_ROOT = _default_rs_repo_root()
-RS_PKG_ROOT = _default_rs_pkg_root(RS_REPO_ROOT)
-WSL_GEN4TITAN_SCRIPT = Path(__file__).resolve().parent / "py_gen4titan_wsl_worker.py"
-# Legacy Arkos 1.7 Map0 286M (v17 + SearchV2) checkpoint reference (retained for unit-test backward compatibility).
-PPO_286M_CHECKPOINT = (
-    RESEARCH_EXPERIMENTS_DIR
-    / "cloud_phase0_v17_20261203" / "ema_286M.pt"
-)
+PPO_3000M_CHECKPOINT = ARKOS_20_CHECKPOINT
+PPO_2000M_CHECKPOINT = ARKOS_20_CHECKPOINT
+PPO_1400M_CHECKPOINT = ARKOS_20_CHECKPOINT
+RS_REPO_ROOT = RS_V20_REPO_ROOT
+WSL_GEN4TITAN_SCRIPT = WSL_ARKOS20_SCRIPT
+PPO_286M_CHECKPOINT = RESEARCH_EXPERIMENTS_DIR / "cloud_phase0_v17_20261203" / "ema_286M.pt"
 ARKOS_17_MAP0_286M = PPO_286M_CHECKPOINT
-WSL_U286M_SCRIPT = Path(__file__).resolve().parent / "py_u286m_wsl_worker.py"
+WSL_U286M_SCRIPT = WSL_U19_SCRIPT
 WSL_PY_BIN = os.environ.get("ARKNOVA_WSL_PY_BIN", "/root/arknova-ppo/venv/bin/python")
 U286M_IDLE_TIMEOUT_SECONDS = 150.0
 
@@ -185,6 +204,38 @@ DEFAULT_CUBE_BONUSES = [
     "money_12",
     "x_3",
 ]
+
+_PROJECT_CUBE_LABELS_ZH: dict[str, str] = {
+    "snap": "精选 1 张展示区卡牌",
+    "free_standard_2": "免费建造 2 格标准饲养区",
+    "income_money_5": "收入 +5 钱币（以后每次休息再领）",
+    "income_conservation_1": "收入 +1 保护点数（以后每次休息再领）",
+    "worker_1": "解锁 1 名协会事务员",
+    "money_12": "立即获得 12 钱币",
+    "x_3": "立即获得 3 个 X 标记",
+    "adaptation_3": "适应 3（弃牌换新牌）",
+    "animal_magnet": "动物吸引（拿取展示区全部动物牌）",
+    "conservation_1": "立即获得 1 保护点数",
+    "determination_1": "立即执行 1 次果断额外行动",
+    "free_special_enclosure": "免费建造 1 座爬行馆或鸟禽馆",
+    "income_clever_2": "机灵 2（以后每次休息再领）",
+    "income_free_person_sponsor": "免费打出 1 张人物赞助商（以后每次休息再领）",
+    "income_marketing": "营销打赞助商（以后每次休息再领）",
+    "income_pouch_2": "育儿袋 2（以后每次休息再领）",
+    "income_sawing_1": "削减空饲养区（以后每次休息再领）",
+    "income_take_card_and_unlock_discard_boost": "声望范围取牌并永久解锁弃牌增强（以后每次休息再领）",
+    "partner_zoo_1": "立即领取 1 个合作动物园",
+    "remove_continent_marker": "移除 1 个合格洲区标记并领奖",
+    "reputation_2": "立即获得 2 声望",
+    "reputation_3": "立即获得 3 声望",
+    "university_1": "立即领取 1 所大学",
+    "upgrade_action_1": "立即升级 1 张行动卡",
+}
+
+
+def _project_cube_label_zh(cid_cube: str) -> str:
+    base = str(cid_cube).split("#", 1)[0]
+    return _PROJECT_CUBE_LABELS_ZH.get(base, str(cid_cube))
 
 
 @lru_cache(maxsize=1)
@@ -1230,7 +1281,7 @@ def _pending_and_resolution(st: S.State) -> tuple[str, int, list[dict[str, Any]]
             opts = engine.legal_options(st)
             input_obj = {"kind": "archeologistBonus", "source": "archaeologist_bonus", "cards": [f"{o.key[1][0][0]},{o.key[1][0][1]}" for o in opts if o.key[0] == "copy_uncovered_bonus"], "count": 1}
         elif fkind == "ab_snap":
-            if top.data.get("can_replenish"):
+            if top.data.get("can_replenish") and not top.data.get("_ui_skip_replenish"):
                 input_obj = {"kind": "snapRefill", "source": "ab_snap", "count": 1}
             else:
                 input_obj = {"kind": "snap", "source": "ab_snap", "count": int(top.data.get("left", 1))}
@@ -1419,6 +1470,17 @@ def _advance_turn_num(prev_turn: int, prev_st: S.State, next_st: S.State) -> int
     return prev_turn
 
 
+def _projected_final_left(st: S.State) -> int:
+    """Return remaining final turns (including the current active turn), matching Go `State.FinalLeft`."""
+    if st.end_by is None or st.final_turns is None:
+        return -1
+    if st.over or any(fr.kind == "final_scoring" for fr in st.stack):
+        return 0
+    if any(fr.kind == "next_turn" for fr in st.stack):
+        return max(0, int(st.final_turns))
+    return max(1, int(st.final_turns) + 1)
+
+
 def synthesize_go_state(
     st: S.State,
     names: list[str],
@@ -1603,7 +1665,7 @@ def synthesize_go_state(
     else:
         donations_arr = []
     break_limit = int(T.BREAK_TRACK.get(st.n, 9))
-    final_left = -1 if st.final_turns is None else int(st.final_turns)
+    final_left = _projected_final_left(st)
     revealed_out: list[str] = []
     if st.stack and st.stack[-1].kind in ("ab_hunter", "ab_pick"):
         if redact_for is None or st.stack[-1].player == redact_for:
@@ -2038,10 +2100,10 @@ def _apply_subframe_once(st: S.State, seat: int, cmd: dict[str, Any], *, step=en
     if kind == "ab_snap":
         if choice == "refill":
             opt = next((o for o in opts if o.key == ("replenish",)), None)
-        elif choice == "skip" and top.data.get("can_replenish"):
-            # Skip replenishing only: keep the remaining snap pick(s) instead of popping ab_snap
-            top.data["can_replenish"] = False
-            st.cached_options = None
+        elif choice == "skip" and top.data.get("can_replenish") and not top.data.get("_ui_skip_replenish"):
+            # Skip replenishing UI prompt only without mutating engine `can_replenish`
+            # (keeps `engine.legal_options` 100% bit-exact with Rust `ParityEnv`).
+            top.data["_ui_skip_replenish"] = True
             return True
         elif choice == "skip":
             opt = next((o for o in opts if o.key[0] in ("skip", "done")), None)
@@ -2269,10 +2331,19 @@ def _apply_subframe_once(st: S.State, seat: int, cmd: dict[str, Any], *, step=en
             return True
 
     if kind in ("sponsors_extra_before", "sponsors_extra_after"):
+        auto_money = (kind == "sponsors_extra_before") and bool(top.data.get("_ui_auto_money"))
+
+        def _maybe_auto_break() -> None:
+            if auto_money and not st.over and st.stack and st.stack[-1].kind == "act_sponsors" and st.stack[-1].player == seat:
+                brk = next((o for o in engine.legal_options(st) if o.key == ("break",)), None)
+                if brk is not None:
+                    step(st, brk)
+
         if choice == "skip":
             opt = next((o for o in opts if o.key[0] == "skip"), None)
             if opt is not None:
                 step(st, opt)
+                _maybe_auto_break()
                 return True
         variant = int(top.data.get("variant", 0))
         if variant == 1:
@@ -2286,6 +2357,7 @@ def _apply_subframe_once(st: S.State, seat: int, cmd: dict[str, Any], *, step=en
             opt = next((o for o in opts if o.key == want), None) if want else None
             if opt is not None:
                 step(st, opt)
+                _maybe_auto_break()
                 return True
         elif variant == 3 and discard_arg:
             disc = discard_arg[0]
@@ -2293,6 +2365,7 @@ def _apply_subframe_once(st: S.State, seat: int, cmd: dict[str, Any], *, step=en
             opt = next((o for o in opts if o.key == (want_verb, disc)), None)
             if opt is not None:
                 step(st, opt)
+                _maybe_auto_break()
                 return True
         elif variant == 4 and discard_arg:
             disc = discard_arg[0]
@@ -2301,16 +2374,19 @@ def _apply_subframe_once(st: S.State, seat: int, cmd: dict[str, Any], *, step=en
                 if opt is not None:
                     step(st, opt)
                     _apply_sponsor_building_if_present(st, seat, cmd, step=step)
+                    _maybe_auto_break()
                     return True
             elif slots_arg:
                 opt = next((o for o in opts if o.key == ("sponsor_discard_snap", disc, int(slots_arg[0]))), None)
                 if opt is not None:
                     step(st, opt)
+                    _maybe_auto_break()
                     return True
             else:
                 opt = next((o for o in opts if o.key == ("sponsor_discard_snap", disc)), None)
                 if opt is not None:
                     step(st, opt)
+                    _maybe_auto_break()
                     return True
         raise ValueError("当前不满足该赞助商变体额外效果的执行条件（请检查钱币、X 标记、手牌或展示区目标）")
 
@@ -2737,7 +2813,7 @@ def _apply_subframe_once(st: S.State, seat: int, cmd: dict[str, Any], *, step=en
                             raise ValueError("当前没有可打出的赞助商牌，请选择获取钱币或跳过")
                         step(st, sm_opt)
                     if mode == "money" and not st.over and st.stack and st.stack[-1].kind == "sponsors_extra_before" and st.stack[-1].player == seat:
-                        st.stack[-1].data["mode"] = "money"
+                        st.stack[-1].data["_ui_auto_money"] = True
                     if mode == "money" and not st.over and st.stack and st.stack[-1].kind == "act_sponsors" and st.stack[-1].player == seat:
                         _apply_subframe_once(st, seat, cmd, step=step)
                 if mode == "snap" and slots_arg and not st.over and st.stack and st.stack[-1].kind == "act_cards" and st.stack[-1].player == seat:
@@ -2896,7 +2972,7 @@ def _apply_subframe_once(st: S.State, seat: int, cmd: dict[str, Any], *, step=en
                         raise ValueError("当前没有可打出的赞助商牌，请选择获取钱币或放弃剩余次数")
                     step(st, sm_opt)
                 if mode == "money" and not st.over and st.stack and st.stack[-1].kind == "sponsors_extra_before" and st.stack[-1].player == seat:
-                    st.stack[-1].data["mode"] = "money"
+                    st.stack[-1].data["_ui_auto_money"] = True
                 if not st.over and st.stack and st.stack[-1].kind == "act_sponsors" and st.stack[-1].player == seat and mode == "money":
                     _apply_subframe_once(st, seat, cmd, step=step)
             if mode == "snap" and slots_arg and not st.over and st.stack and st.stack[-1].kind == "act_cards" and st.stack[-1].player == seat:
@@ -3062,7 +3138,7 @@ def translate_and_step(st: S.State, seat: int, cmd: dict[str, Any], *, step=engi
         step(st, opt)
 
         if act == "sponsors" and mode == "money" and st.stack and st.stack[-1].kind == "sponsors_extra_before" and st.stack[-1].player == seat:
-            st.stack[-1].data["mode"] = "money"
+            st.stack[-1].data["_ui_auto_money"] = True
 
         if act == "sponsors" and not mode and st.stack and st.stack[-1].kind == "sponsors_mode" and st.stack[-1].player == seat:
             sm_opts = engine.legal_options(st)
@@ -3191,15 +3267,18 @@ class _U286MWSLClient:
 
     def __init__(
         self,
-        ckpt: Path,
+        ckpt: Path | str,
         idle_timeout: float | None = None,
         *,
         script: Path | None = None,
         device: str = "cuda",
         extra_cli_args: tuple[str, ...] = (),
         label: str = "WSL 引擎",
+        wsl_ckpt: str | None = None,
+        custom_pythonpath: str | None = None,
     ):
-        self.ckpt = ckpt.resolve()
+        self.wsl_ckpt = str(wsl_ckpt) if wsl_ckpt else (str(ckpt) if isinstance(ckpt, str) and ckpt.startswith("/") else None)
+        self.ckpt = ckpt.resolve() if (not self.wsl_ckpt and isinstance(ckpt, Path)) else (Path(ckpt).resolve() if not self.wsl_ckpt else None)
         if idle_timeout is None:
             idle_timeout = float(os.environ.get("ARKNOVA_U286M_IDLE_SECONDS", U286M_IDLE_TIMEOUT_SECONDS))
         self.idle_timeout = max(0.0, float(idle_timeout))
@@ -3207,6 +3286,7 @@ class _U286MWSLClient:
         self.device = "cpu" if str(device).lower() == "cpu" else "cuda"
         self.extra_cli_args = tuple(extra_cli_args)
         self.label = label
+        self.custom_pythonpath = custom_pythonpath
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
         self._idle_timer: threading.Timer | None = None
@@ -3247,7 +3327,7 @@ class _U286MWSLClient:
         self._cancel_idle_timer_locked()
         if self._proc is not None and self._proc.poll() is None:
             return
-        if not self.ckpt.is_file():
+        if not self.wsl_ckpt and (self.ckpt is None or not self.ckpt.is_file()):
             raise FileNotFoundError(f"缺少模型权重: {self.ckpt}")
         if not self.script.is_file():
             raise FileNotFoundError(f"缺少搜索端脚本: {self.script}")
@@ -3256,12 +3336,15 @@ class _U286MWSLClient:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         eff_device = _resolve_worker_device(self.device)
         if _use_native_worker():
+            ckpt_str = self.wsl_ckpt if self.wsl_ckpt else str(self.ckpt)
+            if not Path(ckpt_str).is_file():
+                raise FileNotFoundError(f"缺少模型权重: {ckpt_str}")
             cmd_list = [
                 sys.executable,
                 "-u",
                 str(self.script),
                 "--checkpoint",
-                str(self.ckpt),
+                ckpt_str,
                 "--device",
                 eff_device,
             ]
@@ -3277,9 +3360,13 @@ class _U286MWSLClient:
             if eff_device == "cpu":
                 child_env["HIP_VISIBLE_DEVICES"] = "-1"
                 child_env["CUDA_VISIBLE_DEVICES"] = ""
-            extra_pp = [str(RESEARCH_ROOT), str(RS_REPO_ROOT), str(RS_PKG_ROOT)]
-            cur_pp = child_env.get("PYTHONPATH", "")
-            child_env["PYTHONPATH"] = os.pathsep.join(extra_pp + ([cur_pp] if cur_pp else []))
+            if self.custom_pythonpath:
+                cur_pp = child_env.get("PYTHONPATH", "")
+                child_env["PYTHONPATH"] = self.custom_pythonpath + (os.pathsep + cur_pp if cur_pp else "")
+            else:
+                extra_pp = [str(RESEARCH_ROOT), str(RS_V19_REPO_ROOT), str(RS_V19_PKG_ROOT)]
+                cur_pp = child_env.get("PYTHONPATH", "")
+                child_env["PYTHONPATH"] = os.pathsep.join(extra_pp + ([cur_pp] if cur_pp else []))
             proc = subprocess.Popen(
                 cmd_list,
                 stdin=subprocess.PIPE,
@@ -3295,7 +3382,7 @@ class _U286MWSLClient:
         else:
             wsl_repo = _win_to_wsl_path(RESEARCH_ROOT)
             wsl_script = _win_to_wsl_path(self.script)
-            wsl_ckpt = _win_to_wsl_path(self.ckpt)
+            wsl_ckpt = self.wsl_ckpt if self.wsl_ckpt else _win_to_wsl_path(self.ckpt)  # type: ignore[arg-type]
             wsl_rocm = _win_to_wsl_path(ROCM_ENV_SH)
             prefix = f"source {shlex.quote(wsl_rocm)} && "
             if eff_device == "cpu":
@@ -3304,10 +3391,11 @@ class _U286MWSLClient:
                 cli_tail = " ".join(shlex.quote(a) for a in self.extra_cli_args)
             else:
                 cli_tail = f"--repo {shlex.quote(wsl_repo)} --workers 8"
+            py_path = self.custom_pythonpath if self.custom_pythonpath else wsl_repo
             cmd_str = (
                 f"{prefix}"
                 f"export ARKNOVA_FASTFORWARD=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 && "
-                f"export PYTHONPATH={shlex.quote(wsl_repo)} && "
+                f"export PYTHONPATH={shlex.quote(py_path)} && "
                 f"exec {shlex.quote(WSL_PY_BIN)} -u {shlex.quote(wsl_script)} "
                 f"--checkpoint {shlex.quote(wsl_ckpt)} --device {shlex.quote(eff_device)} {cli_tail}"
             )
@@ -3454,6 +3542,37 @@ class _U286MWSLBotAdapter:
         val = float(resp.get("val", 0.0))
         return torch.tensor(probs, dtype=torch.float32), val
 
+    def probabilities_batch(self, items: list[tuple[S.State, list[S.Option]]]) -> list[tuple[list[float], float]]:
+        if not items:
+            return []
+        wire_items: list[dict[str, str]] = []
+        for state, options in items:
+            st_wire = S.clone(state)
+            st_wire.log = None
+            st_wire.ledger = None
+            st_wire.cached_options = None
+            st_wire._cached_legal = None
+            caller_keys = [o.key for o in options]
+            wire_items.append({
+                "state_b64": base64.b64encode(pickle.dumps(st_wire)).decode("ascii"),
+                "caller_keys_b64": base64.b64encode(pickle.dumps(caller_keys)).decode("ascii"),
+            })
+        try:
+            resp = self.client.ask({"op": "batch_choose", "items": wire_items})
+            res_list = resp.get("results")
+            if isinstance(res_list, list) and len(res_list) == len(items):
+                return [
+                    ([float(x) for x in r.get("probs") or []], float(r.get("val", 0.0)))
+                    for r in res_list
+                ]
+        except Exception:
+            pass
+        out: list[tuple[list[float], float]] = []
+        for state, options in items:
+            probs, val = self.probabilities(state, options)
+            out.append(([float(x) for x in probs.tolist()], float(val)))
+        return out
+
     def search_probabilities(self, state: S.State, options: list[S.Option]):
         import torch
 
@@ -3510,11 +3629,16 @@ def _canonical_rust_history(
 _GEN4_PRESET_MAP = {
     "low": "low",
     "fast": "low",
+    "none": "low",
     "medium": "medium",
+    "macrofast": "medium",
     "high": "high",
     "standard": "high",
+    "macropro": "high",
     "max": "max",
+    "studentt_v64": "max",
     "ultra": "ultra",
+    "gen4_titan": "ultra",
     "deep": "ultra",
 }
 
@@ -3583,7 +3707,7 @@ class _Gen4TitanWSLBotAdapter:
             "op": "choose",
             "code": str(room_code or ""),
             "seed": raw_seed,
-            "checkpoint": _path_for_worker(self.ckpt),
+            "checkpoint": _win_to_wsl_path(self.ckpt),
             "map_name": seat_maps[0],
             "seat_maps": seat_maps,
             "promo_packs": list(room.get("options", {}).get("promoPacks") or ()),
@@ -3606,21 +3730,149 @@ class _Gen4TitanWSLBotAdapter:
         return torch.tensor(probs, dtype=torch.float32), float(resp.get("val", 0.0))
 
 
-_U19_PRESET_MAP = {
+_ARKOS20_PRESET_MAP = {
     "low": "low",
     "fast": "low",
+    "none": "low",
+    "greedy": "low",
     "medium": "medium",
     "light": "medium",
+    "macrofast": "medium",
     "high": "high",
     "standard": "high",
-    "max": "ultra",
+    "macropro": "high",
+    "v43_fast": "high",
+    "max": "max",
+    "studentt_v64": "max",
+    "v43_pro": "max",
     "ultra": "ultra",
+    "gen4_titan": "ultra",
     "deep": "ultra",
+    "v43_titan": "ultra",
+    "titan": "ultra",
 }
 
 
-class _U19WSLBotAdapter(_U286MWSLBotAdapter):
-    """Adapter for Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP on WSL2 GPU/CPU with ParityEnv sync."""
+class _Arkos20WSLBotAdapter:
+    """Adapter for Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC) + MacroSearch v4.3 + Learned BeliefNet V1 + V_obs + ROCm HIP Graph."""
+
+    def __init__(self, gpu_client: _U286MWSLClient, cpu_client: _U286MWSLClient):
+        self.gpu_client = gpu_client
+        self.cpu_client = cpu_client
+        self.soft_budget = 5.0
+        self.last_fallback_reason: str = ""
+
+    def _client_for(self, compute: str) -> _U286MWSLClient:
+        return self.cpu_client if str(compute or "gpu").strip().lower() == "cpu" else self.gpu_client
+
+    def _fallback_probabilities(
+        self,
+        state: S.State,
+        options: list[S.Option],
+        *,
+        compute: str = "cpu",
+        reason: str = "",
+        room_code: str = "",
+    ):
+        import torch
+
+        if reason:
+            sys.stderr.write(
+                f"[Arkos20 fallback] room={room_code or '-'} actor={state.stack[-1].player if state.stack else -1} "
+                f"reason={reason} -> delegating to Arkos 1.9 Universal direct Python encoder\n"
+            )
+            sys.stderr.flush()
+        # Tier-1 safety net: Arkos 1.9 Universal 600M encodes Python `S.State` directly (ZERO ParityEnv dependency).
+        try:
+            u19_bot = _load_ppo_bot_from_path(ARKOS_19_UNIVERSAL_600M, compute=compute)
+            probs, val = u19_bot.probabilities(state, options)
+            if len(probs) == len(options):
+                return probs, float(val)
+        except Exception as fb_exc:
+            sys.stderr.write(f"[Arkos20 fallback] Arkos 1.9 fallback failed: {fb_exc} -> delegating to GreedyBot\n")
+            sys.stderr.flush()
+        # Tier-2 safety net: deterministic GreedyBot heuristic (NEVER blind uniform / pyopt:0).
+        n = len(options)
+        if n <= 1:
+            return torch.ones((n,), dtype=torch.float32), 0.0
+        try:
+            from arknova.bot import GreedyBot
+
+            rng = random.Random(f"arkos20-fb:{room_code}:{len(state.deck)}:{state.stack[-1].player if state.stack else 0}")
+            choice = GreedyBot().choose(state, rng)
+            best_idx = next((i for i, o in enumerate(options) if o.key == choice.key), 0)
+            arr = [0.05 / max(1, n - 1)] * n
+            arr[best_idx] = 0.95
+            return torch.tensor(arr, dtype=torch.float32), 0.0
+        except Exception:
+            return torch.full((n,), 1.0 / max(1, n), dtype=torch.float32), 0.0
+
+    def search_detailed(
+        self,
+        state: S.State,
+        options: list[S.Option],
+        *,
+        room_code: str = "",
+        room: dict[str, Any] | None = None,
+        preset: str | None = None,
+        compute: str = "gpu",
+    ) -> dict[str, Any] | None:
+        self.last_fallback_reason = ""
+        if room is None or "rust_steps" not in room:
+            self.last_fallback_reason = "missing room/rust_steps history"
+            return None
+        raw_preset = str(preset or "ultra").strip().lower()
+        norm_preset = _ARKOS20_PRESET_MAP.get(raw_preset, "ultra")
+        comp_mode = "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu"
+        actor = int(state.stack[-1].player) if state.stack else 0
+        raw_steps = room["rust_steps"][-1]
+        history_steps = [[int(s), str(k)] for (_tag, s, k) in raw_steps]
+        caller_keys = [json.dumps(_json_safe(o.key), separators=(",", ":"), ensure_ascii=False) for o in options]
+        raw_seed = int(room.get("seed") or 0)
+        det_seed = (20261300 ^ ((raw_seed * 131 + len(history_steps)) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
+        seat_maps = [
+            state.map_name_for(0) if hasattr(state, "map_name_for") else "map0",
+            state.map_name_for(1) if hasattr(state, "map_name_for") else "map0",
+        ]
+        promo_packs = list(room.get("options", {}).get("promoPacks") or ())
+        merge_eff = bool(getattr(state, "merge_effect_choices", False))
+        client = self._client_for(comp_mode)
+        resp = client.ask({
+            "op": "macro_choose",
+            "code": str(room_code or ""),
+            "seed": raw_seed,
+            "map_name": seat_maps[0],
+            "seat_maps": seat_maps,
+            "promo_packs": promo_packs,
+            "merge_effect_choices": merge_eff,
+            "history_steps": history_steps,
+            "caller_keys": caller_keys,
+            "actor": actor,
+            "preset": norm_preset,
+            "det_seed": det_seed,
+        })
+        if resp.get("fallback"):
+            self.last_fallback_reason = str(resp.get("reason") or "ParityEnv fallback")
+            return None
+        resp["compute"] = comp_mode
+        resp["model"] = "arkos-2.0-4.5b-multihead"
+        return resp
+
+    def probabilities(self, state: S.State, options: list[S.Option], *, room_code: str = "", room: dict[str, Any] | None = None, compute: str = "cpu"):
+        import torch
+
+        det = self.search_detailed(state, options, room_code=room_code, room=room, preset="low", compute=compute)
+        if det is not None:
+            probs = [float(x) for x in (det.get("probs") or [])]
+            if len(probs) == len(options):
+                return torch.tensor(probs, dtype=torch.float32), float(det.get("val", 0.0))
+        return self._fallback_probabilities(
+            state,
+            options,
+            compute=compute,
+            reason=self.last_fallback_reason or "low-preset ParityEnv fallback",
+            room_code=room_code,
+        )
 
     def search_probabilities(
         self,
@@ -3634,11 +3886,120 @@ class _U19WSLBotAdapter(_U286MWSLBotAdapter):
     ):
         import torch
 
-        raw_preset = str(preset or ("high" if float(getattr(self, "soft_budget", 5.0)) <= 2.0 else "ultra")).strip().lower()
+        det = self.search_detailed(state, options, room_code=room_code, room=room, preset=preset, compute=compute)
+        if det is None:
+            return self._fallback_probabilities(
+                state,
+                options,
+                compute=compute,
+                reason=self.last_fallback_reason or "search ParityEnv fallback",
+                room_code=room_code,
+            )
+        probs = [float(x) for x in (det.get("probs") or [])]
+        if len(probs) != len(options):
+            probs = [1.0 / max(1, len(options))] * len(options)
+        chosen_idx = int(det.get("chosen_idx", 0))
+        norm_preset = str(det.get("preset") or "low")
+        if 0 <= chosen_idx < len(probs) and norm_preset != "low":
+            probs[chosen_idx] = max(probs) + 1.0
+            z = sum(probs) or 1.0
+            probs = [x / z for x in probs]
+        return torch.tensor(probs, dtype=torch.float32), float(det.get("val", 0.0))
+
+    def eval_room_history(
+        self,
+        room: dict[str, Any],
+        pending_evals: list[dict[str, Any]],
+        *,
+        compute: str = "cpu",
+    ) -> list[tuple[list[float], float]]:
+        if not pending_evals:
+            return []
+        rust_steps = room.get("rust_steps") or []
+        raw_seed = int(room.get("seed") or 0)
+        st0 = room["states"][0]
+        seat_maps = [
+            st0.map_name_for(0) if hasattr(st0, "map_name_for") else "map0",
+            st0.map_name_for(1) if hasattr(st0, "map_name_for") else "map0",
+        ]
+        wire_items = []
+        for x in pending_evals:
+            s_idx = int(x["state_idx"])
+            eval_st = x["eval_st"]
+            opts = x["opts"]
+            actor = int(eval_st.stack[-1].player) if eval_st.stack else 0
+            steps_at = rust_steps[s_idx] if s_idx < len(rust_steps) else []
+            hsteps = [[int(s), str(k)] for (_tag, s, k) in steps_at]
+            ckeys = [json.dumps(_json_safe(o.key), separators=(",", ":"), ensure_ascii=False) for o in opts]
+            wire_items.append({"history_steps": hsteps, "actor": actor, "caller_keys": ckeys})
+        promo_packs = list(room.get("options", {}).get("promoPacks") or ())
+        merge_eff = bool(getattr(st0, "merge_effect_choices", False))
+        client = self._client_for(compute)
+        resp = client.ask({
+            "op": "batch_eval_history",
+            "seed": raw_seed,
+            "map_name": seat_maps[0],
+            "seat_maps": seat_maps,
+            "promo_packs": promo_packs,
+            "merge_effect_choices": merge_eff,
+            "items": wire_items,
+        })
+        out: list[tuple[list[float], float]] = []
+        fallback_u19 = None
+        for x, item in zip(pending_evals, resp.get("results") or []):
+            probs = [float(p) for p in (item.get("probs") or [])]
+            if len(probs) == len(x["opts"]):
+                out.append((probs, float(item.get("val", 0.0))))
+            else:
+                if fallback_u19 is None:
+                    fallback_u19 = _load_ppo_bot_from_path(ARKOS_19_UNIVERSAL_600M, compute=compute)
+                fp, fv = fallback_u19.probabilities(x["eval_st"], x["opts"])
+                out.append(([float(p) for p in fp.tolist()], float(fv)))
+        return out
+
+
+_U19_PRESET_MAP = {
+    "low": "low",
+    "fast": "low",
+    "none": "low",
+    "greedy": "low",
+    "medium": "medium",
+    "light": "medium",
+    "macrofast": "medium",
+    "high": "high",
+    "standard": "high",
+    "macropro": "high",
+    "v43_fast": "high",
+    "max": "max",
+    "studentt_v64": "max",
+    "v43_pro": "max",
+    "ultra": "ultra",
+    "gen4_titan": "ultra",
+    "deep": "ultra",
+    "v43_titan": "ultra",
+    "titan": "ultra",
+    "v43": "ultra",
+}
+
+
+class _U19WSLBotAdapter(_U286MWSLBotAdapter):
+    """Adapter for Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP on WSL2 GPU/CPU with ParityEnv sync."""
+
+    def search_detailed(
+        self,
+        state: S.State,
+        options: list[S.Option],
+        *,
+        room_code: str = "",
+        room: dict[str, Any] | None = None,
+        preset: str | None = None,
+        compute: str = "gpu",
+    ) -> dict[str, Any] | None:
+        raw_preset = str(preset or ("low" if float(getattr(self, "soft_budget", 5.0)) <= 2.0 else "ultra")).strip().lower()
         norm_preset = _U19_PRESET_MAP.get(raw_preset, "ultra")
 
         if norm_preset == "low" or room is None or "rust_steps" not in room:
-            return self.probabilities(state, options)
+            return None
 
         actor = int(state.stack[-1].player) if state.stack else 0
         n_players = int(state.n)
@@ -3669,16 +4030,35 @@ class _U19WSLBotAdapter(_U286MWSLBotAdapter):
             "det_seed": det_seed,
         })
         if resp.get("fallback"):
+            return None
+        resp["compute"] = "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu"
+        resp["model"] = "arkos-1.9-universal-600m"
+        return resp
+
+    def search_probabilities(
+        self,
+        state: S.State,
+        options: list[S.Option],
+        *,
+        room_code: str = "",
+        room: dict[str, Any] | None = None,
+        preset: str | None = None,
+        compute: str = "gpu",
+    ):
+        import torch
+
+        det = self.search_detailed(state, options, room_code=room_code, room=room, preset=preset, compute=compute)
+        if det is None:
             return self.probabilities(state, options)
-        probs = [float(x) for x in (resp.get("probs") or [])]
+        probs = [float(x) for x in (det.get("probs") or [])]
         if len(probs) != len(options):
             probs = [1.0 / max(1, len(options))] * len(options)
-        chosen_idx = int(resp.get("chosen_idx", 0))
+        chosen_idx = int(det.get("chosen_idx", 0))
         if 0 <= chosen_idx < len(probs):
             probs[chosen_idx] = max(probs) + 1.0
             z = sum(probs) or 1.0
             probs = [x / z for x in probs]
-        return torch.tensor(probs, dtype=torch.float32), float(resp.get("val", 0.0))
+        return torch.tensor(probs, dtype=torch.float32), float(det.get("val", 0.0))
 
 
 _U286M_CLIENT: _U286MWSLClient | None = None
@@ -3688,6 +4068,8 @@ _U19_GPU_CLIENT: _U286MWSLClient | None = None
 _U19_CPU_CLIENT: _U286MWSLClient | None = None
 _GEN4_GPU_CLIENT: _U286MWSLClient | None = None
 _GEN4_CPU_CLIENT: _U286MWSLClient | None = None
+_ARKOS20_GPU_CLIENT: _U286MWSLClient | None = None
+_ARKOS20_CPU_CLIENT: _U286MWSLClient | None = None
 
 
 def _shutdown_client(client_ref: _U286MWSLClient | None) -> None:
@@ -3728,14 +4110,33 @@ def _shutdown_gen4_clients() -> None:
     _GEN4_CPU_CLIENT = None
 
 
+def _shutdown_arkos20_clients() -> None:
+    global _ARKOS20_GPU_CLIENT, _ARKOS20_CPU_CLIENT
+    _shutdown_client(_ARKOS20_GPU_CLIENT)
+    _shutdown_client(_ARKOS20_CPU_CLIENT)
+    _ARKOS20_GPU_CLIENT = None
+    _ARKOS20_CPU_CLIENT = None
+
+
 def _shutdown_all_wsl_clients() -> None:
     _shutdown_u286m_client()
     _shutdown_u289m_client()
     _shutdown_u19_clients()
     _shutdown_gen4_clients()
+    _shutdown_arkos20_clients()
 
 
 atexit.register(_shutdown_all_wsl_clients)
+
+
+def _is_arkos20_eligible_state(st: S.State) -> bool:
+    return (
+        st.n == 2
+        and st.ruleset == "marine"
+        and bool(getattr(st, "draft_enabled", False) or st.action_draft is not None)
+        and not bool(st.peaceful)
+        and all(str(st.map_name_for(i)).lower() in ARKOS_20_MAPS for i in range(st.n))
+    )
 
 
 def _is_arkos18_eligible_state(st: S.State) -> bool:
@@ -3762,35 +4163,48 @@ def _is_arkos18_checkpoint(resolved: Path) -> bool:
     return resolved == PPO_3000M_CHECKPOINT.resolve()
 
 
-def _make_gen4_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
-    w_oracle = _path_for_worker(RESEARCH_ROOT)
-    w_rs = _path_for_worker(RS_REPO_ROOT)
-    w_pkg = _path_for_worker(RS_PKG_ROOT)
-    mode = "Native" if _use_native_worker() else "WSL"
+def _make_arkos20_wsl_client(device: str) -> _U286MWSLClient:
+    native = _use_native_worker()
+    dev = "cpu" if str(device).lower() == "cpu" else "cuda"
+    mode = "Native" if native else "WSL"
+    if native:
+        ckpt_path = str(ARKOS_20_CHECKPOINT.resolve())
+        v20_repo = str(RS_V20_REPO_ROOT.resolve())
+        v20_pkg = str(RS_V20_PKG_ROOT.resolve())
+        py_path = f"{v20_pkg}{os.pathsep}{v20_repo}"
+    else:
+        ckpt_path = ARKOS_20_WSL_CHECKPOINT
+        v20_repo = os.environ.get("ARKNOVA_RS_V20_ROOT", _to_wsl_path(RS_V20_REPO_ROOT))
+        v20_pkg = os.environ.get("ARKNOVA_RS_V20_PKG", f"{v20_repo}/py_ext")
+        py_path = f"{v20_pkg}:{v20_repo}"
     return _U286MWSLClient(
-        ckpt,
-        script=WSL_GEN4TITAN_SCRIPT,
-        device=device,
+        ckpt_path,
+        script=WSL_ARKOS20_SCRIPT,
+        device=dev,
         extra_cli_args=(
-            "--oracle-repo",
-            w_oracle,
-            "--rs-repo",
-            w_rs,
+            "--v5-repo",
+            v20_repo,
             "--arknova-rs-pkg",
-            w_pkg,
+            v20_pkg,
             "--threads",
-            "8",
+            "2" if dev == "cpu" else "4",
         ),
-        label=f"{mode} Arkos 1.8 Gen4_Titan v4.3 ({device.upper()})",
+        label=f"{mode} Arkos 2.0 4.5B MacroSearch v4.3 + BeliefNet ({'CPU' if dev == 'cpu' else 'GPU'})",
+        wsl_ckpt=ckpt_path,
+        custom_pythonpath=py_path,
     )
+
+
+def _make_gen4_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
+    return _make_arkos20_wsl_client(device)
 
 
 def _make_u19_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
     native = _use_native_worker()
     w_repo = _path_for_worker(RESEARCH_ROOT)
     if native:
-        w_rs_repo = str(RS_REPO_ROOT.resolve())
-        w_rs_pkg = str(RS_PKG_ROOT.resolve())
+        w_rs_repo = str(RS_V19_REPO_ROOT.resolve())
+        w_rs_pkg = str(RS_V19_PKG_ROOT.resolve())
     else:
         w_rs_repo = os.environ.get("ARKNOVA_RS_U19_V43_ROOT", "/root/arknova-rs-u19-v43")
         w_rs_pkg = os.environ.get("ARKNOVA_RS_U19_V43_PKG", f"{w_rs_repo}/pylibs")
@@ -3816,10 +4230,23 @@ def _make_u19_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
 
 
 def _load_ppo_bot_from_path(ckpt: Path, *, compute: str = "gpu"):
-    global _U286M_CLIENT, _U289M_CLIENT, _U289M_CPU_CLIENT, _U19_GPU_CLIENT, _U19_CPU_CLIENT, _GEN4_GPU_CLIENT, _GEN4_CPU_CLIENT
+    global _U286M_CLIENT, _U289M_CLIENT, _U289M_CPU_CLIENT, _U19_GPU_CLIENT, _U19_CPU_CLIENT, _GEN4_GPU_CLIENT, _GEN4_CPU_CLIENT, _ARKOS20_GPU_CLIENT, _ARKOS20_CPU_CLIENT
     comp = "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu"
+    if ckpt == ARKOS_20_SENTINEL_PATH:
+        cache_key: Any = ("arkos-2.0-4.5b-multihead", "shared")
+        if cache_key in _PPO_BOTS:
+            _PPO_BOTS.move_to_end(cache_key)
+            return _PPO_BOTS[cache_key]
+        if _ARKOS20_GPU_CLIENT is None:
+            _ARKOS20_GPU_CLIENT = _make_arkos20_wsl_client("cuda")
+        if _ARKOS20_CPU_CLIENT is None:
+            _ARKOS20_CPU_CLIENT = _make_arkos20_wsl_client("cpu")
+        bot = _Arkos20WSLBotAdapter(_ARKOS20_GPU_CLIENT, _ARKOS20_CPU_CLIENT)
+        _PPO_BOTS[cache_key] = bot
+        _PPO_BOTS.move_to_end(cache_key)
+        return bot
     resolved = ckpt.resolve()
-    cache_key: Any = (
+    cache_key = (
         (resolved, comp)
         if resolved in (ARKOS_19_UNIVERSAL_600M.resolve(), PPO_289M_CHECKPOINT.resolve())
         else resolved
@@ -3883,6 +4310,7 @@ def _load_ppo_bot_from_path(ckpt: Path, *, compute: str = "gpu"):
     _PPO_BOTS[cache_key] = bot
     _PPO_BOTS.move_to_end(cache_key)
     pinned = {
+        ("arkos-2.0-4.5b-multihead", "shared"),
         (ARKOS_19_UNIVERSAL_600M.resolve(), "gpu"),
         (ARKOS_19_UNIVERSAL_600M.resolve(), "cpu"),
         (PPO_289M_CHECKPOINT.resolve(), "gpu"),
@@ -3901,16 +4329,12 @@ def _load_ppo_bot_from_path(ckpt: Path, *, compute: str = "gpu"):
 def _resolve_ppo_checkpoint(st: S.State, seat: int) -> tuple[Path, str, str]:
     if st.n not in PPO_CHECKPOINTS:
         raise ValueError(f"python-ppo 仅支持 2/3/4 人模型，不支持 {st.n} 人局（禁止回退）")
-    if _is_arkos18_eligible_state(st):
-        seat_maps = [str(st.map_name_for(i)).lower() for i in range(st.n)]
-        mkey = seat_maps[seat]
-        if mkey == "map0" and all(m == "map0" for m in seat_maps) and ARKOS_18_MAP0_3B.is_file():
-            return ARKOS_18_MAP0_3B, "arkos-1.8-map0-3b", "Arkos 1.8 Map0 3B + Gen4_Titan v4.3"
-        slug, disp = ARKOS_18_MAPS[mkey]
-        pro_ckpt = ARKOS_18_DIR / f"arkos_1.8_{slug}_pro_1b.pt"
-        if pro_ckpt.is_file():
-            return pro_ckpt, f"arkos-1.8-{slug}-pro-1b", f"Arkos 1.8 {disp}-Pro 1B + Gen4_Titan v4.3"
-        return ARKOS_18_OMNI_3B, "arkos-1.8-omni-3b", "Arkos 1.8 Omni 3B + Gen4_Titan v4.3"
+    if _is_arkos20_eligible_state(st):
+        return (
+            ARKOS_20_SENTINEL_PATH,
+            "arkos-2.0-4.5b",
+            "Arkos 2.0 v4 (4.5B + CRN-RGSC) + MacroSearch v4.3 + Learned BeliefNet V1",
+        )
     return ARKOS_19_UNIVERSAL_600M, "arkos-1.9-universal-600m", "Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP"
 
 
@@ -3925,8 +4349,59 @@ def _get_ppo_bot_for_state(st: S.State, seat: int, *, compute: str = "gpu"):
     return _load_ppo_bot_from_path(ckpt, compute=compute), ckpt, tag, label
 
 
-def _ppo_win_chance(val: float) -> float:
-    return max(0.0, min(1.0, (val + 1.0) / 2.0)) if math.isfinite(val) else 0.5
+# Exact Zero-Sum Hybrid Rank Score slots trained in Arkos 1.9 (`ppo_env.rs` / `macro_search.rs`):
+# 0.6 * first_place_zero_mean + 0.4 * linear_rank (sum == 0.0 across all seats).
+_HYBRID_RANK_SLOTS: dict[int, tuple[float, ...]] = {
+    2: (1.0, -1.0),
+    3: (1.0, -0.3, -0.7),
+    4: (1.0, -1.0 / 15.0, -5.0 / 15.0, -9.0 / 15.0),
+}
+
+
+def _ppo_rank_summary(val: float, n_players: int = 2) -> tuple[float, float, float]:
+    """Map scalar Hybrid Rank Value to `(first_place_prob, expected_rank, slot_min)`.
+
+    - 2P: exact linear inverse of `[+1.0, -1.0]` -> `(val + 1) / 2`.
+    - 3P / 4P: exact boundary clamping at `[s_min, +1.0]` (`<= -0.70` in 3P and `<= -0.60` in 4P
+      uniquely correspond to 0.0% win rate / locked last place), and unique maximum-entropy
+      rank distribution `p_r ∝ exp(beta * s_r)` solving `sum(p_r * s_r) == val` inside `(s_min, 1.0)`
+      so `val == 0.0` maps to exact `1 / n` (`33.3%` in 3P, `25.0%` in 4P).
+    """
+    n = int(n_players) if int(n_players) in _HYBRID_RANK_SLOTS else 2
+    slots = _HYBRID_RANK_SLOTS[n]
+    s_max, s_min = slots[0], slots[-1]
+    if not math.isfinite(val):
+        return (1.0 / n, 0.5 * (n + 1.0), s_min)
+    if val >= s_max:
+        return (1.0, 1.0, s_min)
+    if val <= s_min:
+        return (0.0, float(n), s_min)
+    if n == 2:
+        p1 = max(0.0, min(1.0, (val + 1.0) / 2.0))
+        return (p1, 2.0 - p1, s_min)
+    lo, hi = -80.0, 80.0
+    for _ in range(70):
+        mid = 0.5 * (lo + hi)
+        m = max(mid * s for s in slots)
+        ws = [math.exp(mid * s - m) for s in slots]
+        z = sum(ws)
+        ev = sum(w * s for w, s in zip(ws, slots)) / z
+        if ev < val:
+            lo = mid
+        else:
+            hi = mid
+    beta = 0.5 * (lo + hi)
+    m = max(beta * s for s in slots)
+    ws = [math.exp(beta * s - m) for s in slots]
+    z = sum(ws)
+    probs = [w / z for w in ws]
+    p1 = max(0.0, min(1.0, probs[0]))
+    exp_rank = sum((i + 1) * p for i, p in enumerate(probs))
+    return (p1, exp_rank, s_min)
+
+
+def _ppo_win_chance(val: float, n_players: int = 2) -> float:
+    return _ppo_rank_summary(val, n_players)[0]
 
 
 def _handle_init_room(req: dict[str, Any]) -> dict[str, Any]:
@@ -3987,9 +4462,16 @@ def _journal_card_names():
 
 
 def _public_card(st, cid):
-    if cid in ("281", "282", "561"):
-        return {"281": "游戏厅", "282": "宣传团队", "561": "水豚"}[cid]
-    return _journal_card_names().get(st.ruleset, {}).get(cid) or cards.name(st, cid)
+    s = str(cid)
+    if s in ("281", "282", "561"):
+        return {"281": "游戏厅", "282": "宣传团队", "561": "水豚"}[s]
+    hit = _journal_card_names().get(st.ruleset, {}).get(s)
+    if hit:
+        return hit
+    try:
+        return cards.name(st, s)
+    except Exception:
+        return _TILE_NAMES_ZH.get(s, s)
 
 
 def _card_brief_suffix(st, cid: str) -> str:
@@ -4165,6 +4647,7 @@ def _step_and_log(st: S.State, seat: int, cmd: dict[str, Any], names: list[str],
         st.ledger = []
     entries = []
     frame_kind = st.stack[-1].kind
+    end_by_before = st.end_by
     try:
         combined = _combined_option(st)
         translate_and_step(st, seat, cmd, step=lambda state, opt: _public_step(state, opt, entries, step_sink))
@@ -4186,6 +4669,18 @@ def _step_and_log(st: S.State, seat: int, cmd: dict[str, Any], names: list[str],
         shown = "、".join(_public_card_ref(st, cid) for cid in revealed) if revealed else "无"
         result = f"人物赞助商{_public_card_ref(st, found)}入手" if found else "未找到人物赞助商"
         messages.append(f"{turn:03d} · {names[owner]} 的宣传团队公开翻牌 {shown}，{result}")
+    if end_by_before is None and st.end_by is not None:
+        who_idx = int(st.end_by)
+        who_name = names[who_idx] if 0 <= who_idx < len(names) else f"第{who_idx + 1}席"
+        rem = _projected_final_left(st)
+        if rem >= st.n:
+            messages.append(
+                f"{turn:03d} · 休息阶段触发终局（{who_name} 过线 ≥100 分）：所有玩家各有最后 1 回合（剩余 {rem} 个最后回合）。"
+            )
+        else:
+            messages.append(
+                f"{turn:03d} · 回合结束触发终局（{who_name} 过线 ≥100 分）：其余玩家各有最后 1 回合（剩余 {max(1, rem)} 个最后回合）。"
+            )
     if st.over:
         raw_scores = st.scores if st.scores is not None else [pl.victory_points for pl in st.players]
         summary_parts = [f"{names[i]} {int(raw_scores[i]) + 100} 分" for i in range(st.n)]
@@ -4547,35 +5042,7 @@ def _hint_option_label(st: S.State, frame: S.Frame, opt: S.Option) -> str:
     tag = str(key[0])
     fkind = frame.kind
 
-    # 1. Action draft (rounds 1-2 pick 1 card; round 3 pick final 2 cards)
-    if fkind == "action_draft":
-        if tag in ("draft", "keep_final") and len(key) >= 3:
-            return f"最终保留轮抽行动卡：{_action_variant_zh(str(key[1]))}、{_action_variant_zh(str(key[2]))}"
-        if tag == "draft" and len(key) >= 2:
-            return f"保留轮抽行动卡：{_action_variant_zh(str(key[1]))}"
-
-    # 2. Private setup/hand/final-card choices (NEVER mask with _public_choice redaction!)
-    if fkind == "setup_keep" and len(key) >= 2:
-        return f"保留起手牌：{_cards_list_zh(st, key[1:])}"
-    if fkind == "discard_final" and len(key) >= 2:
-        return f"弃置终局计分卡「{_public_card(st, str(key[-1]))}」"
-    if fkind == "discard_hand" and len(key) >= 2:
-        return f"弃置手牌：{_cards_list_zh(st, key[1:])}"
-    if tag == "keep" and len(key) >= 2:
-        verb = "保留终局计分卡" if fkind == "ab_resist" else "保留"
-        return f"{verb}：{_cards_list_zh(st, key[1:])}"
-
-    # 3. Root turn actions & extras
-    if tag == "act" and len(key) >= 2:
-        base = _public_choice(st, frame, key)
-        extras = []
-        if len(key) >= 3 and isinstance(key[2], int) and key[2] > 0:
-            extras.append(f"X +{key[2]}")
-        if len(key) >= 4:
-            extras.append(f"弃「{_public_card(st, str(key[-1]))}」+1")
-        return base + (f"（{'、'.join(extras)}）" if extras else "")
-    if tag == "xtoken" and len(key) >= 2:
-        return f"用{_ACTION_NAMES.get(str(key[1]), str(key[1]))}拿取 1 枚 X"
+    # 1. Universal interrupts / held-tile / map-rule actions that may appear on ANY frame
     if tag == "use_track_tile" and len(key) >= 2:
         tname = str(key[1])
         return f"使用奖励板块：{_TILE_NAMES_ZH.get(tname, tname)}"
@@ -4586,6 +5053,36 @@ def _hint_option_label(st: S.State, frame: S.Frame, opt: S.Option) -> str:
     if tag == "repeat":
         act_name = _ACTION_NAMES.get(str((st.turn or {}).get("action") or ""), "")
         return f"使用双重标记：再次执行{act_name}行动"
+
+    # 2. Action draft (rounds 1-2 pick 1 card; round 3 pick final 2 cards)
+    if fkind == "action_draft":
+        if tag in ("draft", "keep_final") and len(key) >= 3:
+            return f"最终保留轮抽行动卡：{_action_variant_zh(str(key[1]))}、{_action_variant_zh(str(key[2]))}"
+        if tag == "draft" and len(key) >= 2:
+            return f"保留轮抽行动卡：{_action_variant_zh(str(key[1]))}"
+
+    # 3. Private setup/hand/final-card choices (NEVER mask with _public_choice redaction!)
+    if fkind == "setup_keep" and tag == "keep" and len(key) >= 2:
+        return f"保留起手牌：{_cards_list_zh(st, key[1:])}"
+    if fkind == "discard_final" and tag in ("discard", "discard_final") and len(key) >= 2:
+        return f"弃置终局计分卡「{_public_card(st, str(key[-1]))}」"
+    if fkind == "discard_hand" and tag == "discard" and len(key) >= 2:
+        return f"弃置手牌：{_cards_list_zh(st, key[1:])}"
+    if tag == "keep" and len(key) >= 2:
+        verb = "保留终局计分卡" if fkind == "ab_resist" else "保留"
+        return f"{verb}：{_cards_list_zh(st, key[1:])}"
+
+    # 4. Root turn actions & extras
+    if tag == "act" and len(key) >= 2:
+        base = _public_choice(st, frame, key)
+        extras = []
+        if len(key) >= 3 and isinstance(key[2], int) and key[2] > 0:
+            extras.append(f"X +{key[2]}")
+        if len(key) >= 4:
+            extras.append(f"弃「{_public_card(st, str(key[-1]))}」+1")
+        return base + (f"（{'、'.join(extras)}）" if extras else "")
+    if tag == "xtoken" and len(key) >= 2:
+        return f"用{_ACTION_NAMES.get(str(key[1]), str(key[1]))}拿取 1 枚 X"
 
     # 4. Play animals & small display take
     if fkind == "act_animals":
@@ -4880,65 +5377,284 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "当前无可执行决策"}
 
     turn_num = int(req.get("turn") or room["turns"][-1] or 0)
+    cube_by_opt_idx: dict[int, str] | None = None
     if cur.stack[-1].kind == "py_project_cube":
         if cur.stack[-1].player != seat:
             return {"ok": False, "error": "请在轮到自己选择时查看提示"}
-        cubes_list = list(cur.stack[-1].data.get("cubes") or ())
+        cubes_list = [str(c) for c in (cur.stack[-1].data.get("cubes") or ())]
+        opt_map = dict(cur.stack[-1].data.get("options_by_cube") or {})
         if not cubes_list:
             return {"ok": False, "error": "当前无可选项目方块"}
-        cid0 = str(cubes_list[0])
-        return {
-            "ok": True,
-            "advice": {
-                "player": seat,
-                "turn": turn_num,
-                "method": "Python 确定性规则提示（移走左缘项目方块）",
-                "recommendations": [{
-                    "command": {"kind": "choice", "choice": cid0},
-                    "label": f"移走左缘项目方块：{cid0}",
-                    "score": 100.0,
-                    "reasons": ["当前仅唯一合法选项：移走最左端项目方块并领取对应奖励。"],
-                }],
-                "warnings": [],
-                "needsUndo": False,
-            },
-        }
+        eval_st = S.clone(cur)
+        eval_st.stack.pop()
+        eval_st.cached_options = None
+        eval_st._cached_legal = None
+        if not eval_st.stack:
+            return {"ok": False, "error": "当前无可执行决策"}
+        seat_frame = eval_st.stack[-1]
+        if eval_st.n not in PPO_CHECKPOINTS:
+            return {"ok": False, "error": f"python-ppo 仅支持 2/3/4 人模型，当前人数：{eval_st.n}"}
+        opts = engine.legal_options(eval_st)
+        mapped: dict[int, str] = {}
+        for cid_cube in cubes_list:
+            want_json = opt_map.get(cid_cube)
+            if want_json is None:
+                continue
+            for oi, o in enumerate(opts):
+                if oi not in mapped and _json_safe(o.key) == want_json:
+                    mapped[oi] = cid_cube
+                    break
+        if mapped:
+            cube_by_opt_idx = mapped
+        else:
+            cid0 = cubes_list[0]
+            return {
+                "ok": True,
+                "advice": {
+                    "player": seat,
+                    "turn": turn_num,
+                    "method": "Python 确定性规则提示（移走左缘项目方块）",
+                    "recommendations": [{
+                        "command": {"kind": "choice", "choice": cid0},
+                        "label": f"移走项目方块：{_project_cube_label_zh(cid0)}",
+                        "score": 100.0,
+                        "reasons": ["未匹配到对应引擎选项，按左缘默认方块回退。"],
+                    }],
+                    "warnings": [],
+                    "needsUndo": False,
+                },
+            }
+    else:
+        if cur.action_draft is not None and cur.stack[-1].kind == "action_draft" and cur.action_draft["submitted"][seat]:
+            return {"ok": False, "error": "你已完成本轮行动卡选择，请等待其他玩家"}
+        eval_st, seat_frame = _clone_for_seat(cur, seat)
+        if seat_frame is None:
+            return {"ok": False, "error": "请在轮到自己选择时查看提示"}
 
-    if cur.action_draft is not None and cur.stack[-1].kind == "action_draft" and cur.action_draft["submitted"][seat]:
-        return {"ok": False, "error": "你已完成本轮行动卡选择，请等待其他玩家"}
-    eval_st, seat_frame = _clone_for_seat(cur, seat)
-    if seat_frame is None:
-        return {"ok": False, "error": "请在轮到自己选择时查看提示"}
+        if eval_st.n not in PPO_CHECKPOINTS:
+            return {"ok": False, "error": f"python-ppo 仅支持 2/3/4 人模型，当前人数：{eval_st.n}"}
 
-    if eval_st.n not in PPO_CHECKPOINTS:
-        return {"ok": False, "error": f"python-ppo 仅支持 2/3/4 人模型，当前人数：{eval_st.n}"}
-
-    opts = engine.legal_options(eval_st)
-    if not opts:
-        return {"ok": False, "error": "当前没有合法决策选项"}
+        opts = engine.legal_options(eval_st)
+        if not opts:
+            return {"ok": False, "error": "当前没有合法决策选项"}
 
     frame = eval_st.stack[-1]
-    bot, ckpt, tag, policy_label = _get_ppo_bot_for_state(eval_st, seat)
-    probs, val = bot.probabilities(eval_st, opts)
-    val_cal = float(val)
-    win_pct = _ppo_win_chance(val_cal) * 100.0
-    probs_list = [float(x) for x in probs.tolist()]
-    order = sorted(range(len(opts)), key=lambda i: probs_list[i], reverse=True)[:top_k]
+    compute_mode = "cpu" if str(req.get("compute") or "gpu").strip().lower() == "cpu" else "gpu"
+    raw_budget = str(req.get("budget") or "low").strip().lower()
+    norm_budget = _ARKOS20_PRESET_MAP.get(raw_budget, "low")
+    bot, ckpt, tag, policy_label = _get_ppo_bot_for_state(eval_st, seat, compute=compute_mode)
 
-    method = f"Python PPO 实时建议（{policy_label} · {eval_st.n}人）"
+    tier_labels = {
+        "low": "low · 0-sim 直出",
+        "medium": "medium · v4.3-Light",
+        "high": "high · v4.3-Fast",
+        "max": "max · v4.3-Pro",
+        "ultra": "ultra · v4.3-Titan",
+    }
+    tier_label = tier_labels.get(norm_budget, norm_budget)
+
+    det: dict[str, Any] | None = None
+    if isinstance(bot, _Arkos20WSLBotAdapter):
+        det = bot.search_detailed(
+            eval_st,
+            opts,
+            room_code=code,
+            room=room,
+            preset=norm_budget,
+            compute=compute_mode,
+        )
+    elif isinstance(bot, _U19WSLBotAdapter) and norm_budget != "low":
+        det = bot.search_detailed(
+            eval_st,
+            opts,
+            room_code=code,
+            room=room,
+            preset=norm_budget,
+            compute=compute_mode,
+        )
+
+    searched = False
+    verified = False
+    belief_queried = False
+    v_obs_info: dict[str, Any] | None = None
+    search_stats: dict[str, Any] | None = None
+    cand_score_map: dict[int, float] = {}
+    chosen_idx_search: int | None = None
+
+    fallback_reason: str = ""
+    fallback_model: str = ""
+    warnings: list[str] = []
+
+    if det is not None:
+        probs_list = [float(x) for x in (det.get("probs") or [])]
+        if len(probs_list) != len(opts):
+            probs_list = [1.0 / max(1, len(opts))] * len(opts)
+        val_cal = float(det.get("val", 0.0))
+        searched = bool(det.get("searched", False))
+        verified = bool(det.get("verified", False))
+        belief_queried = bool(det.get("belief_queried", False))
+        v_obs_info = det.get("v_obs") if isinstance(det.get("v_obs"), dict) else None
+        if v_obs_info is None and det.get("v_obs_val") is not None:
+            vo_v = float(det["v_obs_val"])
+            vo_wp, _, _ = _ppo_rank_summary(vo_v, eval_st.n)
+            v_obs_info = {"winrate": round(vo_wp, 5), "v_win_mean": round(vo_v, 5), "source": "v_obs"}
+        search_stats = det.get("stats") if isinstance(det.get("stats"), dict) else None
+        if searched:
+            chosen_idx_search = int(det.get("chosen_idx", 0))
+            for ci, sc in zip(det.get("cands") or [], det.get("cand_scores") or []):
+                ci_int = int(ci)
+                if 0 <= ci_int < len(opts):
+                    cand_score_map[ci_int] = float(sc)
+    else:
+        if isinstance(bot, _Arkos20WSLBotAdapter):
+            fallback_reason = str(getattr(bot, "last_fallback_reason", "") or "Arkos 2.0 ParityEnv fallback")
+            fallback_model = "arkos-1.9-universal-600m"
+            warnings.append(f"Arkos 2.0 同步回退（已切换至 Arkos 1.9 Universal 实时评估）：{fallback_reason}")
+            probs, val = bot._fallback_probabilities(
+                eval_st,
+                opts,
+                compute=compute_mode,
+                reason=fallback_reason,
+                room_code=code,
+            )
+        else:
+            probs, val = bot.probabilities(eval_st, opts)
+        val_cal = float(val)
+        probs_list = [float(x) for x in probs.tolist()]
+
+    if v_obs_info is not None and v_obs_info.get("v_win_mean") is not None:
+        val_for_win = float(v_obs_info["v_win_mean"])
+    else:
+        val_for_win = val_cal
+    win_prob, exp_rank, slot_min = _ppo_rank_summary(val_for_win, eval_st.n)
+    win_pct = win_prob * 100.0
+
+    if cube_by_opt_idx is not None:
+        cand_pool = sorted(cube_by_opt_idx.keys())
+        z_sub = sum(probs_list[i] for i in cand_pool)
+        if z_sub > 1e-12:
+            disp_probs = {i: probs_list[i] / z_sub for i in cand_pool}
+        else:
+            disp_probs = {i: 1.0 / max(1, len(cand_pool)) for i in cand_pool}
+    else:
+        cand_pool = list(range(len(opts)))
+        disp_probs = {i: probs_list[i] for i in cand_pool}
+
+    if searched and cand_score_map:
+        order = sorted(
+            cand_pool,
+            key=lambda i: (
+                1 if i == chosen_idx_search else 0,
+                1 if i in cand_score_map else 0,
+                cand_score_map.get(i, -1e9),
+                disp_probs[i],
+            ),
+            reverse=True,
+        )[:top_k]
+    else:
+        order = sorted(cand_pool, key=lambda i: disp_probs[i], reverse=True)[:top_k]
+
+    smart_skipped = bool(norm_budget != "low" and det is not None and not searched and len(opts) > 1)
+    if searched:
+        state_badge = "已搜索"
+    elif smart_skipped:
+        state_badge = "高置信快跳"
+    else:
+        state_badge = "直出"
+    mode_tag = f"{tier_label} · {state_badge}" + (" · 信念网" if belief_queried else "")
+    method = f"Python PPO 实时建议（{policy_label} · {eval_st.n}人 · {mode_tag}）"
     recs = []
+    cand_eval_list = []
+    n_cands_disp = len(cand_pool)
     for rank, idx in enumerate(order):
         opt = opts[idx]
-        p_pct = probs_list[idx] * 100.0
-        reasons = [f"PPO 策略概率：{p_pct:.1f}%（候选共 {len(opts)} 项，模型 {policy_label}）"]
+        p_pct = disp_probs[idx] * 100.0
+        is_searched_cand = searched and (idx in cand_score_map)
+        if is_searched_cand:
+            q_val = cand_score_map[idx]
+            q_win_pct = _ppo_rank_summary(q_val, eval_st.n)[0] * 100.0
+            score_val = round(q_win_pct, 1)
+            reasons = [
+                f"MacroSearch 深度评估（{tier_label}）：胜率 {q_win_pct:.1f}%（搜索估值 {q_val:+.3f} · 先验策略 {p_pct:.1f}% · 共 {n_cands_disp} 候选）"
+            ]
+        else:
+            q_val = None
+            q_win_pct = None
+            score_val = round(p_pct, 1)
+            if cube_by_opt_idx is not None:
+                raw_p_pct = probs_list[idx] * 100.0
+                reasons = [
+                    f"PPO 条件策略概率：{p_pct:.1f}%（在当前 {n_cands_disp} 个可选项目方块中归一化，原分支概率 {raw_p_pct:.1f}% · 模型 {policy_label}）"
+                ]
+            else:
+                reasons = [f"PPO 策略概率：{p_pct:.1f}%（候选共 {n_cands_disp} 项，模型 {policy_label}）"]
         if rank == 0:
-            reasons.append(f"当前局面胜率评估：{win_pct:.1f}%（{policy_label} 价值估值 {val_cal:+.2f}）")
+            if v_obs_info is not None and v_obs_info.get("v_mgn_mean") is not None:
+                mgn = float(v_obs_info["v_mgn_mean"])
+                extra_parts = [f"预计分差 {mgn:+.1f} VP"]
+                if v_obs_info.get("rem_turns_hat") is not None:
+                    extra_parts.append(f"预计剩余 {float(v_obs_info['rem_turns_hat']):.1f} 回合")
+                if v_obs_info.get("rem_breaks_hat") is not None:
+                    extra_parts.append(f"约 {float(v_obs_info['rem_breaks_hat']):.1f} 次休息")
+                reasons.append(
+                    f"公开盘面零泄密评估（V_obs）：胜率 {win_pct:.1f}%（{' · '.join(extra_parts)}）"
+                )
+            elif eval_st.n > 2:
+                reasons.append(
+                    f"当前局面胜率评估：{win_pct:.1f}%（预计第 {exp_rank:.2f} 名 · {policy_label} 排位价值估值 {val_for_win:+.2f}，{eval_st.n}人局区间 [{slot_min:+.2f}, +1.00]）"
+                )
+            else:
+                reasons.append(f"当前局面胜率评估：{win_pct:.1f}%（{policy_label} 价值估值 {val_for_win:+.2f}）")
+            if (searched or smart_skipped) and search_stats is not None:
+                wall_ms = search_stats.get("wall_ms")
+                ver_txt = " · Student-t 二次核验" if verified else ""
+                bel_txt = " · Learned BeliefNet 已激活" if belief_queried else ""
+                skip_txt = " · 高置信度触发快跳" if smart_skipped else ""
+                reasons.append(
+                    f"搜索状态：{tier_label}（{compute_mode.upper()} · 耗时 {wall_ms} ms{skip_txt}{bel_txt}{ver_txt}）"
+                )
+        if cube_by_opt_idx is not None:
+            cid_cube = cube_by_opt_idx[idx]
+            lbl = f"移走项目方块：{_project_cube_label_zh(cid_cube)}"
+            rec_cmd: dict[str, Any] = {"kind": "choice", "choice": cid_cube}
+        else:
+            lbl = _hint_option_label(eval_st, frame, opt)
+            rec_cmd = {"kind": "choice", "choice": f"pyopt:{idx}", "target": json.dumps(_json_safe(opt.key), ensure_ascii=False)}
         recs.append({
-            "command": {"kind": "choice", "choice": f"pyopt:{idx}", "target": json.dumps(_json_safe(opt.key), ensure_ascii=False)},
-            "label": _hint_option_label(eval_st, frame, opt),
-            "score": round(p_pct, 1),
+            "command": rec_cmd,
+            "label": lbl,
+            "score": score_val,
             "reasons": reasons,
         })
+        cand_eval_list.append({
+            "rank": rank + 1,
+            "optionIndex": idx,
+            "label": lbl,
+            "priorProbPct": round(p_pct, 2),
+            "searched": is_searched_cand,
+            "searchQ": round(q_val, 4) if q_val is not None else None,
+            "searchWinPct": round(q_win_pct, 2) if q_win_pct is not None else None,
+        })
+
+    hint_meta = {
+        "model": tag,
+        "modelLabel": policy_label,
+        "budget": norm_budget,
+        "budgetLabel": tier_label,
+        "compute": compute_mode,
+        "searched": searched,
+        "smartSkipped": smart_skipped,
+        "verified": verified,
+        "beliefQueried": belief_queried,
+        "fallback": bool(fallback_reason),
+        "fallbackReason": fallback_reason or None,
+        "fallbackModel": fallback_model or None,
+        "winratePct": round(win_pct, 2),
+        "valueRaw": round(val_for_win, 4),
+        "vObs": v_obs_info,
+        "searchStats": search_stats,
+        "candidates": cand_eval_list,
+    }
 
     return {
         "ok": True,
@@ -4947,9 +5663,10 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
             "turn": turn_num,
             "method": method,
             "recommendations": recs,
-            "warnings": [],
+            "warnings": warnings,
             "needsUndo": False,
         },
+        "hintMeta": hint_meta,
     }
 
 
@@ -4966,21 +5683,53 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
     if seat_frame is None:
         return {"ok": False, "error": f"当前并非席位 {seat} 的决策窗口"}
     if seat_frame.kind == "py_project_cube":
-        cubes_list = list(seat_frame.data.get("cubes") or ())
+        cubes_list = [str(c) for c in (seat_frame.data.get("cubes") or ())]
+        opt_map = dict(seat_frame.data.get("options_by_cube") or {})
         if not cubes_list:
             return {"ok": False, "error": "当前无可选项目方块"}
-        cid0 = str(cubes_list[0])
-        key_json = json.dumps(["project_cube", cid0], ensure_ascii=False)
+        picked_cid = cubes_list[0]
+        policy = req.get("policy", "python-ppo")
+        compute_mode = "cpu" if str(req.get("compute") or "gpu").strip().lower() == "cpu" else "gpu"
+        budget_mode = str(req.get("budget") or "ultra").strip().lower()
+        if len(cubes_list) > 1 and policy == "python-ppo" and eval_st.n in PPO_CHECKPOINTS:
+            try:
+                base_st = S.clone(eval_st)
+                base_st.stack.pop()
+                base_st.cached_options = None
+                base_st._cached_legal = None
+                all_opts = engine.legal_options(base_st)
+                mapped_idx: dict[int, str] = {}
+                for cid_c in cubes_list:
+                    wj = opt_map.get(cid_c)
+                    if wj is None:
+                        continue
+                    for oi, o in enumerate(all_opts):
+                        if oi not in mapped_idx and _json_safe(o.key) == wj:
+                            mapped_idx[oi] = cid_c
+                            break
+                if mapped_idx:
+                    routed_bot, _, _, _ = _get_ppo_bot_for_state(base_st, seat, compute=compute_mode)
+                    if isinstance(routed_bot, (_Arkos20WSLBotAdapter, _Gen4TitanWSLBotAdapter, _U19WSLBotAdapter)):
+                        probs, _ = routed_bot.search_probabilities(
+                            base_st, all_opts, room_code=code, room=room, preset=budget_mode, compute=compute_mode
+                        )
+                    else:
+                        probs, _ = routed_bot.probabilities(base_st, all_opts)
+                    best_oi = max(mapped_idx.keys(), key=lambda i: float(probs[i]))
+                    picked_cid = mapped_idx[best_oi]
+            except Exception:
+                pass
+        key_json = json.dumps(["project_cube", picked_cid], ensure_ascii=False)
         return {
             "ok": True,
-            "method": req.get("policy", "python-ppo"),
+            "method": policy,
             "command": {
                 "kind": "choice",
                 "player": seat,
-                "choice": cid0,
+                "choice": picked_cid,
                 "target": key_json,
             },
-            "summary": f"移走左缘项目方块：{cid0}",
+            "summary": f"移走项目方块：{_project_cube_label_zh(picked_cid)}",
         }
     policy = req.get("policy", "python-ppo")
     compute_mode = "cpu" if str(req.get("compute") or "gpu").strip().lower() == "cpu" else "gpu"
@@ -5007,7 +5756,7 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
         idx = next(i for i, option in enumerate(opts) if option.key == choice.key)
     else:
         budget_mode = str(req.get("budget") or "ultra").strip().lower()
-        if isinstance(routed_bot, (_Gen4TitanWSLBotAdapter, _U19WSLBotAdapter)):
+        if isinstance(routed_bot, (_Arkos20WSLBotAdapter, _Gen4TitanWSLBotAdapter, _U19WSLBotAdapter)):
             probs, _ = routed_bot.search_probabilities(
                 eval_st,
                 opts,
@@ -5076,7 +5825,13 @@ def _pick_ai_option(st: S.State, cand_opts: list[S.Option], code: str, n_states:
         return cand_opts[0]
     if st.n in PPO_CHECKPOINTS:
         actor_seat = engine.to_move(st)
-        bot, _, _, _ = _get_ppo_bot_for_state(st, actor_seat)
+        bot, _, _, _ = _get_ppo_bot_for_state(st, actor_seat, compute="cpu")
+        if isinstance(bot, _Arkos20WSLBotAdapter):
+            room = _ROOMS.get(code)
+            all_opts = engine.legal_options(st)
+            probs, _ = bot.probabilities(st, all_opts, room_code=code, room=room, compute="cpu")
+            prob_by_key = {o.key: float(probs[i]) for i, o in enumerate(all_opts)}
+            return max(cand_opts, key=lambda o: prob_by_key.get(o.key, -1.0))
         probs, _ = bot.probabilities(st, cand_opts)
         return cand_opts[int(probs.argmax())]
     from arknova.bot import GreedyBot
@@ -5435,10 +6190,25 @@ def _find_cmd_option_index(eval_st: S.State, seat: int, cmd: dict[str, Any], opt
     return None
 
 
+def _handle_match_statistics(req: dict[str, Any]) -> dict[str, Any]:
+    code = str(req["code"])
+    room = _ROOMS.get(code)
+    if room is None:
+        return {"ok": False, "error": f"Python worker 未找到房间 {code}"}
+    import py_match_analytics as _MA
+    stats = _MA.compute_arknova_match_statistics(
+        room,
+        translate_and_step=translate_and_step,
+        undone_indices_fn=_training_undone_indices,
+    )
+    return {"ok": True, "players": stats}
+
+
 def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
     code = str(req["code"])
     seat = int(req["seat"])
     names = list(req.get("names") or [])
+    compute_mode = "cpu" if str(req.get("compute") or "gpu").strip().lower() == "cpu" else "gpu"
     room = _ROOMS.get(code)
     if room is None:
         return {"ok": False, "error": f"Python worker 未找到房间 {code}"}
@@ -5447,14 +6217,18 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
     events: list[dict[str, Any]] = room["events"]
     if not states or not states[-1].over:
         return {"ok": False, "error": "对局结束后可查看赛后评价"}
-    player_name = names[seat] if 0 <= seat < len(names) else (room["names"][seat] if 0 <= seat < len(room["names"]) else f"Seat {seat + 1}")
+    eff_names = [
+        names[j] if 0 <= j < len(names) else (room["names"][j] if 0 <= j < len(room["names"]) else f"Seat {j + 1}")
+        for j in range(states[-1].n)
+    ]
+    player_name = eff_names[seat] if 0 <= seat < len(eff_names) else f"Seat {seat + 1}"
     st_end = states[-1]
     if st_end.n not in PPO_CHECKPOINTS:
         return {"ok": False, "error": f"python-ppo 仅支持 2/3/4 人模型，当前人数：{st_end.n}"}
-    bot, _, _, policy_label = _get_ppo_bot_for_state(st_end, seat)
+    bot, _, _, policy_label = _get_ppo_bot_for_state(st_end, seat, compute=compute_mode)
     removed = _training_undone_indices(events)
 
-    entries: list[dict[str, Any]] = []
+    pending_evals: list[dict[str, Any]] = []
     unrated = 0
     for i, ev in enumerate(events):
         cmd = ev.get("command") or {}
@@ -5477,18 +6251,42 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
         if actual_idx is None:
             unrated += 1
             continue
-        probs, val = bot.probabilities(eval_st, opts)
-        probs_list = [float(x) for x in probs.tolist()]
-        best_idx = max(range(len(opts)), key=lambda k: probs_list[k])
-        best_p = probs_list[best_idx] * 100.0
-        actual_p = probs_list[actual_idx] * 100.0
+        frame = eval_st.stack[-1]
+        pending_evals.append({
+            "state_idx": i,
+            "seq": i + 1,
+            "turn": int(turns[i]) if i < len(turns) else 0,
+            "eval_st": eval_st,
+            "opts": opts,
+            "actual_idx": actual_idx,
+            "frame_kind": frame.kind,
+            "opt_key": opts[actual_idx].key,
+            "chosen": _hint_option_label(eval_st, frame, opts[actual_idx]),
+        })
+
+    if isinstance(bot, _Arkos20WSLBotAdapter) and pending_evals:
+        batch_out = bot.eval_room_history(room, pending_evals, compute=compute_mode)
+    elif hasattr(bot, "probabilities_batch") and pending_evals:
+        batch_out = bot.probabilities_batch([(x["eval_st"], x["opts"]) for x in pending_evals])
+    else:
+        batch_out = []
+        for x in pending_evals:
+            probs, val = bot.probabilities(x["eval_st"], x["opts"])
+            batch_out.append(([float(p) for p in probs.tolist()], float(val)))
+
+    raw_evals: list[dict[str, Any]] = []
+    for x, (probs_list, val_raw) in zip(pending_evals, batch_out):
+        opts = x["opts"]
+        actual_idx = x["actual_idx"]
+        eval_st = x["eval_st"]
+        frame = eval_st.stack[-1]
+        best_idx = max(range(len(opts)), key=lambda k: probs_list[k]) if probs_list else 0
+        best_p = (probs_list[best_idx] * 100.0) if probs_list else 0.0
+        actual_p = (probs_list[actual_idx] * 100.0) if actual_idx < len(probs_list) else 0.0
+        # 1-indexed AI rank of player's actual choice (ties broken favorably by >=)
+        choice_rank = 1 + sum(1 for p_val in probs_list if p_val > (probs_list[actual_idx] if actual_idx < len(probs_list) else -1.0) + 1e-9)
         prob_gap = max(0.0, best_p - actual_p)
         gap = round(prob_gap / 10.0, 2)
-        val_cal = float(val)
-        win_pct = _ppo_win_chance(val_cal) * 100.0
-        frame = eval_st.stack[-1]
-        chosen_label = _hint_option_label(eval_st, frame, opts[actual_idx])
-        best_label = _hint_option_label(eval_st, frame, opts[best_idx])
         if actual_idx == best_idx:
             rating = "与模型建议一致"
         elif gap >= 4.0:
@@ -5497,33 +6295,45 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
             rating = "可比较其他方案"
         else:
             rating = "接近策略建议"
-        reasons = [
-            f"你的选择模型策略概率 {actual_p:.1f}%；最高推荐策略概率 {best_p:.1f}%（概率差 {prob_gap:.1f}%）",
-            f"当时局面 {policy_label} 胜率估值 {win_pct:.1f}%（价值 {val_cal:+.2f}）",
-        ]
-        entries.append({
-            "seq": i + 1,
-            "turn": int(turns[i]) if i < len(turns) else 0,
-            "chosen": chosen_label,
-            "suggested": best_label,
+        raw_evals.append({
+            "state_idx": x["state_idx"],
+            "seq": x["seq"],
+            "turn": x["turn"],
+            "frame_kind": x["frame_kind"],
+            "opt_key": x["opt_key"],
+            "actual_idx": actual_idx,
+            "best_idx": best_idx,
+            "choice_rank": choice_rank,
+            "num_opts": len(opts),
+            "actual_p": actual_p,
+            "best_p": best_p,
+            "prob_gap": prob_gap,
             "gap": gap,
             "rating": rating,
-            "reasons": reasons,
+            "val": float(val_raw),
+            "chosen": x["chosen"],
+            "suggested": _hint_option_label(eval_st, frame, opts[best_idx]),
         })
 
-    important = sum(1 for e in entries if e["gap"] >= 4.0)
-    return {
-        "ok": True,
-        "analysis": {
-            "player": seat,
-            "name": player_name,
-            "method": f"Python PPO 赛后复盘（{policy_label} 单次前向策略与胜率评估）：概率差仅供参考，不代表唯一正解。",
-            "summary": f"已评价 {len(entries)} 个有效决策，其中 {important} 个值得重点复盘。已排除撤回分支与唯一合法操作；{unrated} 个步骤未评价。",
-            "decisions": len(entries),
-            "entries": entries,
-            "unrated": unrated,
-        },
-    }
+    import py_match_analytics as _MA
+    all_player_stats = _MA.compute_arknova_match_statistics(
+        room,
+        translate_and_step=translate_and_step,
+        undone_indices_fn=_training_undone_indices,
+    )
+    analysis = _MA.build_strategic_postgame_analysis(
+        room=room,
+        seat=seat,
+        player_name=player_name,
+        names=eff_names,
+        policy_label=policy_label,
+        raw_evals=raw_evals,
+        unrated=unrated,
+        all_player_stats=all_player_stats,
+        rank_summary_fn=_ppo_rank_summary,
+        removed_indices=removed,
+    )
+    return {"ok": True, "analysis": analysis}
 
 
 HANDLERS = {
@@ -5538,6 +6348,7 @@ HANDLERS = {
     "ppo_advice": _handle_ppo_advice,
     "ppo_hint": _handle_ppo_hint,
     "ppo_analysis": _handle_ppo_analysis,
+    "match_statistics": _handle_match_statistics,
     "ai_assist_step": _handle_ai_assist_step,
     "prepare_h_bridge": _handle_prepare_h_bridge,
     "apply_h_bridge": _handle_apply_h_bridge,

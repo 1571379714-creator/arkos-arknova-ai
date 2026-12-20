@@ -1,11 +1,13 @@
 """Persistent WSL2 ROCm GPU / Pure-CPU MacroSearch v4.3 / v4.3-MP worker for Arkos 1.9 Universal 600M.
 
 Serves all non-Arkos-1.8 rooms across 2P / 3P / 4P x Base / Marine Worlds x Draft / NoDraft
-x Standard / Peaceful x Promo x all 25 maps using isolated `/root/arknova-rs-u19-v43/pylibs`:
-  - fast / low:         0-sim Arkos 1.9 Universal 600M policy + calibrated zero-leak V_obs
-  - medium:             MacroSearch v4.3 (2P) / v4.3-MP (3P/4P) light (~0.17–0.61s/step GPU)
-  - standard / high:    MacroSearch v4.3 (2P) / v4.3-MP (3P/4P) high  (~0.37–1.14s/step GPU)
-  - deep / ultra:       MacroSearch v4.3 (2P) / v4.3-MP (3P/4P) ultra (~0.35–1.47s/step GPU)
+x Standard / Peaceful x Promo x all 25 maps using isolated `/root/arknova-rs-u19-v43/pylibs`,
+aligned with the exact 5-tier search ladder used by Arkos 1.8:
+  - low (fast/none):            0-sim Arkos 1.9 Universal 600M policy + calibrated zero-leak V_obs
+  - medium (macrofast/light):   MacroSearch v4.3 / v4.3-MP macrofast (shallow lookahead, CPU-usable)
+  - high (macropro/standard):   MacroSearch v4.3 / v4.3-MP macropro (full scope + TD8, no Student-t verify)
+  - max (studentT_v64):         MacroSearch v4.3 / v4.3-MP studentT_v64 (full + Stage-2 Student-t verify)
+  - ultra (Gen4_Titan/deep):    MacroSearch v4.3 / v4.3-MP Gen4_Titan (locked Gate-U19-3 v4.3 / v4.3-MP)
 
 Supports two ops on one shared GPU/CPU model:
   1. `macro_choose`: Incremental `ParityEnv` + `PublicKnowledgeTracker` + zero-copy `PinnedStagingBuffer`
@@ -99,27 +101,65 @@ _U19_V43_COMMON: dict[str, Any] = {
 U19_MACRO_PRESETS: dict[str, dict[str, Any]] = {
     "medium": {
         **_U19_V43_COMMON,
-        "num_worlds": 8,
+        "num_worlds": 6,
+        "horizon_turns": 4,
+        "max_rollout_steps": 120,
+        "max_cands": 4,
         "opening_worlds": 10,
+        "opening_horizon_turns": 6,
+        "opening_max_cands": 6,
+        "endgame_vp_thresh": -18,
         "endgame_worlds": 12,
-        "horizon_turns": 12,
-        "opening_horizon_turns": 12,
-        "max_rollout_steps": 220,
-        "halving_first_worlds": 4,
-        "verify_extra_worlds": 4,
+        "endgame_horizon_turns": 99,
+        "skip_p1_thresh": 0.85,
+        "turn_skip_p1_thresh": 0.0,
+        "endgame_skip_p1_thresh": 0.96,
+        "min_cand_prob": 0.03,
+        "frame_scope": 1,
+        "prior_weight": 0.005,
+        "halving_first_worlds": 0,
+        "opp_reply_p_thresh": 0.80,
+        "traj_val_turn": 0,
+        "traj_val_weight": 0.0,
+        "verify_extra_worlds": 0,
+        "verify_t_thresh": 0.0,
         "verify_stage3_worlds": 0,
+        "verify_stage3_t_thresh": 0.0,
     },
     "high": {
         **_U19_V43_COMMON,
         "num_worlds": 12,
-        "opening_worlds": 16,
-        "endgame_worlds": 16,
         "horizon_turns": 16,
+        "max_rollout_steps": 240,
+        "opening_worlds": 16,
         "opening_horizon_turns": 14,
+        "endgame_vp_thresh": -18,
+        "endgame_worlds": 16,
+        "skip_p1_thresh": 0.97,
+        "turn_skip_p1_thresh": 0.0,
+        "endgame_skip_p1_thresh": 0.99,
+        "halving_first_worlds": 4,
+        "verify_extra_worlds": 0,
+        "verify_t_thresh": 0.0,
+        "verify_stage3_worlds": 0,
+        "verify_stage3_t_thresh": 0.0,
+    },
+    "max": {
+        **_U19_V43_COMMON,
+        "num_worlds": 16,
+        "horizon_turns": 18,
         "max_rollout_steps": 260,
+        "opening_worlds": 24,
+        "opening_horizon_turns": 16,
+        "endgame_worlds": 24,
+        "skip_p1_thresh": 0.975,
+        "turn_skip_p1_thresh": 0.0,
+        "endgame_skip_p1_thresh": 0.99,
         "halving_first_worlds": 6,
-        "verify_extra_worlds": 8,
-        "verify_stage3_worlds": 8,
+        "verify_extra_worlds": 12,
+        "verify_t_thresh": 2.0,
+        "verify_stage3_worlds": 0,
+        "verify_stage3_t_thresh": 0.0,
     },
     "ultra": {
         **_U19_V43_COMMON,
@@ -131,7 +171,9 @@ U19_MACRO_PRESETS: dict[str, dict[str, Any]] = {
         "max_rollout_steps": 260,
         "halving_first_worlds": 6,
         "verify_extra_worlds": 12,
+        "verify_t_thresh": 2.2,
         "verify_stage3_worlds": 16,
+        "verify_stage3_t_thresh": 1.9,
     },
 }
 
@@ -141,10 +183,14 @@ _PRESET_ALIASES = {
     "none": "low",
     "medium": "medium",
     "light": "medium",
+    "macrofast": "medium",
     "high": "high",
     "standard": "high",
-    "max": "ultra",
+    "macropro": "high",
+    "max": "max",
+    "studentt_v64": "max",
     "ultra": "ultra",
+    "gen4_titan": "ultra",
     "deep": "ultra",
     "v43": "ultra",
 }
@@ -160,14 +206,14 @@ def _default_research_roots() -> tuple[Path, Path, Path]:
         oracle = repo_root / "oracle" / "python-marine-draft"
     else:
         oracle = here.parents[4] / "research" / "python-marine-draft-20261114"
-    env_rs = os.environ.get("ARKNOVA_RS_U19_V43_ROOT") or os.environ.get("ARKNOVA_RS_ROOT")
+    env_rs = os.environ.get("ARKNOVA_RS_U19_V43_ROOT") or os.environ.get("ARKOS_RS_V19_REPO")
     if env_rs:
         rs_repo = Path(env_rs).expanduser().resolve()
     elif (repo_root / "macro-search" / "v43-mp").is_dir():
         rs_repo = repo_root / "macro-search" / "v43-mp"
     else:
         rs_repo = Path("/root/arknova-rs-u19-v43")
-    env_pkg = os.environ.get("ARKNOVA_RS_U19_V43_PKG") or os.environ.get("ARKOS_RS_PKG")
+    env_pkg = os.environ.get("ARKNOVA_RS_U19_V43_PKG") or os.environ.get("ARKOS_RS_V19_PKG") or os.environ.get("ARKOS_RS_PKG")
     if env_pkg:
         rs_pkg = Path(env_pkg).expanduser().resolve()
     elif (rs_repo / "pylibs").is_dir():
@@ -566,7 +612,28 @@ def main() -> None:
             )
             synced = []
         for k in norm_hist[len(synced) :]:
-            env.step_by_key_json(k)
+            try:
+                env.step_by_key_json(k)
+            except ValueError as step_exc:
+                msg = str(step_exc)
+                if k == '["done"]' and any(
+                    fk in msg for fk in ("marine_reef_order", "marine_project_reward_order", "token")
+                ):
+                    for _ in range(16):
+                        if env.is_over():
+                            break
+                        lkeys = [_norm_key(lk) for lk in env.legal_keys_json()]
+                        if not lkeys or not any(
+                            lk.startswith(('["reef"', '["project_reward"', '["token"')) for lk in lkeys
+                        ):
+                            break
+                        env.step_by_key_json(lkeys[0])
+                elif k == '["cube"]' and "illegal option JSON" in msg:
+                    # `runtime/arknova/marine.py` retains a trailing 1-option `("cube",)` step after
+                    # `("project",)`, whereas `arknova-rs-u19-v43` auto-runs `MarineProjectCube`.
+                    continue
+                else:
+                    raise
         env_cache[code] = (cfg_key, norm_hist, env)
         env_cache.move_to_end(code)
         while len(env_cache) > cache_max:
@@ -753,8 +820,18 @@ def main() -> None:
                         caller_probs[caller_idx_by_key[rk]] = rs_probs[r_i]
                     chosen_rs_key = _norm_key(str(res["chosen_key_json"]))
                     chosen_caller_idx = caller_idx_by_key[chosen_rs_key]
+                    mapped_cands: list[int] = []
+                    mapped_scores: list[float] = []
+                    for ri, sc in zip(res.get("cands") or [], res.get("cand_scores") or []):
+                        ri_int = int(ri)
+                        if 0 <= ri_int < len(rs_keys):
+                            ci = caller_idx_by_key.get(rs_keys[ri_int])
+                            if ci is not None:
+                                mapped_cands.append(ci)
+                                mapped_scores.append(float(sc))
                     best_sc = res.get("best_score")
-                    val = float(best_sc) if best_sc is not None else _root_obs_value(env)
+                    v_obs_val = _root_obs_value(env)
+                    val = float(best_sc) if best_sc is not None else v_obs_val
                     resp = {
                         "ok": True,
                         "fallback": False,
@@ -762,9 +839,49 @@ def main() -> None:
                         "probs": caller_probs,
                         "chosen_idx": chosen_caller_idx,
                         "val": val,
+                        "best_score": float(best_sc) if best_sc is not None else None,
+                        "v_obs_val": float(v_obs_val),
+                        "cands": mapped_cands,
+                        "cand_scores": mapped_scores,
                         "searched": bool(res["searched"]),
                         "verified": bool(res["verified"]),
                     }
+            elif op == "batch_choose":
+                items = req.get("items") or []
+                results: list[dict[str, Any]] = [{"probs": [], "val": 0.0} for _ in items]
+                valid_entries: list[tuple[int, dict[str, Any], int]] = []
+                for idx_item, item in enumerate(items):
+                    st = pickle.loads(base64.b64decode(item["state_b64"]))
+                    caller_keys = pickle.loads(base64.b64decode(item["caller_keys_b64"]))
+                    _hydrate_research_state(st)
+                    res_opts = engine.legal_options(st)
+                    key_to_res = {o.key: o for o in res_opts}
+                    eval_opts = [key_to_res.get(k, S.Option(k)) for k in caller_keys]
+                    if not eval_opts:
+                        continue
+                    obs = observe_v18_universal(st, eval_opts, privileged=False, max_seats=4)
+                    valid_entries.append((idx_item, obs, len(eval_opts)))
+                chunk_size = 24
+                for start_i in range(0, len(valid_entries), chunk_size):
+                    chunk = valid_entries[start_i:start_i + chunk_size]
+                    col = enc17.collate([c[1] for c in chunk])
+                    pk = max(1, int((col["sets"] > 0).sum(axis=1).max()))
+                    logits, vals = _forward_unpacked_policy_value(col, pk, obs_only=True)
+                    off = 0
+                    for ci, (orig_idx, _obs, n_opt) in enumerate(chunk):
+                        seg = logits[off:off + n_opt]
+                        off += n_opt
+                        probs_list = _softmax(seg)
+                        val_i = float(vals[ci]) if ci < vals.size else 0.0
+                        results[orig_idx] = {
+                            "probs": [float(x) for x in probs_list],
+                            "val": val_i,
+                        }
+                resp = {
+                    "ok": True,
+                    "results": results,
+                    "info": {"mode": "fast_batch", "model": "arkos-1.9-universal-600m"},
+                }
             elif op == "choose":
                 st = pickle.loads(base64.b64decode(req["state_b64"]))
                 caller_keys = pickle.loads(base64.b64decode(req["caller_keys_b64"]))

@@ -5,10 +5,12 @@
 //! across the fused Rayon `step + encode` pass after validating non-overlapping byte ranges.
 
 use arknova_core::data::game_data;
+use arknova_core::public_history::PUB_HISTORY_DIM;
 use arknova_encode::{PackedOptionBuffers, PackedStateBuffers};
 use arknova_search::{
     BootstrapMeta, DelayedTerminal, FinalAuxTargets, InitialEncodeMeta, OppBreakEvent,
-    PpoAuditGame, PpoEnvConfig, PpoError, PpoVecEnv as RustPpoVecEnv, SlotMode, StepMeta,
+    OppGroupSlice, OppTurnEvent, PpoAuditGame, PpoEnvConfig, PpoError, PpoVecEnv as RustPpoVecEnv,
+    SlotMode, StepMeta,
 };
 use numpy::{Element, PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadwriteArrayDyn};
 use pyo3::exceptions::{PyBufferError, PyKeyError, PyTypeError, PyValueError};
@@ -18,7 +20,7 @@ use pyo3::types::{PyDict, PyList};
 type StepTuple<'py> = (usize, usize, usize, usize, usize, usize, Bound<'py, PyDict>);
 type BootstrapTuple<'py> = (usize, usize, Bound<'py, PyDict>);
 
-fn map_ppo_err(e: PpoError) -> PyErr {
+pub(crate) fn map_ppo_err(e: PpoError) -> PyErr {
     match e {
         PpoError::InvalidAction(s) | PpoError::InvalidState(s) => PyValueError::new_err(s),
         PpoError::BufferTooSmall(s) => PyBufferError::new_err(s),
@@ -75,7 +77,7 @@ fn extract_rw<'py, T: Element>(
 }
 
 #[allow(dead_code)]
-struct StateBufGuards<'py> {
+pub(crate) struct StateBufGuards<'py> {
     scalars: PyReadwriteArrayDyn<'py, f32>,
     context: PyReadwriteArrayDyn<'py, i16>,
     packed_card_ids: PyReadwriteArrayDyn<'py, i16>,
@@ -88,7 +90,7 @@ struct StateBufGuards<'py> {
     priv_scalars: Option<PyReadwriteArrayDyn<'py, f32>>,
 }
 
-struct RawStatePtrs {
+pub(crate) struct RawStatePtrs {
     scalars: SendSlice<f32>,
     context: SendSlice<i16>,
     packed_card_ids: SendSlice<i16>,
@@ -102,7 +104,7 @@ struct RawStatePtrs {
 }
 
 impl RawStatePtrs {
-    fn push_ranges(&self, ranges: &mut Vec<(usize, usize)>) {
+    pub(crate) fn push_ranges(&self, ranges: &mut Vec<(usize, usize)>) {
         ranges.push(self.scalars.byte_range());
         ranges.push(self.context.byte_range());
         ranges.push(self.packed_card_ids.byte_range());
@@ -121,7 +123,7 @@ impl RawStatePtrs {
         }
     }
 
-    unsafe fn as_packed(&mut self) -> PackedStateBuffers<'_> {
+    pub(crate) unsafe fn as_packed(&mut self) -> PackedStateBuffers<'_> {
         unsafe {
             PackedStateBuffers {
                 scalars: self.scalars.as_mut_slice(),
@@ -140,7 +142,7 @@ impl RawStatePtrs {
 }
 
 #[allow(dead_code)]
-struct OptBufGuards<'py> {
+pub(crate) struct OptBufGuards<'py> {
     option_words: PyReadwriteArrayDyn<'py, i16>,
     option_cards: PyReadwriteArrayDyn<'py, i16>,
     option_numbers: PyReadwriteArrayDyn<'py, f32>,
@@ -151,7 +153,7 @@ struct OptBufGuards<'py> {
     owner: PyReadwriteArrayDyn<'py, i32>,
 }
 
-struct RawOptPtrs {
+pub(crate) struct RawOptPtrs {
     option_words: SendSlice<i16>,
     option_cards: SendSlice<i16>,
     option_numbers: SendSlice<f32>,
@@ -163,7 +165,7 @@ struct RawOptPtrs {
 }
 
 impl RawOptPtrs {
-    fn push_ranges(&self, ranges: &mut Vec<(usize, usize)>) {
+    pub(crate) fn push_ranges(&self, ranges: &mut Vec<(usize, usize)>) {
         ranges.push(self.option_words.byte_range());
         ranges.push(self.option_cards.byte_range());
         ranges.push(self.option_numbers.byte_range());
@@ -174,7 +176,7 @@ impl RawOptPtrs {
         ranges.push(self.owner.byte_range());
     }
 
-    unsafe fn as_packed(&mut self) -> PackedOptionBuffers<'_> {
+    pub(crate) unsafe fn as_packed(&mut self) -> PackedOptionBuffers<'_> {
         unsafe {
             PackedOptionBuffers {
                 option_words: self.option_words.as_mut_slice(),
@@ -190,7 +192,7 @@ impl RawOptPtrs {
     }
 }
 
-fn extract_state_bufs<'py>(
+pub(crate) fn extract_state_bufs<'py>(
     dict: &Bound<'py, PyDict>,
     require_priv: bool,
 ) -> PyResult<(StateBufGuards<'py>, RawStatePtrs)> {
@@ -239,7 +241,7 @@ fn extract_state_bufs<'py>(
     ))
 }
 
-fn extract_opt_bufs<'py>(dict: &Bound<'py, PyDict>) -> PyResult<(OptBufGuards<'py>, RawOptPtrs)> {
+pub(crate) fn extract_opt_bufs<'py>(dict: &Bound<'py, PyDict>) -> PyResult<(OptBufGuards<'py>, RawOptPtrs)> {
     let (g_ow, p_ow) = extract_rw::<i16>(dict, "option_words")?;
     let (g_oc, p_oc) = extract_rw::<i16>(dict, "option_cards")?;
     let (g_on, p_on) = extract_rw::<f32>(dict, "option_numbers")?;
@@ -272,7 +274,7 @@ fn extract_opt_bufs<'py>(dict: &Bound<'py, PyDict>) -> PyResult<(OptBufGuards<'p
     ))
 }
 
-fn verify_disjoint(ranges: &mut Vec<(usize, usize)>) -> PyResult<()> {
+pub(crate) fn verify_disjoint(ranges: &mut Vec<(usize, usize)>) -> PyResult<()> {
     ranges.retain(|&(s, e)| e > s);
     ranges.sort_unstable_by_key(|&(s, _)| s);
     for w in ranges.windows(2) {
@@ -334,11 +336,39 @@ fn delayed_terminals_to_pylist<'py>(
     Ok(list)
 }
 
+fn opp_turns_to_pylist<'py>(
+    py: Python<'py>,
+    evs: Vec<OppTurnEvent>,
+) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    for ev in evs {
+        let d = PyDict::new(py);
+        d.set_item("slot_id", ev.slot_id)?;
+        d.set_item("episode_id", ev.episode_id)?;
+        d.set_item("actor", ev.actor)?;
+        d.set_item("action_kind", ev.action_kind)?;
+        list.append(d)?;
+    }
+    Ok(list)
+}
+
+fn opp_groups_to_pylist<'py>(
+    py: Python<'py>,
+    groups: Vec<OppGroupSlice>,
+) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    for g in groups {
+        list.append((g.opp_id, g.n_start, g.n_end, g.m_start, g.m_end))?;
+    }
+    Ok(list)
+}
+
 fn initial_meta_to_tuple<'py>(py: Python<'py>, m: InitialEncodeMeta) -> PyResult<StepTuple<'py>> {
     let d = PyDict::new(py);
     let n_l = m.n_l;
     d.set_item("learner_slots", PyArray1::from_vec(py, m.learner_slots))?;
     d.set_item("opp_slots", PyArray1::from_vec(py, m.opp_slots))?;
+    d.set_item("opp_groups", opp_groups_to_pylist(py, m.opp_groups)?)?;
     d.set_item("actor", PyArray1::from_vec(py, m.actor))?;
     d.set_item("is_turn", PyArray1::from_vec(py, m.is_turn))?;
     d.set_item(
@@ -347,6 +377,16 @@ fn initial_meta_to_tuple<'py>(py: Python<'py>, m: InitialEncodeMeta) -> PyResult
     )?;
     d.set_item("episode_id", PyArray1::from_vec(py, m.episode_id))?;
     d.set_item("turn_number", PyArray1::from_vec(py, m.turn_number))?;
+    d.set_item(
+        "is_rgsc_restart",
+        PyArray1::from_vec(py, m.is_rgsc_restart),
+    )?;
+    if let Some(ph) = m.pub_history {
+        d.set_item(
+            "pub_history",
+            PyArray1::from_vec(py, ph).reshape([n_l, PUB_HISTORY_DIM])?,
+        )?;
+    }
     if let Some(bcs) = m.boot_cur_stats {
         d.set_item("boot_cur_stats", PyArray1::from_vec(py, bcs).reshape([n_l, 6])?)?;
     }
@@ -384,6 +424,7 @@ fn step_meta_to_tuple<'py>(py: Python<'py>, m: StepMeta) -> PyResult<StepTuple<'
     let prev_n_l = m.prev_slots.len();
     let n_l = m.n_l;
     let has_inc_aux = m.step_break_occ.is_some();
+    let has_hist = m.step_pub_history.is_some();
     d.set_item("prev_slots", PyArray1::from_vec(py, m.prev_slots))?;
     d.set_item("prev_actor", PyArray1::from_vec(py, m.prev_actor))?;
     d.set_item("prev_episode_id", PyArray1::from_vec(py, m.prev_episode_id))?;
@@ -413,10 +454,26 @@ fn step_meta_to_tuple<'py>(py: Python<'py>, m: StepMeta) -> PyResult<StepTuple<'
     if has_inc_aux {
         d.set_item("opp_break_events", opp_breaks_to_pylist(py, m.opp_break_events)?)?;
     }
+    if let Some(sph) = m.step_pub_history {
+        d.set_item(
+            "step_pub_history",
+            PyArray1::from_vec(py, sph).reshape([prev_n_l, PUB_HISTORY_DIM])?,
+        )?;
+    }
+    if let Some(sta) = m.step_turn_action {
+        d.set_item("step_turn_action", PyArray1::from_vec(py, sta))?;
+    }
+    if let Some(sfot) = m.step_forced_opp_turn {
+        d.set_item("step_forced_opp_turn", PyArray1::from_vec(py, sfot))?;
+    }
+    if has_hist {
+        d.set_item("opp_turn_events", opp_turns_to_pylist(py, m.opp_turn_events)?)?;
+    }
 
     let nxt = PyDict::new(py);
     nxt.set_item("learner_slots", PyArray1::from_vec(py, m.learner_slots))?;
     nxt.set_item("opp_slots", PyArray1::from_vec(py, m.opp_slots))?;
+    nxt.set_item("opp_groups", opp_groups_to_pylist(py, m.opp_groups)?)?;
     nxt.set_item("actor", PyArray1::from_vec(py, m.next_actor))?;
     nxt.set_item("is_turn", PyArray1::from_vec(py, m.next_is_turn))?;
     nxt.set_item(
@@ -425,6 +482,16 @@ fn step_meta_to_tuple<'py>(py: Python<'py>, m: StepMeta) -> PyResult<StepTuple<'
     )?;
     nxt.set_item("episode_id", PyArray1::from_vec(py, m.next_episode_id))?;
     nxt.set_item("turn_number", PyArray1::from_vec(py, m.next_turn_number))?;
+    nxt.set_item(
+        "is_rgsc_restart",
+        PyArray1::from_vec(py, m.next_is_rgsc_restart),
+    )?;
+    if let Some(nph) = m.next_pub_history {
+        nxt.set_item(
+            "pub_history",
+            PyArray1::from_vec(py, nph).reshape([n_l, PUB_HISTORY_DIM])?,
+        )?;
+    }
     if let Some(nbcs) = m.next_boot_cur_stats {
         nxt.set_item("boot_cur_stats", PyArray1::from_vec(py, nbcs).reshape([n_l, 6])?)?;
     }
@@ -445,10 +512,15 @@ fn audit_to_pydict<'py>(py: Python<'py>, g: PpoAuditGame) -> PyResult<Bound<'py,
     d.set_item("is_selfplay", g.is_selfplay)?;
     d.set_item("learner_seat", g.learner_seat)?;
     d.set_item("opp_id", g.opp_id)?;
+    d.set_item("opp_snap_id", g.opp_snap_id)?;
     d.set_item("scores", g.scores.to_vec())?;
     d.set_item("winners", g.winners)?;
     d.set_item("decisions", g.decisions)?;
     d.set_item("truncated", g.truncated)?;
+    d.set_item("is_rgsc_restart", g.is_rgsc_restart)?;
+    d.set_item("rgsc_start_turn", g.rgsc_start_turn)?;
+    d.set_item("t10_appeal", g.t10_appeal.to_vec())?;
+    d.set_item("t10_cons", g.t10_cons.to_vec())?;
     let mut seats = Vec::with_capacity(2);
     for s in &g.seats {
         let sd = PyDict::new(py);
@@ -493,7 +565,13 @@ impl PyPpoVecEnv {
         opp_map_weights=None,
         asym_selfplay_prob=0.0,
         map_weights=None,
-        collect_inc_aux=false
+        collect_inc_aux=false,
+        asym_excluded_maps=None,
+        rgsc_restart_prob=0.0,
+        rgsc_min_turn=12,
+        rgsc_max_turn=30,
+        rgsc_max_buf=16384,
+        collect_history=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -512,9 +590,28 @@ impl PyPpoVecEnv {
         asym_selfplay_prob: f32,
         map_weights: Option<Vec<f32>>,
         collect_inc_aux: bool,
+        asym_excluded_maps: Option<Vec<String>>,
+        rgsc_restart_prob: f32,
+        rgsc_min_turn: u16,
+        rgsc_max_turn: u16,
+        rgsc_max_buf: usize,
+        collect_history: bool,
     ) -> PyResult<Self> {
         if n_envs == 0 {
             return Err(PyValueError::new_err("n_envs must be > 0"));
+        }
+        if !rgsc_restart_prob.is_finite() || !(0.0..=1.0).contains(&rgsc_restart_prob) {
+            return Err(PyValueError::new_err(format!(
+                "rgsc_restart_prob must be in [0.0, 1.0], got {rgsc_restart_prob}"
+            )));
+        }
+        if rgsc_max_buf == 0 {
+            return Err(PyValueError::new_err("rgsc_max_buf must be > 0"));
+        }
+        if rgsc_min_turn > rgsc_max_turn {
+            return Err(PyValueError::new_err(format!(
+                "rgsc_min_turn ({rgsc_min_turn}) must be <= rgsc_max_turn ({rgsc_max_turn})"
+            )));
         }
         let parsed_maps = crate::parse_map_pool(map_pool)?;
         let parsed_opp_maps = if let Some(om) = opp_map_pool {
@@ -522,6 +619,15 @@ impl PyPpoVecEnv {
                 Vec::new()
             } else {
                 crate::parse_map_pool(Some(om))?
+            }
+        } else {
+            Vec::new()
+        };
+        let parsed_asym_excl = if let Some(ae) = asym_excluded_maps {
+            if ae.is_empty() {
+                Vec::new()
+            } else {
+                crate::parse_map_pool(Some(ae))?
             }
         } else {
             Vec::new()
@@ -542,7 +648,13 @@ impl PyPpoVecEnv {
             opp_map_pool: parsed_opp_maps,
             opp_map_weights: parsed_opp_weights,
             asym_selfplay_prob,
+            asym_excluded_maps: parsed_asym_excl,
             collect_inc_aux,
+            rgsc_restart_prob,
+            rgsc_min_turn,
+            rgsc_max_turn,
+            rgsc_max_buf,
+            collect_history,
         };
         let gd = game_data();
         let inner = py.detach(|| RustPpoVecEnv::new(cfg, gd));
@@ -562,6 +674,10 @@ impl PyPpoVecEnv {
         self.inner.num_opp_slots()
     }
 
+    fn has_vs_opponent_slots(&self) -> bool {
+        self.inner.has_vs_opponent_slots()
+    }
+
     fn set_map_weights(&mut self, weights: Vec<f32>) {
         self.inner.set_map_weights(weights);
     }
@@ -570,9 +686,35 @@ impl PyPpoVecEnv {
         self.inner.set_opp_map_weights(weights);
     }
 
+    fn set_asym_selfplay_prob(&mut self, prob: f32) {
+        self.inner.set_asym_selfplay_prob(prob);
+    }
+
+    fn set_asym_excluded_maps(&mut self, maps: Vec<String>) -> PyResult<()> {
+        let parsed = if maps.is_empty() {
+            Vec::new()
+        } else {
+            crate::parse_map_pool(Some(maps))?
+        };
+        self.inner.set_asym_excluded_maps(parsed);
+        Ok(())
+    }
+
+    fn set_opp_snap_id(&mut self, opp_id: u8, snap_id: u32) {
+        self.inner.set_opp_snap_id(opp_id, snap_id);
+    }
+
     #[pyo3(signature = (pool_fraction, immediate=false))]
     fn set_pool_fraction(&mut self, pool_fraction: f32, immediate: bool) {
         self.inner.set_pool_fraction(pool_fraction, immediate);
+    }
+
+    /// Configure simultaneous multi-group `VsOpponent` fractions: `[(opp_id, frac), ...]`.
+    #[pyo3(signature = (groups, immediate=false))]
+    fn set_group_fractions(&mut self, groups: Vec<(u8, f32)>, immediate: bool) -> PyResult<()> {
+        self.inner
+            .set_group_fractions(&groups, immediate)
+            .map_err(map_ppo_err)
     }
 
     /// Set per-slot modes: `(0, _)` = SelfPlay, `(opp_id >= 1, learner_seat in {0, 1})` = VsOpponent.
@@ -591,12 +733,25 @@ impl PyPpoVecEnv {
                 parsed.push(SlotMode::VsOpponent {
                     learner_seat,
                     opp_id,
+                    opp_snap_id: 0,
                 });
             }
         }
         self.inner
             .set_slot_modes(&parsed, immediate)
             .map_err(map_ppo_err)
+    }
+
+    /// Reset a specific list of slot indices cleanly (for zero-bias env staggering).
+    fn reset_slots(&mut self, py: Python<'_>, slot_indices: Vec<usize>) -> PyResult<()> {
+        let gd = game_data();
+        py.detach(|| self.inner.reset_slots(&slot_indices, gd))
+            .map_err(map_ppo_err)
+    }
+
+    /// Zero all cumulative counters and drop all pending audits (call after warmup staggering).
+    fn reset_stats(&mut self) {
+        self.inner.reset_stats();
     }
 
     #[pyo3(signature = (learner_buf, opp_buf=None))]
@@ -771,5 +926,62 @@ impl PyPpoVecEnv {
         d.set_item("truncated_games", s.truncated_games)?;
         d.set_item("pending_audits", s.pending_audits)?;
         Ok(d)
+    }
+
+    fn record_v_world(&mut self, v_world: PyReadonlyArray1<'_, f32>) -> PyResult<usize> {
+        let v_owned: Vec<f32>;
+        let v_slice: &[f32] = match v_world.as_slice() {
+            Ok(s) => s,
+            Err(_) => {
+                v_owned = v_world.as_array().iter().copied().collect();
+                v_owned.as_slice()
+            }
+        };
+        self.inner.record_v_world(v_slice).map_err(map_ppo_err)
+    }
+
+    fn set_rgsc_restart_prob(&mut self, prob: f32) -> PyResult<()> {
+        if !prob.is_finite() || !(0.0..=1.0).contains(&prob) {
+            return Err(PyValueError::new_err(format!(
+                "rgsc_restart_prob must be in [0.0, 1.0], got {prob}"
+            )));
+        }
+        self.inner.set_rgsc_restart_prob(prob);
+        Ok(())
+    }
+
+    fn rgsc_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let s = self.inner.rgsc_stats();
+        let d = PyDict::new(py);
+        d.set_item("enabled", s.enabled)?;
+        d.set_item("restart_prob", s.restart_prob)?;
+        d.set_item("min_turn", s.min_turn)?;
+        d.set_item("max_turn", s.max_turn)?;
+        d.set_item("max_buf", s.max_buf)?;
+        d.set_item("prb_len", s.prb_len)?;
+        d.set_item("pushed", s.pushed)?;
+        d.set_item("popped", s.popped)?;
+        d.set_item("det_skipped_rng", s.det_skipped_rng)?;
+        d.set_item("restarts", s.restarts)?;
+        d.set_item("turn0_resets", s.turn0_resets)?;
+        d.set_item("mean_restart_turn", s.mean_restart_turn)?;
+        d.set_item("mean_prb_priority", s.mean_prb_priority)?;
+        d.set_item("turn0_t10_games", s.turn0_t10_games)?;
+        d.set_item("turn0_t10_appeal_mean", s.turn0_t10_appeal_mean)?;
+        d.set_item("turn0_t10_cons_mean", s.turn0_t10_cons_mean)?;
+        Ok(d)
+    }
+
+    fn slot_snapshot_json(&self, slot_idx: usize) -> PyResult<String> {
+        let gd = game_data();
+        self.inner
+            .slot_snapshot_json(slot_idx, gd)
+            .map_err(map_ppo_err)
+    }
+
+    fn slot_is_rgsc_restart(&self, slot_idx: usize) -> PyResult<bool> {
+        self.inner
+            .slot_is_rgsc_restart(slot_idx)
+            .map_err(map_ppo_err)
     }
 }

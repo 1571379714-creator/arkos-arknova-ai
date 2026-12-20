@@ -9,23 +9,34 @@ pub mod buckets;
 pub mod endgame;
 pub mod eval_match;
 pub mod gumbel;
+pub mod macro_search;
 pub mod ppo_env;
 pub mod replay;
+pub mod rgsc_buffer;
 
 pub use batch_pool::{GumbelBatchPool, PoolStats, SelfPlaySample};
 pub use buckets::{
-    act_build_bucket, select_endgame_candidates, stratified_build_candidates, N_BUILD_BUCKETS,
+    act_build_bucket, build_exact_sig, dedup_build_options_exact, select_endgame_candidates,
+    select_v5_build_candidates, stratified_build_candidates, BuildExactSig, N_BUILD_BUCKETS,
 };
 pub use endgame::{
     exact_leaf_value, is_endgame, BatchKind, EndgameConfig, EndgameMatchRunner, MatchGameResult,
 };
 pub use eval_match::{AgentSpec, AuditSeatStats, H2HGameResult, HeadToHeadRunner};
 pub use gumbel::{GumbelConfig, GumbelResult, GumbelSearch, SearchNode};
+pub use macro_search::{
+    ExitDrainBatch, MacroBatchKind, MacroConfig, MacroExportConfig, MacroGameResult,
+    MacroH2HRunner, MacroResult, MacroSearch, MacroSeatStats, MacroTelemetry, PackedMacroMeta,
+    PackedSingleMacroMeta, SiblingDrainBatch, SingleMacroRunner, UnifiedAgentSpec,
+    VSearchDrainBatch,
+};
 pub use ppo_env::{
-    BootstrapMeta, DelayedTerminal, FinalAuxTargets, InitialEncodeMeta, OppBreakEvent, PpoAuditGame,
-    PpoEnvConfig, PpoError, PpoStats, PpoVecEnv, SlotMode, StepMeta,
+    compute_opp_next_turn_targets, BootstrapMeta, DelayedTerminal, FinalAuxTargets,
+    InitialEncodeMeta, OppBreakEvent, OppGroupSlice, OppTurnEvent, PpoAuditGame, PpoEnvConfig,
+    PpoError, PpoStats, PpoVecEnv, SlotMode, StepMeta,
 };
 pub use replay::{encode_sample_refs, ReplayBuffer, SampledBatch};
+pub use rgsc_buffer::{RgscBuffer, RgscEntry, RgscStats};
 
 pub fn encoder_version() -> u32 {
     arknova_encode::ENCODER_V17_VERSION

@@ -1,0 +1,77 @@
+{
+  "family": "Arkos 2.0",
+  "release_tag": "arkos-2.0",
+  "released_at": "2026-12-21",
+  "architecture": "M5-v4-20M (20.03M Dense, enc=v18 + v19 17-family 25-map features, max_seats=2)",
+  "training_scale": "4.5B decisions (Multi-Archetype Distill -> 3.0B PPO+PFSP -> 4.5B CRN-RGSC 70/30 -> M0 Frozen Multi-Head Calibration)",
+  "recommended_search": {
+    "engine": "MacroSearch v4.3 (v43_fast / v43_titan)",
+    "use_learned_belief": true,
+    "belief_final_temp": 0.8,
+    "belief_final_min_turn": 10,
+    "belief_hand_beta": 0.35,
+    "opp_intent_beta": 0.0,
+    "s2_adaptive_worlds": false
+  },
+  "checkpoints": [
+    {
+      "alias": "2.0-4.5b",
+      "filename": "arkos_2.0_4.5b_multihead.pt",
+      "size_bytes": 110334241,
+      "sha256": "27e47a526ba0c43d402d8f3cdb8afb1d2da08acceb840ca528df1a8e651a243a",
+      "has_vobs": true,
+      "vobs_ece": 0.0143,
+      "has_learned_belief": true,
+      "belief_final_nll_gain": 0.3309,
+      "belief_hand_auc": 0.6741,
+      "frozen_drift": 0.0,
+      "max_leak": 0.0,
+      "recommended": true
+    },
+    {
+      "alias": "2.0-4.5b-vobs",
+      "filename": "arkos_2.0_4.5b_vobs.pt",
+      "size_bytes": 100784141,
+      "sha256": "0951e10f8be82d45fa3f290c592a7d702350ff4060a55c328946d7115bcac3f",
+      "has_vobs": true,
+      "vobs_ece": 0.0143,
+      "has_learned_belief": false,
+      "frozen_drift": 0.0,
+      "max_leak": 0.0,
+      "recommended": false
+    }
+  ],
+  "holdout_20262000_0sim": {
+    "games_per_matchup": 5000,
+    "maps": 25,
+    "fail": 0,
+    "trunc": 0,
+    "vs_1.9_universal_600m": {
+      "wr_pct": 68.86,
+      "dvp": 11.24,
+      "se_vp": 0.31,
+      "ef": 4.079,
+      "turns": 32.11,
+      "maps_won": "25/25"
+    },
+    "vs_2.0_3.0b": {
+      "wr_pct": 52.7,
+      "dvp": 1.6,
+      "se_vp": 0.31,
+      "ef": 3.938,
+      "turns": 31.95,
+      "maps_won": "22/25"
+    }
+  },
+  "search_v43_fast_dev_20265000": {
+    "games": 100,
+    "maps": 25,
+    "vs_2.0_3.0b": {
+      "wr_pct": 60.5,
+      "dvp": 3.77,
+      "se_vp": 2.18,
+      "ef_45b": 4.256,
+      "ef_3b": 4.126
+    }
+  }
+}

@@ -1,0 +1,8473 @@
+//! High-Compute Macro-Horizon CRN Multi-World Search (`MacroSearch v4.3 / v4.3-MP`) for
+//! `Arkos 1.9 Universal` (`2..=4` players, 25 Maps, Marine/Base, Draft/NoDraft, Plan 11 Caves).
+//!
+//! Features (all strictly 0-bit 6+1-zone zero-leak verified across `2P/3P/4P`):
+//! 1. Adaptive uncertainty gating + 13-bucket `ActBuild` candidate stratification
+//! 2. CRN-paired Multi-World determinization (`v4.1` legacy OR Public-Info v2 constrained Hall-safe
+//!    determinizer + root `public_hand` sanitization across all opponents) with optional Bayesian
+//!    final-card weighting
+//! 3. Deep multi-turn lockstep policy rollouts (`H = 2..99` full turns) to clean `Frame::Turn`
+//!    boundaries (`Frame::Turn { player: self.actor }` in 3P/4P so `ValueOnly` ALWAYS evaluates
+//!    from `self.actor`'s exact perspective with zero invalid `-V(opp)` negation!) or exact
+//!    terminal game-over states (`state.over == true`), with `terminal_anchor_mode` (`0/1/2`) and
+//!    T1-2 horizon-gated Soft-Rao-Blackwell terminal anchor ramp + Dynamic Score Center
+//! 4. Exact `hybrid_rank_outcomes_and_margins` terminal scoring (`2P/3P/4P`, Marine & Base tiebreaks)
+//! 5. Deterministic Compound Turn-Macro Lifting (`expand_turn_macros`: `Turn -> Top-B Sub-Actions`,
+//!    100% same-actor so fully active in `2P`, `3P`, AND `4P`!)
+//! 6. 2-Ply Adversarial Opponent Counterplay (`opp_reply_cands` + `opp_sub_fork` + T1-4 `piKL`) &
+//!    3-Ply Max-Min-Max Follow-up (`me_next_cands` + `me_sub_fork`) in `2P` (auto-clamped to clean
+//!    1-ply in `3P/4P`)
+//! 7. Dual-Point TD(lambda) Trajectory Critic Anchor (`traj_val_turn`, `traj_val_turn2`)
+//! 8. Exact Paired-CRN Student-t Finals Verification + T1-3 Mini-Batched Top-Two CRN Racing
+//! 9. Interactive `SingleMacroRunner` (18793 web frontend `MacroSearcher`) & Multi-Seat
+//!    `MacroH2HRunner` with zero-copy packed `next_batch_into` (non-mutating `BufferTooSmall` retry)
+//!    and legacy `next_batch` parity
+
+use crate::buckets::{select_v5_build_candidates, stratified_build_candidates};
+use crate::endgame::advance_forced;
+use crate::gumbel::{is_strategic_frame, GumbelConfig, GumbelSearch};
+use crate::ppo_env::PpoError;
+use arknova_core::data::GameData;
+use arknova_core::determinize;
+use arknova_core::engine;
+use arknova_core::ids::{BuildingKind, CardType, MapId, N_PLAYERS};
+use arknova_core::public_events::{self, PublicKnowledgeTracker};
+use arknova_core::public_history::{PublicHistoryTracker, PublicPreSnap, PUB_HISTORY_DIM};
+use arknova_core::rng::GameRng;
+use arknova_core::scoring;
+use arknova_core::state::{ActionKey, Frame, GameState};
+use arknova_core::tables as T;
+use std::time::Instant;
+
+/// Exact 2-player Ark Nova terminal `(outcomes, margins, ranks)` with tie-break awareness.
+#[inline]
+fn hybrid_rank_outcomes_and_margins(
+    scores: &[i32],
+    tiebreaks: &[u8],
+) -> ([f32; N_PLAYERS], [f32; N_PLAYERS], [f32; N_PLAYERS]) {
+    debug_assert_eq!(scores.len(), N_PLAYERS);
+    debug_assert_eq!(tiebreaks.len(), N_PLAYERS);
+    let k0 = (scores[0], tiebreaks[0]);
+    let k1 = (scores[1], tiebreaks[1]);
+    let (o0, o1, r0, r1) = match k0.cmp(&k1) {
+        std::cmp::Ordering::Greater => (1.0f32, -1.0f32, 1.0f32, 2.0f32),
+        std::cmp::Ordering::Less => (-1.0f32, 1.0f32, 2.0f32, 1.0f32),
+        std::cmp::Ordering::Equal => (0.0f32, 0.0f32, 1.5f32, 1.5f32),
+    };
+    let d0 = (scores[0] - scores[1]) as f32;
+    ([o0, o1], [d0, -d0], [r0, r1])
+}
+use arknova_encode::v17::{
+    count_present_set_slots, encode_batch, encode_batch_packed_into, EncodeConfig, EncodedBatch,
+    PackedOptionBuffers, PackedStateBuffers,
+};
+use arknova_encode::vocab as EV;
+use rayon::prelude::*;
+use smallvec::SmallVec;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+const MAX_EVAL_DECISIONS: u32 = 4000;
+
+#[derive(Copy, Clone, Debug)]
+pub struct MacroConfig {
+    pub num_worlds: usize,
+    pub horizon_turns: i32,
+    pub max_rollout_steps: usize,
+    pub max_cands: usize,
+    pub opening_worlds: usize,
+    pub opening_horizon_turns: i32,
+    pub opening_max_cands: usize,
+    pub endgame_vp_thresh: i32,
+    pub endgame_worlds: usize,
+    pub endgame_horizon_turns: i32,
+    pub skip_p1_thresh: f32,
+    pub endgame_skip_p1_thresh: f32,
+    pub min_cand_prob: f32,
+    pub frame_scope: u8,
+    pub prior_weight: f32,
+    pub use_privileged_value: bool,
+    pub endgame_proj_blend: f32,
+    pub halving_first_worlds: usize,
+    pub rollout_temp: f32,
+    pub v18_housing: bool,
+    /// Encoder seat tensor width (`2..=4`; default `4` for Arkos 1.9 Universal).
+    pub max_seats: usize,
+    pub term_mgn_w: f32,
+    pub belief_final_beta: f32,
+    pub expand_turn_macros: usize,
+    pub opp_reply_cands: usize,
+    pub opp_reply_p_thresh: f32,
+    pub opp_minimax_w: f32,
+    pub traj_val_turn: i32,
+    pub traj_val_weight: f32,
+    pub me_next_cands: usize,
+    pub me_next_p_thresh: f32,
+    pub me_max_w: f32,
+    pub verify_extra_worlds: usize,
+    pub verify_margin: f32,
+    pub verify_top_k: usize,
+    /// Gen-4: Also fork opponent's uncertain action sub-frame if opponent's Turn was high-confidence (2P only).
+    pub opp_sub_fork: bool,
+    /// Gen-4: Also fork actor's next-turn uncertain action sub-frame if actor's Turn t+2 was high-confidence (2P only).
+    pub me_sub_fork: bool,
+    /// Gen-4: Second TD trajectory critic anchor at `root_turns + traj_val_turn2` (`0` = disabled).
+    pub traj_val_turn2: i32,
+    pub traj_val_weight2: f32,
+    /// Gen-4: Paired-CRN Student-t threshold for Adaptive Finals Verification (`0.0` = use scalar `verify_margin`).
+    pub verify_t_thresh: f32,
+    /// Gen-4.1: Stage-3 Championship Tiebreaker extra CRN worlds for top-2 distinct-root finalists (`0` = disabled).
+    pub verify_stage3_worlds: usize,
+    /// Gen-4.1: Paired-CRN Student-t threshold to trigger Stage-3 Championship Tiebreaker.
+    pub verify_stage3_t_thresh: f32,
+    /// Gen-4.1: Optional dedicated skip_p1 threshold on high-leverage Frame::Turn (`0.0` = use `skip_p1_thresh`).
+    pub turn_skip_p1_thresh: f32,
+    /// Gen-4.2: Terminal trajectory-anchor handling (`0` = v4.1 legacy blend into exact terminal;
+    /// `1` = skip anchor blend whenever branch reaches `state.over`;
+    /// `2` = disable trajectory anchors completely in endgame + skip anchor when `state.over`).
+    pub terminal_anchor_mode: u8,
+    /// Gen-4.2: Enable Public-Info v2 (`PublicKnowledgeTracker` + reverse-epoch Hall-safe
+    /// `constrained_determinize_v2_with_belief` + root `public_hand` ghost-card sanitization).
+    pub use_public_info_v2: bool,
+    /// Tier-1 T1-2 (`MacroSearch v4.3`, default OFF = 0): horizon-gated Soft-Rao-Blackwell
+    /// terminal anchor ramp (turns post-anchor; `0.0` weight when `end_by.is_some()` at root).
+    pub soft_term_anchor_turns: u16,
+    /// Tier-1 T1-2 (default OFF = false): KataGo Dynamic Score Center (`root_vp_lead`) on
+    /// terminal VP-margin `tanh((final_margin - root_vp_lead) / score_center_scale)`.
+    pub dynamic_score_center: bool,
+    /// Tier-1 T1-2 (default 20.0): denominator scale for centered terminal margin `tanh`.
+    pub score_center_scale: f32,
+    /// Tier-1 T1-3 (default OFF = false): mini-batched Top-Two Paired-CRN racing replacing
+    /// rigid Stage 2/3 verification blocks while strictly preserving CRN world pairing.
+    pub top_two_racing: bool,
+    pub race_batch_worlds: u16,
+    pub race_t_stop: f32,
+    pub race_max_worlds: u16,
+    /// Tier-1 T1-4 (default OFF = 0.0, 2P only): log-space `piKL`-Boltzmann soft-min opponent reply
+    /// inverse-temperature (`log w_r = ln(max(pi_opp(r), 1e-12)) - eta * Q(w, a, r)`).
+    pub opp_pikl_eta: f32,
+    /// Track #4 (`M4-Free5`, default OFF = false): on `Frame::Upgrade` and `Frame::UpgradeOrWorker`,
+    /// bypass `skip_p1_thresh`, `min_cand_prob`, `max_cands`, and Stage-1 sequential halving so ALL
+    /// legal upgrade choices (plus `Worker` if legal, <= 6 options) are evaluated via Paired-CRN rollouts.
+    pub force_expand_all_upgrades: bool,
+    /// Track #4 (`M4-Free5`, default `-1.0`): optional `prior_weight` override on forced upgrade frames
+    /// (`< 0.0` = use `prior_weight * prior_logp.max(-3.5)` floor; `0.0` = strictly prior-free Q ranking).
+    pub upgrade_prior_weight: f32,
+
+    // ---- MacroSearch v5.0 flags (ALL default OFF => exact 0.00e+00 v4.3 parity!) ----
+    /// `E1`: Stage-0 zero-leak root probe (`K = v5_root_probe_worlds`) consuming `aux_inc_world` / `aux_binary`.
+    pub v5_aux_root_gating: bool,
+    pub v5_root_probe_worlds: usize,
+    pub v5_endgame_rem_turns_thresh: f32,
+    pub v5_endgame_rem_breaks_thresh: f32,
+    pub v5_proj_race_thresh: f32,
+    /// `E1`: Break-Boundary Alignment (extend rollout leaves past `target_turns` when `break_left <= thresh`).
+    pub v5_break_align_thresh: i32,
+    pub v5_break_align_max_extra_steps: u16,
+    /// `E1`: Post-crossing (`end_by.is_some()`) batched exact 2-Ply Expectimax (zero leaf value error!).
+    pub v5_exact_post_crossing: bool,
+    pub v5_post_crossing_worlds: usize,
+    pub v5_post_crossing_max_cands: usize,
+    pub v5_post_crossing_macro_sub: usize,
+    pub v5_post_crossing_opp_replies: usize,
+    /// `E2b`: `ActBuild` root Top-2 global prior + cross-bucket stratification & 100% exact 25-map dedup.
+    pub v5_build_top2_strat: bool,
+    pub v5_build_exact_dedup: bool,
+    /// `E2c`: 3 high-leverage adaptive windows + zero-leak `|E[V_world(det)]| > v5_decided_v_thresh` fast-cut.
+    pub v5_adaptive_windows: bool,
+    pub v5_opening_worlds: usize,
+    pub v5_opening_max_cands: usize,
+    pub v5_opening_horizon_turns: i32,
+    pub v5_first_upgrade_expand_all: bool,
+    pub v5_pre_break_thresh: i32,
+    pub v5_pre_break_worlds: usize,
+    pub v5_pre_break_opp_replies: usize,
+    pub v5_precross_worlds: usize,
+    pub v5_precross_verify_worlds: usize,
+    pub v5_precross_opp_replies: usize,
+    pub v5_precross_me_next: usize,
+    pub v5_decided_v_thresh: f32,
+    pub v5_decided_worlds: usize,
+    pub v5_build_skip_p1_thresh: f32,
+    /// `E2c`: Stage-boundary hard wall-clock budget in milliseconds (`0` = disabled; NEVER breaks CRN mid-batch!).
+    pub time_budget_ms: u32,
+    // ---- Route 1 + Route 2: Root-Only Learned BeliefNet + S2 Adaptive World Allocation (ALL default OFF) ----
+    /// Enable root-only public BeliefNet query (`MacroPhase::NeedRootBelief`) to weight determinizations.
+    pub use_learned_belief: bool,
+    /// Inverse temperature for learned opponent Zone 5 final-card sampling (`<= 0.0` disables).
+    pub belief_final_temp: f32,
+    /// Minimum opponent `turns_taken` before learned Zone 5 final-card weighting activates (always active post-discard).
+    pub belief_final_min_turn: i32,
+    /// Sampling strength for learned opponent Zone 2 hidden non-public hand tag weighting (`<= 0.0` disables).
+    pub belief_hand_beta: f32,
+    /// Enable S2 adaptive Stage-1 world allocation from root public `|V_world - V_obs|` uncertainty gap.
+    pub s2_adaptive_worlds: bool,
+    pub s2_gap_lo: f32,
+    pub s2_gap_hi: f32,
+    pub s2_lo_mult: f32,
+    pub s2_hi_mult: f32,
+    /// Plan 1 opponent next-turn intent log-prior bias strength at ply-2 `opp_reply_cands` (`0.0` = OFF).
+    pub opp_intent_beta: f32,
+    // ---- MacroSearch v6 M1.1: Opening / ActionDraft Widening (default OFF) ----
+    pub v6_setup_funnel: bool,
+    pub v6_setup_stage1_cands: usize,
+    pub v6_setup_stage1_worlds: usize,
+    pub v6_setup_stage1_horizon: i32,
+    pub v6_setup_stage2_cands: usize,
+    pub v6_setup_stage2_horizon: i32,
+    pub v6_expand_all_action_draft: bool,
+    // ---- MacroSearch v6 M1.2: Near-Deterministic Multi-Ply Endgame Beam Solver (default OFF) ----
+    pub v6_endgame_beam: bool,
+    pub v6_endgame_vp_trigger: i32,
+    pub v6_endgame_beam_depth: usize,
+    pub v6_endgame_beam_width: usize,
+    pub v6_endgame_worlds: usize,
+    pub v6_endgame_max_nodes: usize,
+    // ---- MacroSearch v6 M1.3: Conditional Stage-2 3-Ply + Sub-Fork Deepening (default OFF) ----
+    pub v6_cond_deepen: bool,
+    pub v6_cond_deepen_margin: f32,
+    pub v6_cond_deepen_t_thresh: f32,
+    pub v6_cond_deepen_top_k: usize,
+    pub v6_cond_deepen_worlds: usize,
+    pub v6_cond_deepen_opp_sub_fork: bool,
+    pub v6_cond_deepen_me_next: usize,
+    pub v6_cond_deepen_me_sub_fork: bool,
+}
+
+impl Default for MacroConfig {
+    fn default() -> Self {
+        Self {
+            num_worlds: 16,
+            horizon_turns: 4,
+            max_rollout_steps: 160,
+            max_cands: 6,
+            opening_worlds: 24,
+            opening_horizon_turns: 6,
+            opening_max_cands: 10,
+            endgame_vp_thresh: -18,
+            endgame_worlds: 24,
+            endgame_horizon_turns: 99,
+            skip_p1_thresh: 0.92,
+            endgame_skip_p1_thresh: 0.985,
+            min_cand_prob: 0.015,
+            frame_scope: 1,
+            prior_weight: 0.01,
+            use_privileged_value: true,
+            endgame_proj_blend: 0.0,
+            halving_first_worlds: 0,
+            rollout_temp: 0.0,
+            v18_housing: true,
+            max_seats: N_PLAYERS,
+            term_mgn_w: 0.15,
+            belief_final_beta: 0.0,
+            expand_turn_macros: 0,
+            opp_reply_cands: 0,
+            opp_reply_p_thresh: 0.85,
+            opp_minimax_w: 0.70,
+            traj_val_turn: 0,
+            traj_val_weight: 0.0,
+            me_next_cands: 0,
+            me_next_p_thresh: 0.80,
+            me_max_w: 0.75,
+            verify_extra_worlds: 0,
+            verify_margin: 0.08,
+            verify_top_k: 3,
+            opp_sub_fork: false,
+            me_sub_fork: false,
+            traj_val_turn2: 0,
+            traj_val_weight2: 0.0,
+            verify_t_thresh: 0.0,
+            verify_stage3_worlds: 0,
+            verify_stage3_t_thresh: 0.0,
+            turn_skip_p1_thresh: 0.0,
+            terminal_anchor_mode: 0,
+            use_public_info_v2: false,
+            soft_term_anchor_turns: 0,
+            dynamic_score_center: false,
+            score_center_scale: 20.0,
+            top_two_racing: false,
+            race_batch_worlds: 8,
+            race_t_stop: 2.4,
+            race_max_worlds: 128,
+            opp_pikl_eta: 0.0,
+            force_expand_all_upgrades: false,
+            upgrade_prior_weight: -1.0,
+            v5_aux_root_gating: false,
+            v5_root_probe_worlds: 6,
+            v5_endgame_rem_turns_thresh: 6.5,
+            v5_endgame_rem_breaks_thresh: 0.35,
+            v5_proj_race_thresh: 0.35,
+            v5_break_align_thresh: 2,
+            v5_break_align_max_extra_steps: 0,
+            v5_exact_post_crossing: false,
+            v5_post_crossing_worlds: 12,
+            v5_post_crossing_max_cands: 6,
+            v5_post_crossing_macro_sub: 3,
+            v5_post_crossing_opp_replies: 3,
+            v5_build_top2_strat: false,
+            v5_build_exact_dedup: false,
+            v5_adaptive_windows: false,
+            v5_opening_worlds: 32,
+            v5_opening_max_cands: 8,
+            v5_opening_horizon_turns: 18,
+            v5_first_upgrade_expand_all: false,
+            v5_pre_break_thresh: 3,
+            v5_pre_break_worlds: 24,
+            v5_pre_break_opp_replies: 3,
+            v5_precross_worlds: 24,
+            v5_precross_verify_worlds: 24,
+            v5_precross_opp_replies: 3,
+            v5_precross_me_next: 2,
+            v5_decided_v_thresh: 0.85,
+            v5_decided_worlds: 8,
+            v5_build_skip_p1_thresh: 0.88,
+            time_budget_ms: 0,
+            use_learned_belief: false,
+            belief_final_temp: 0.0,
+            belief_final_min_turn: 6,
+            belief_hand_beta: 0.0,
+            s2_adaptive_worlds: false,
+            s2_gap_lo: 0.08,
+            s2_gap_hi: 0.22,
+            s2_lo_mult: 0.70,
+            s2_hi_mult: 1.45,
+            opp_intent_beta: 0.0,
+            v6_setup_funnel: false,
+            v6_setup_stage1_cands: 20,
+            v6_setup_stage1_worlds: 8,
+            v6_setup_stage1_horizon: 18,
+            v6_setup_stage2_cands: 4,
+            v6_setup_stage2_horizon: 28,
+            v6_expand_all_action_draft: false,
+            v6_endgame_beam: false,
+            v6_endgame_vp_trigger: -16,
+            v6_endgame_beam_depth: 4,
+            v6_endgame_beam_width: 3,
+            v6_endgame_worlds: 12,
+            v6_endgame_max_nodes: 256,
+            v6_cond_deepen: false,
+            v6_cond_deepen_margin: 0.08,
+            v6_cond_deepen_t_thresh: 2.0,
+            v6_cond_deepen_top_k: 2,
+            v6_cond_deepen_worlds: 16,
+            v6_cond_deepen_opp_sub_fork: true,
+            v6_cond_deepen_me_next: 2,
+            v6_cond_deepen_me_sub_fork: true,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MacroBatchKind {
+    PolicyOnly,
+    ValueOnly,
+    PolicyAndValue,
+    RootBelief,
+}
+
+#[inline]
+fn macro_total_turns(state: &GameState) -> i32 {
+    state.players.iter().map(|p| p.turns_taken as i32).sum()
+}
+
+#[inline]
+fn macro_break_left(state: &GameState) -> i32 {
+    (T::BREAK_TRACK_2P - state.break_pos).max(0)
+}
+
+/// Shared E1 Break-Boundary Alignment check used by BOTH `advance_branch_in_place` and `advance_after_step`.
+/// Returns `true` when a horizon leaf sits `1..=thresh` steps before a Break and should be extended by 1 ply.
+#[inline]
+fn should_extend_break_align(
+    state: &GameState,
+    break_align_extra: &mut u16,
+    max_extra: u16,
+    thresh: i32,
+    allow_align: bool,
+) -> bool {
+    if !allow_align || max_extra == 0 || *break_align_extra >= max_extra {
+        return false;
+    }
+    let b_left = macro_break_left(state);
+    if b_left > 0 && b_left <= thresh {
+        *break_align_extra += 1;
+        true
+    } else {
+        false
+    }
+}
+
+#[inline]
+fn macro_is_endgame(state: &GameState, vp_thresh: i32) -> bool {
+    state.end_by.is_some()
+        || state
+            .players
+            .iter()
+            .any(|p| p.victory_points() >= vp_thresh)
+}
+
+#[inline]
+fn vp_lead_vs_best_opp(state: &GameState, actor: u8) -> f32 {
+    let n = state.n_players();
+    let my_vp = state.players[actor as usize].victory_points();
+    let best_opp = (0..n)
+        .filter(|&j| j != actor as usize)
+        .map(|j| state.players[j].victory_points())
+        .max()
+        .unwrap_or(my_vp);
+    (my_vp - best_opp) as f32
+}
+
+#[inline]
+fn is_horizon_turn(state: &GameState, actor: u8) -> bool {
+    if state.n_players() == 2 {
+        matches!(state.stack.last(), Some(Frame::Turn { .. }))
+    } else {
+        matches!(state.stack.last(), Some(Frame::Turn { player }) if *player == actor)
+    }
+}
+
+/// Canonicalize a non-terminal 3P/4P rollout cutoff leaf to `actor`'s perspective so `v17`/`v18`
+/// encodes `self.actor` in relative seat 0 without any invalid `-V(opp)` sign negation.
+/// Only invoked when `rollout_done == true` (branch is never stepped again).
+#[inline]
+fn canonicalize_multiseat_leaf(state: &mut GameState, actor: u8) {
+    if state.n_players() >= 3 && !state.over && engine::to_move(state) != actor {
+        state.stack.clear();
+        state.stack.push(Frame::Turn { player: actor });
+        state.current = actor;
+    }
+}
+
+#[inline]
+fn is_opening_frame(frame: &Frame) -> bool {
+    matches!(frame, Frame::ActionDraft { .. } | Frame::SetupKeep { .. })
+}
+
+/// Canonical strategic frame code for Plan 2 (`Macro-Frame Strategic ExIt`):
+/// `0=Turn, 1=Upgrade, 2=UpgradeOrWorker, 3=SetupKeep, 4=ActionDraft`.
+/// Strictly matches `gumbel::is_strategic_frame`; non-strategic frames (`ActBuild`, `DiscardHand`,
+/// `TakeCard`, etc.) return `None` and are NEVER exported.
+#[inline]
+fn strategic_frame_code(frame: &Frame) -> Option<u8> {
+    match frame {
+        Frame::Turn { .. } => Some(0),
+        Frame::Upgrade { .. } => Some(1),
+        Frame::UpgradeOrWorker { .. } => Some(2),
+        Frame::SetupKeep { .. } => Some(3),
+        Frame::ActionDraft { .. } => Some(4),
+        _ => None,
+    }
+}
+
+/// Opt-in Plan 2 (`record_exit`) + Plan 3 (`record_sibling_leaves`) export configuration
+/// for `MacroH2HRunner`. Default is all OFF (`0.00e+00` backward parity, zero overhead).
+#[derive(Copy, Clone, Debug)]
+pub struct MacroExportConfig {
+    pub record_exit: bool,
+    /// Bitmask of `model_id`s to record (`bit0 = Seat A / model 0`, `bit1 = Seat B / model 1`, `3 = Both`).
+    pub exit_seat_mask: u8,
+    /// Hard resident sample cap to bound memory (`<200 MB`).
+    pub exit_max_samples: usize,
+    pub record_sibling_leaves: bool,
+    /// Bitmask of `model_id`s to record sibling leaves (`3 = Both`).
+    pub sibling_seat_mask: u8,
+    /// Maximum distinct candidate pairs per search (`best vs 2nd`, `+ best vs 3rd` if `>= 2`).
+    pub sibling_max_pairs_per_search: usize,
+    /// Maximum matched CRN worlds (`1..=4`) emitted per candidate pair.
+    pub sibling_max_worlds_per_pair: usize,
+    /// Hard resident pair cap to bound memory (`<200 MB`).
+    pub sibling_max_pairs: usize,
+    // ---- M2: Search-Game V_search Trajectory Exporter (default OFF) ----
+    pub record_vsearch_traj: bool,
+    /// Bitmask of `model_id`s to record (`bit0 = Seat A`, `bit1 = Seat B`, `3 = Both`).
+    pub vsearch_seat_mask: u8,
+    /// Hard resident sample cap to bound memory.
+    pub vsearch_max_samples: usize,
+    /// Sample 1 of every `vsearch_sample_stride` eligible routine turns (overrides bypass stride).
+    pub vsearch_sample_stride: u32,
+}
+
+impl Default for MacroExportConfig {
+    fn default() -> Self {
+        Self {
+            record_exit: false,
+            exit_seat_mask: 0b11,
+            exit_max_samples: 65536,
+            record_sibling_leaves: false,
+            sibling_seat_mask: 0b11,
+            sibling_max_pairs_per_search: 2,
+            sibling_max_worlds_per_pair: 1,
+            sibling_max_pairs: 32768,
+            record_vsearch_traj: false,
+            vsearch_seat_mask: 0b11,
+            vsearch_max_samples: 65536,
+            vsearch_sample_stride: 1,
+        }
+    }
+}
+
+#[inline]
+fn try_reserve_cap(counter: &AtomicUsize, cap: usize) -> bool {
+    if cap == 0 {
+        return false;
+    }
+    counter
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            if cur < cap {
+                Some(cur + 1)
+            } else {
+                None
+            }
+        })
+        .is_ok()
+}
+
+struct SiblingLeafSnap {
+    state: GameState,
+    v_base: f32,
+    sign: f32,
+    opp_prior_w: f32,
+    is_anchor1: bool,
+}
+
+struct ExitSample {
+    state: GameState,
+    options: Vec<ActionKey>,
+    cand_q: Vec<f32>,
+    cand_mask: Vec<u8>,
+    prior_prob: Vec<f32>,
+    chosen_idx: i32,
+    greedy_idx: i32,
+    was_searched: u8,
+    was_override: u8,
+    frame_kind: u8,
+    turn_pp: u16,
+    outcome_win: f32,
+    outcome_mgn: f32,
+    game_id: i32,
+    deal_seed: u64,
+    actor: u8,
+    model_id: u8,
+}
+
+struct SiblingPair {
+    leaf_a: GameState,
+    leaf_b: GameState,
+    q_a: f32,
+    q_b: f32,
+    v_base_a: f32,
+    v_base_b: f32,
+    sign_a: f32,
+    sign_b: f32,
+    turn_pp: u16,
+    game_id: i32,
+    deal_seed: u64,
+    world_id: u32,
+    n_common_worlds: u16,
+}
+
+/// Packed strictly-public strategic-frame ExIt batch drained from `MacroH2HRunner`.
+pub struct ExitDrainBatch {
+    pub batch_size: usize,
+    pub total_options: usize,
+    pub pack_len: usize,
+    pub enc_cfg: EncodeConfig,
+    pub scalars: Vec<f32>,
+    pub context: Vec<i16>,
+    pub packed_card_ids: Vec<i16>,
+    pub packed_set_extras: Vec<f32>,
+    pub packed_slot_kind: Vec<u8>,
+    pub maps_dyn: Vec<u8>,
+    pub maps_bid: Vec<i16>,
+    pub option_words: Vec<i16>,
+    pub option_cards: Vec<i16>,
+    pub option_numbers: Vec<f32>,
+    pub option_cell_ids: Vec<u8>,
+    pub option_packed_slots: Vec<i16>,
+    pub option_build_cat: Vec<u8>,
+    pub counts: Vec<i32>,
+    pub owner: Vec<i32>,
+    pub cand_q: Vec<f32>,
+    pub cand_mask: Vec<u8>,
+    pub prior_prob: Vec<f32>,
+    pub chosen_idx: Vec<i32>,
+    pub greedy_idx: Vec<i32>,
+    pub was_searched: Vec<u8>,
+    pub was_override: Vec<u8>,
+    pub frame_kind: Vec<u8>,
+    pub turn_pp: Vec<u16>,
+    pub outcome_win: Vec<f32>,
+    pub outcome_mgn: Vec<f32>,
+    pub game_id: Vec<i32>,
+    pub deal_seed: Vec<u64>,
+    pub actor: Vec<u8>,
+    pub model_id: Vec<u8>,
+}
+
+/// Packed privileged paired-CRN sibling leaf batch drained from `MacroH2HRunner` (shared `pack_len`).
+pub struct SiblingDrainBatch {
+    pub num_pairs: usize,
+    pub pack_len: usize,
+    pub enc_cfg: EncodeConfig,
+    pub leaf_a_scalars: Vec<f32>,
+    pub leaf_a_context: Vec<i16>,
+    pub leaf_a_packed_card_ids: Vec<i16>,
+    pub leaf_a_packed_set_extras: Vec<f32>,
+    pub leaf_a_packed_slot_kind: Vec<u8>,
+    pub leaf_a_maps_dyn: Vec<u8>,
+    pub leaf_a_maps_bid: Vec<i16>,
+    pub leaf_a_priv_sets: Vec<i16>,
+    pub leaf_a_priv_positions: Vec<f32>,
+    pub leaf_a_priv_scalars: Vec<f32>,
+    pub leaf_b_scalars: Vec<f32>,
+    pub leaf_b_context: Vec<i16>,
+    pub leaf_b_packed_card_ids: Vec<i16>,
+    pub leaf_b_packed_set_extras: Vec<f32>,
+    pub leaf_b_packed_slot_kind: Vec<u8>,
+    pub leaf_b_maps_dyn: Vec<u8>,
+    pub leaf_b_maps_bid: Vec<i16>,
+    pub leaf_b_priv_sets: Vec<i16>,
+    pub leaf_b_priv_positions: Vec<f32>,
+    pub leaf_b_priv_scalars: Vec<f32>,
+    pub q_a: Vec<f32>,
+    pub q_b: Vec<f32>,
+    pub v_base_a: Vec<f32>,
+    pub v_base_b: Vec<f32>,
+    pub sign_a: Vec<f32>,
+    pub sign_b: Vec<f32>,
+    pub turn_pp: Vec<u16>,
+    pub game_id: Vec<i32>,
+    pub deal_seed: Vec<u64>,
+    pub world_id: Vec<u32>,
+    pub n_common_worlds: Vec<u16>,
+}
+
+struct VSearchSample {
+    state: GameState,
+    game_id: i32,
+    deal_seed: u64,
+    seat: u8,
+    model_id: u8,
+    turn_idx: u16,
+    turn_pp: u16,
+    breaks_done: u16,
+    was_searched: u8,
+    was_override: u8,
+    dq_search: f32,
+    chosen_idx: i32,
+    z_win: f32,
+    z_margin: f32,
+    rem_turns: f32,
+    rem_breaks: f32,
+}
+
+/// Packed privileged search-game trajectory batch drained from `MacroH2HRunner` for M2 `V_search`.
+pub struct VSearchDrainBatch {
+    pub batch_size: usize,
+    pub pack_len: usize,
+    pub enc_cfg: EncodeConfig,
+    pub scalars: Vec<f32>,
+    pub context: Vec<i16>,
+    pub packed_card_ids: Vec<i16>,
+    pub packed_set_extras: Vec<f32>,
+    pub packed_slot_kind: Vec<u8>,
+    pub maps_dyn: Vec<u8>,
+    pub maps_bid: Vec<i16>,
+    pub priv_sets: Vec<i16>,
+    pub priv_positions: Vec<f32>,
+    pub priv_scalars: Vec<f32>,
+    pub z_win: Vec<f32>,
+    pub z_margin: Vec<f32>,
+    pub rem_turns: Vec<f32>,
+    pub rem_breaks: Vec<f32>,
+    pub game_id: Vec<i32>,
+    pub deal_seed: Vec<u64>,
+    pub seat: Vec<u8>,
+    pub model_id: Vec<u8>,
+    pub turn_idx: Vec<u16>,
+    pub turn_pp: Vec<u16>,
+    pub breaks_done: Vec<u16>,
+    pub was_searched: Vec<u8>,
+    pub was_override: Vec<u8>,
+    pub dq_search: Vec<f32>,
+    pub chosen_idx: Vec<i32>,
+}
+
+#[inline]
+fn is_major_action_frame(frame: &Frame) -> bool {
+    matches!(
+        frame,
+        Frame::ActBuild { .. }
+            | Frame::ActAnimals { .. }
+            | Frame::ActAssociation { .. }
+            | Frame::ActSponsors { .. }
+            | Frame::ActCards { .. }
+            | Frame::DiscardHand { .. }
+            | Frame::TakeCard { .. }
+            | Frame::FreeBuild { .. }
+            | Frame::ConservationTile { .. }
+            | Frame::MarineDigging { .. }
+    )
+}
+
+#[inline]
+fn is_forkable_subframe(frame: &Frame) -> bool {
+    matches!(
+        frame,
+        Frame::ActBuild { .. }
+            | Frame::ActAnimals { .. }
+            | Frame::ActAssociation { .. }
+            | Frame::ActSponsors { .. }
+            | Frame::ActCards { .. }
+            | Frame::TakeCard { .. }
+    )
+}
+
+#[inline]
+fn is_trivial_order_frame(frame: &Frame) -> bool {
+    matches!(
+        frame.kind_str(),
+        "marine_reef_order"
+            | "marine_project_reward_order"
+            | "token"
+            | "marine_animals_reputation"
+    )
+}
+
+#[inline]
+fn should_consider_frame(frame: &Frame, scope: u8) -> bool {
+    match scope {
+        0 => is_strategic_frame(frame),
+        1 => is_strategic_frame(frame) || is_major_action_frame(frame),
+        2 => !is_trivial_order_frame(frame),
+        4 => matches!(frame, Frame::Upgrade { .. } | Frame::UpgradeOrWorker { .. }),
+        _ => true,
+    }
+}
+
+#[inline]
+fn is_deterministic_macro_subframe(frame: &Frame) -> bool {
+    matches!(
+        frame,
+        Frame::ActBuild { .. }
+            | Frame::ActAnimals { .. }
+            | Frame::ActAssociation { .. }
+            | Frame::ActSponsors { .. }
+    )
+}
+
+#[inline]
+fn state_scores_and_tiebreaks(state: &GameState) -> ([i32; N_PLAYERS], [u8; N_PLAYERS], usize) {
+    let n = state.n_players();
+    let mut sc = [0i32; N_PLAYERS];
+    let mut tb = [0u8; N_PLAYERS];
+    for i in 0..n {
+        sc[i] = state
+            .scores
+            .as_ref()
+            .and_then(|v| v.get(i).copied())
+            .unwrap_or_else(|| state.players[i].victory_points());
+        tb[i] = state.players[i].projects_supported() as u8;
+    }
+    (sc, tb, n)
+}
+
+/// Multi-seat (`2..=4`) terminal value matching `Arkos 1.9 Universal`'s exact
+/// `hybrid_rank_outcomes_and_margins` (bit-identical to `v4.3` in 2P, exact `[+1,-0.3,-0.7]` in 3P,
+/// exact `[+1,-1/15,-5/15,-9/15]` in 4P, with Marine & Base `projects_supported` tiebreaks).
+#[inline]
+fn terminal_value_weighted(state: &GameState, actor: u8, mgn_w: f32) -> f32 {
+    terminal_value_weighted_centered(state, actor, mgn_w, 0.0, 20.0)
+}
+
+/// T1-2 KataGo Dynamic Score Center terminal evaluator (`root_actor` perspective, `2..=4` seats).
+#[inline]
+fn terminal_value_weighted_centered(
+    state: &GameState,
+    actor: u8,
+    mgn_w: f32,
+    score_center: f32,
+    score_scale: f32,
+) -> f32 {
+    debug_assert!(state.over);
+    let (sc, tb, n) = state_scores_and_tiebreaks(state);
+    let (outcomes, margins, _) = hybrid_rank_outcomes_and_margins(&sc[..n], &tb[..n]);
+    let outcome = outcomes[actor as usize];
+    let margin = margins[actor as usize];
+    let w = mgn_w.clamp(0.0, 1.0);
+    let scale = score_scale.max(1.0);
+    (1.0 - w) * outcome + w * ((margin - score_center) / scale).tanh()
+}
+
+/// T1-4 Numerically stable log-space `piKL`-Boltzmann soft-min opponent reply aggregation:
+///   `log w_r = ln(pi_opp(r).max(1e-12)) - eta * Q(w, a, r)` (shifted by max in `f64`).
+/// Falls back cleanly to prior-weighted expectation `E_pi[Q]` (or uniform mean if all priors are 0)
+/// whenever weights degenerate.
+#[inline]
+pub(crate) fn pikl_soft_min_opp(replies: &[(f32, f32)], eta: f32) -> f32 {
+    if replies.is_empty() {
+        return 0.0;
+    }
+    if replies.len() == 1 {
+        return replies[0].1;
+    }
+    let prior_fallback = || -> f32 {
+        let mut wsum = 0.0f64;
+        let mut wtot = 0.0f64;
+        let mut usum = 0.0f64;
+        for &(p, q) in replies {
+            let pf = if p.is_finite() && p > 0.0 {
+                p as f64
+            } else {
+                0.0
+            };
+            let qf = q as f64;
+            wsum += pf * qf;
+            wtot += pf;
+            usum += qf;
+        }
+        if wtot > 1e-12 {
+            (wsum / wtot) as f32
+        } else {
+            (usum / (replies.len() as f64)) as f32
+        }
+    };
+    if !eta.is_finite() || eta <= 0.0 {
+        return prior_fallback();
+    }
+    let eta64 = eta as f64;
+    let mut max_lw = f64::NEG_INFINITY;
+    for &(p, q) in replies {
+        let p_safe = if p.is_finite() {
+            (p as f64).max(1e-12)
+        } else {
+            1e-12
+        };
+        let lw = p_safe.ln() - eta64 * (q as f64);
+        if !lw.is_finite() {
+            return prior_fallback();
+        }
+        if lw > max_lw {
+            max_lw = lw;
+        }
+    }
+    if !max_lw.is_finite() {
+        return prior_fallback();
+    }
+    let mut num = 0.0f64;
+    let mut den = 0.0f64;
+    for &(p, q) in replies {
+        let p_safe = if p.is_finite() {
+            (p as f64).max(1e-12)
+        } else {
+            1e-12
+        };
+        let lw = p_safe.ln() - eta64 * (q as f64);
+        let w = (lw - max_lw).exp();
+        num += w * (q as f64);
+        den += w;
+    }
+    if !den.is_finite() || den <= 1e-30 || !num.is_finite() {
+        return prior_fallback();
+    }
+    (num / den) as f32
+}
+
+fn log_softmax_and_probs(logits: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let m = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut exps: Vec<f32> = logits.iter().map(|&x| (x - m).exp()).collect();
+    let sum: f32 = exps.iter().sum::<f32>().max(1e-20);
+    let log_sum = sum.ln();
+    let log_p: Vec<f32> = logits.iter().map(|&x| (x - m) - log_sum).collect();
+    for e in &mut exps {
+        *e /= sum;
+    }
+    (log_p, exps)
+}
+
+fn pick_rollout_action(logits: &[f32], temp: f32, rng: &mut GameRng) -> usize {
+    if temp <= 1e-4 || logits.len() <= 1 {
+        return (0..logits.len())
+            .max_by(|&a, &b| logits[a].total_cmp(&logits[b]).then_with(|| b.cmp(&a)))
+            .unwrap_or(0);
+    }
+    let inv_t = 1.0 / temp;
+    let m = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sum = 0.0f32;
+    let mut weights = Vec::with_capacity(logits.len());
+    for &x in logits {
+        let w = ((x - m) * inv_t).exp();
+        sum += w;
+        weights.push(w);
+    }
+    let u = ((rng.randrange(1 << 24) as f32) / ((1u32 << 24) as f32)) * sum;
+    let mut acc = 0.0f32;
+    for (i, &w) in weights.iter().enumerate() {
+        acc += w;
+        if acc >= u {
+            return i;
+        }
+    }
+    logits.len() - 1
+}
+
+#[derive(Clone, Debug)]
+pub struct MacroResult {
+    pub chosen_idx: usize,
+    pub greedy_idx: usize,
+    pub searched: bool,
+    pub verified: bool,
+    pub frame_kind: &'static str,
+    pub cands: Vec<usize>,
+    pub cand_scores: Vec<f32>,
+    pub terminal_leaves: u32,
+    pub total_leaves: u32,
+    pub rollout_steps_sum: u32,
+    // MacroSearch v5.0 diagnostics
+    pub root_v_det_mean: Option<f32>,
+    pub root_rem_turns_hat: Option<f32>,
+    pub root_rem_breaks_hat: Option<f32>,
+    pub root_proj_race_hat: Option<f32>,
+    pub exact_post_crossing: bool,
+    pub dynamic_endgame_triggered: bool,
+    pub timed_out_stage: u8,
+    pub build_dedup_removed: usize,
+    pub break_align_extensions: u32,
+    pub decided_fast_cut: bool,
+    pub pre_break_boosted: bool,
+    pub root_probed: bool,
+    // Route 1 + Route 2 belief & S2 diagnostics
+    pub root_belief_queried: bool,
+    pub belief_final_weighted_worlds: u64,
+    pub belief_hand_weighted_worlds: u64,
+    pub root_s2_gap: Option<f32>,
+    pub s2_worlds_chosen: u64,
+    pub opp_intent_biased_replies: u64,
+    // MacroSearch v6 M1 diagnostics
+    pub v6_setup_funnels: u64,
+    pub v6_action_draft_full_expansions: u64,
+    pub v6_endgame_beam_decisions: u64,
+    pub v6_endgame_beam_nodes: u64,
+    pub v6_endgame_beam_terminals: u64,
+    pub v6_cond_deepen_triggers: u64,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum MacroPhase {
+    NeedRootPolicy,
+    NeedRootBelief,
+    NeedRootProbe,
+    NeedMacroSubPolicy,
+    RolloutPolicy,
+    LeafValue,
+    BeamPolicy,
+    BeamValue,
+    Done,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum BeamNodeStatus {
+    NeedPolicy,
+    Expanded,
+    NeedLeafValue,
+    Terminal(f32),
+    Evaluated(f32),
+}
+
+struct BeamNode {
+    world_idx: usize,
+    world_id: u32,
+    root_cand_pos: usize,
+    state: GameState,
+    opts: Vec<ActionKey>,
+    actor: u8,
+    prior_prob: f32,
+    turn_depth: usize,
+    sub_steps: usize,
+    sub_forked_this_turn: bool,
+    status: BeamNodeStatus,
+    children: SmallVec<[usize; 6]>,
+}
+
+struct RootProbeWorld {
+    state: GameState,
+    done: bool,
+    v_det: f32,
+    rem_turns: Option<f32>,
+    rem_breaks: Option<f32>,
+    proj_race: Option<f32>,
+}
+
+#[derive(Clone)]
+struct MacroCand {
+    root_idx: usize,
+    sub_opt: Option<ActionKey>,
+    prior_logp: f32,
+}
+
+struct PendingSubProbe {
+    root_idx: usize,
+    mid_state: GameState,
+    mid_opts: Vec<ActionKey>,
+    done: bool,
+}
+
+struct RolloutBranch {
+    cand_pos: usize,
+    world_id: u32,
+    group_id: usize,
+    opp_sub_id: usize,
+    opp_prior_w: f32,
+    me_prior_w: f32,
+    opp_forked: bool,
+    me_forked: bool,
+    state: GameState,
+    opts: Vec<ActionKey>,
+    steps: usize,
+    rollout_done: bool,
+    is_terminal: bool,
+    /// 0 = no anchor pending, 1 = anchor1 pending, 2 = anchor2 pending
+    pending_anchor: u8,
+    anchor1: Option<f32>,
+    anchor2: Option<f32>,
+    break_align_extra: u16,
+    score: Option<f32>,
+}
+
+/// Zero-leak CRN Multi-World Macro-Horizon Search (`v4.3` 2P / `v4.3-MP` 3P-4P) for ONE decision.
+pub struct MacroSearch {
+    cfg: MacroConfig,
+    true_state: GameState,
+    knowledge: Option<PublicKnowledgeTracker>,
+    actor: u8,
+    frame_kind: &'static str,
+    root_options: Vec<ActionKey>,
+    root_log_priors: Vec<f32>,
+    root_probs: Vec<f32>,
+    greedy_idx: usize,
+    phase: MacroPhase,
+    sub_probes: Vec<PendingSubProbe>,
+    macro_cands: Vec<MacroCand>,
+    root_turns: i32,
+    root_vp_lead: f32,
+    root_end_triggered: bool,
+    target_turns: i32,
+    anchor1_turns: i32,
+    anchor2_turns: i32,
+    total_worlds_target: usize,
+    worlds_spawned: usize,
+    next_world_id: u32,
+    stage: u8,
+    verified: bool,
+    cand_sums: Vec<f32>,
+    cand_cnts: Vec<u32>,
+    /// Per-world CRN scores and matching monotonic `world_id`s for each candidate
+    /// (enables exact paired-CRN Student-t verification AND Top-Two racing!).
+    cand_world_scores: Vec<Vec<f32>>,
+    cand_world_ids: Vec<Vec<u32>>,
+    /// Distinct-root finalists participating in T1-3 Top-Two Paired-CRN racing.
+    race_pool: Vec<usize>,
+    race_rounds: u32,
+    next_opp_sub_id: usize,
+    branches: Vec<RolloutBranch>,
+    pending_forks: Vec<RolloutBranch>,
+    terminal_leaves: u32,
+    total_leaves: u32,
+    rollout_steps_sum: u32,
+    // ---- MacroSearch v5.0 per-decision state & effective overrides ----
+    root_probe_worlds: Vec<RootProbeWorld>,
+    root_probed: bool,
+    root_v_det_mean: Option<f32>,
+    root_rem_turns_hat: Option<f32>,
+    root_rem_breaks_hat: Option<f32>,
+    root_proj_race_hat: Option<f32>,
+    exact_post_crossing: bool,
+    dynamic_endgame_triggered: bool,
+    decided_fast_cut: bool,
+    pre_break_boosted: bool,
+    build_dedup_removed: usize,
+    break_align_extensions: u32,
+    timed_out_stage: u8,
+    eff_expand_turn_macros: usize,
+    eff_opp_reply_cands: usize,
+    eff_opp_pikl_eta: f32,
+    eff_opp_sub_fork: bool,
+    eff_me_next_cands: usize,
+    eff_me_sub_fork: bool,
+    eff_verify_extra_worlds: usize,
+    eff_verify_stage3_worlds: usize,
+    eff_traj_val_weight: f32,
+    eff_traj_val_weight2: f32,
+    eff_soft_term_anchor_turns: u16,
+    eff_halving_first_worlds: usize,
+    search_start: Option<Instant>,
+    elapsed_ms_override: Option<u32>,
+    // Route 1 + Route 2 root belief & S2 state
+    root_belief_queried: bool,
+    pending_root_probe_after_belief: bool,
+    root_opp_final_logw: Option<[f32; 17]>,
+    root_opp_hand_logw: Option<[f32; 16]>,
+    root_s2_gap: Option<f32>,
+    root_opp_intent: Option<[f32; 5]>,
+    root_pub_history: [f32; PUB_HISTORY_DIM],
+    belief_final_weighted_worlds: u64,
+    belief_hand_weighted_worlds: u64,
+    s2_worlds_chosen: u64,
+    opp_intent_biased_replies: u64,
+    // Plan 3 opt-in paired-CRN sibling leaf snapshots (empty when OFF)
+    record_sibling_leaves: bool,
+    sibling_leaf_snaps: HashMap<(usize, u32), SiblingLeafSnap>,
+    // M1 MacroSearch v6 per-decision state (all inert/empty when OFF)
+    v6_setup_funnel_active: bool,
+    v6_setup_funnel_stage2_done: bool,
+    v6_setup_stage2_worlds: usize,
+    v6_setup_funnel_triggered: bool,
+    v6_action_draft_full_expanded: bool,
+    v6_endgame_beam_used: bool,
+    v6_endgame_beam_nodes: u64,
+    v6_endgame_beam_terminals: u64,
+    beam_nodes: Vec<BeamNode>,
+    beam_root_children: Vec<(usize, u32, usize)>,
+    beam_world_node_counts: Vec<usize>,
+    v6_cond_deepen_done: bool,
+    v6_cond_deepen_triggered: bool,
+    result: Option<MacroResult>,
+}
+
+impl MacroSearch {
+    pub fn start(true_state: &GameState, root_options: Vec<ActionKey>, cfg: MacroConfig) -> Self {
+        Self::start_inner(true_state.clone(), root_options, cfg, None, [0.0; PUB_HISTORY_DIM])
+    }
+
+    /// Start a `MacroSearch` with optional Public-Info v2 `PublicKnowledgeTracker`.
+    pub fn start_with_knowledge(
+        true_state: &GameState,
+        root_options: Vec<ActionKey>,
+        cfg: MacroConfig,
+        knowledge: Option<&PublicKnowledgeTracker>,
+        data: &GameData,
+    ) -> Self {
+        Self::start_with_knowledge_and_history(
+            true_state,
+            root_options,
+            cfg,
+            knowledge,
+            [0.0; PUB_HISTORY_DIM],
+            data,
+        )
+    }
+
+    /// Start a `MacroSearch` with optional Public-Info v2 `PublicKnowledgeTracker` and pre-encoded
+    /// 128-dim strictly public opponent action history (`root_pub_history`).
+    pub fn start_with_knowledge_and_history(
+        true_state: &GameState,
+        root_options: Vec<ActionKey>,
+        cfg: MacroConfig,
+        knowledge: Option<&PublicKnowledgeTracker>,
+        root_pub_history: [f32; PUB_HISTORY_DIM],
+        data: &GameData,
+    ) -> Self {
+        let mut root_copy = true_state.clone();
+        let kept_pk = if cfg.use_public_info_v2 {
+            if let Some(pk) = knowledge {
+                let actor = engine::to_move(&root_copy);
+                for (opp, pl) in root_copy.players.iter_mut().enumerate() {
+                    if opp as u8 != actor {
+                        pl.public_hand = pk.sanitized_public_hand_for(opp, data);
+                    }
+                }
+                Some(pk.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Self::start_inner(root_copy, root_options, cfg, kept_pk, root_pub_history)
+    }
+
+    fn start_inner(
+        true_state: GameState,
+        root_options: Vec<ActionKey>,
+        mut cfg: MacroConfig,
+        knowledge: Option<PublicKnowledgeTracker>,
+        root_pub_history: [f32; PUB_HISTORY_DIM],
+    ) -> Self {
+        let n_p = true_state.n_players();
+        // Auto-clamp 2-player adversarial reply / follow-up branching when `n_players >= 3`
+        // (preserving `expand_turn_macros`, which is 100% same-actor!).
+        if n_p >= 3 {
+            cfg.opp_reply_cands = 0;
+            cfg.me_next_cands = 0;
+            cfg.opp_pikl_eta = 0.0;
+        }
+        let actor = engine::to_move(&true_state);
+        let frame_kind = true_state
+            .stack
+            .last()
+            .map(Frame::kind_str)
+            .unwrap_or("empty");
+        let root_turns = macro_total_turns(&true_state);
+        let root_vp_lead = vp_lead_vs_best_opp(&true_state, actor);
+        let root_end_triggered = true_state.end_by.is_some();
+        let search_start = if cfg.time_budget_ms > 0 {
+            Some(Instant::now())
+        } else {
+            None
+        };
+        let eff_expand_turn_macros = cfg.expand_turn_macros;
+        let eff_opp_reply_cands = cfg.opp_reply_cands;
+        let eff_opp_pikl_eta = cfg.opp_pikl_eta;
+        let eff_opp_sub_fork = cfg.opp_sub_fork;
+        let eff_me_next_cands = cfg.me_next_cands;
+        let eff_me_sub_fork = cfg.me_sub_fork;
+        let eff_verify_extra_worlds = cfg.verify_extra_worlds;
+        let eff_verify_stage3_worlds = cfg.verify_stage3_worlds;
+        let eff_traj_val_weight = cfg.traj_val_weight;
+        let eff_traj_val_weight2 = cfg.traj_val_weight2;
+        let eff_soft_term_anchor_turns = cfg.soft_term_anchor_turns;
+        let eff_halving_first_worlds = cfg.halving_first_worlds;
+        Self {
+            cfg,
+            true_state,
+            knowledge,
+            actor,
+            frame_kind,
+            root_options,
+            root_log_priors: Vec::new(),
+            root_probs: Vec::new(),
+            greedy_idx: 0,
+            phase: MacroPhase::NeedRootPolicy,
+            sub_probes: Vec::new(),
+            macro_cands: Vec::new(),
+            root_turns,
+            root_vp_lead,
+            root_end_triggered,
+            target_turns: root_turns,
+            anchor1_turns: 0,
+            anchor2_turns: 0,
+            total_worlds_target: 0,
+            worlds_spawned: 0,
+            next_world_id: 0,
+            stage: 0,
+            verified: false,
+            cand_sums: Vec::new(),
+            cand_cnts: Vec::new(),
+            cand_world_scores: Vec::new(),
+            cand_world_ids: Vec::new(),
+            race_pool: Vec::new(),
+            race_rounds: 0,
+            next_opp_sub_id: 0,
+            branches: Vec::new(),
+            pending_forks: Vec::new(),
+            terminal_leaves: 0,
+            total_leaves: 0,
+            rollout_steps_sum: 0,
+            root_probe_worlds: Vec::new(),
+            root_probed: false,
+            root_v_det_mean: None,
+            root_rem_turns_hat: None,
+            root_rem_breaks_hat: None,
+            root_proj_race_hat: None,
+            exact_post_crossing: false,
+            dynamic_endgame_triggered: false,
+            decided_fast_cut: false,
+            pre_break_boosted: false,
+            build_dedup_removed: 0,
+            break_align_extensions: 0,
+            timed_out_stage: 0,
+            eff_expand_turn_macros,
+            eff_opp_reply_cands,
+            eff_opp_pikl_eta,
+            eff_opp_sub_fork,
+            eff_me_next_cands,
+            eff_me_sub_fork,
+            eff_verify_extra_worlds,
+            eff_verify_stage3_worlds,
+            eff_traj_val_weight,
+            eff_traj_val_weight2,
+            eff_soft_term_anchor_turns,
+            eff_halving_first_worlds,
+            search_start,
+            elapsed_ms_override: None,
+            root_belief_queried: false,
+            pending_root_probe_after_belief: false,
+            root_opp_final_logw: None,
+            root_opp_hand_logw: None,
+            root_s2_gap: None,
+            root_opp_intent: None,
+            root_pub_history,
+            belief_final_weighted_worlds: 0,
+            belief_hand_weighted_worlds: 0,
+            s2_worlds_chosen: 0,
+            opp_intent_biased_replies: 0,
+            record_sibling_leaves: false,
+            sibling_leaf_snaps: HashMap::new(),
+            v6_setup_funnel_active: false,
+            v6_setup_funnel_stage2_done: false,
+            v6_setup_stage2_worlds: 0,
+            v6_setup_funnel_triggered: false,
+            v6_action_draft_full_expanded: false,
+            v6_endgame_beam_used: false,
+            v6_endgame_beam_nodes: 0,
+            v6_endgame_beam_terminals: 0,
+            beam_nodes: Vec::new(),
+            beam_root_children: Vec::new(),
+            beam_world_node_counts: Vec::new(),
+            v6_cond_deepen_done: false,
+            v6_cond_deepen_triggered: false,
+            result: None,
+        }
+    }
+
+    /// Pure CRN-averaged `Q(chosen) - Q(greedy)` for M2 `V_search` diagnostics (`0.0` if unsearched).
+    fn chosen_minus_greedy_q(&self, res: &MacroResult) -> f32 {
+        if !res.searched {
+            return 0.0;
+        }
+        let best_for = |target_root: usize| -> Option<f32> {
+            let mut best_cnt = 0u32;
+            let mut best_q = f32::NEG_INFINITY;
+            for (pos, mc) in self.macro_cands.iter().enumerate() {
+                if mc.root_idx != target_root {
+                    continue;
+                }
+                let cnt = self.cand_cnts.get(pos).copied().unwrap_or(0);
+                if cnt == 0 {
+                    continue;
+                }
+                let q = self.cand_sums[pos] / (cnt as f32);
+                if !q.is_finite() {
+                    continue;
+                }
+                if cnt > best_cnt || (cnt == best_cnt && q > best_q) {
+                    best_cnt = cnt;
+                    best_q = q;
+                }
+            }
+            if best_cnt > 0 { Some(best_q) } else { None }
+        };
+        match (best_for(res.chosen_idx), best_for(res.greedy_idx)) {
+            (Some(qc), Some(qg)) => qc - qg,
+            _ => 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn enable_sibling_leaf_capture(&mut self) {
+        self.record_sibling_leaves = true;
+    }
+
+    #[inline]
+    fn root_strategic_frame_code(&self) -> Option<u8> {
+        self.true_state
+            .stack
+            .last()
+            .and_then(strategic_frame_code)
+    }
+
+    /// Build a Plan 2 strategic-frame `ExitSample` from this finished search (both searched and
+    /// skipped confirmation frames). Pure CRN-averaged `Q(idx)` per distinct searched `root_idx`.
+    fn build_exit_sample(
+        &self,
+        res: &MacroResult,
+        frame_kind: u8,
+        game_id: i32,
+        deal_seed: u64,
+        model_id: u8,
+    ) -> ExitSample {
+        let n_opts = self.root_options.len();
+        let mut cand_q = vec![f32::NAN; n_opts];
+        let mut cand_mask = vec![0u8; n_opts];
+        if res.searched {
+            let mut best_cnt = vec![0u32; n_opts];
+            for (pos, mc) in self.macro_cands.iter().enumerate() {
+                let cnt = self.cand_cnts.get(pos).copied().unwrap_or(0);
+                if cnt == 0 || mc.root_idx >= n_opts {
+                    continue;
+                }
+                let q_mean = self.cand_sums[pos] / (cnt as f32);
+                if !q_mean.is_finite() {
+                    continue;
+                }
+                let r = mc.root_idx;
+                if cand_mask[r] == 0
+                    || cnt > best_cnt[r]
+                    || (cnt == best_cnt[r] && q_mean > cand_q[r])
+                {
+                    best_cnt[r] = cnt;
+                    cand_mask[r] = 1;
+                    cand_q[r] = q_mean;
+                }
+            }
+        }
+        let prior_prob = if self.root_probs.len() == n_opts {
+            self.root_probs.clone()
+        } else {
+            let u = 1.0f32 / (n_opts.max(1) as f32);
+            vec![u; n_opts]
+        };
+        let turn_pp = self.true_state.players[self.actor as usize].turns_taken;
+        ExitSample {
+            state: self.true_state.clone(),
+            options: self.root_options.clone(),
+            cand_q,
+            cand_mask,
+            prior_prob,
+            chosen_idx: res.chosen_idx as i32,
+            greedy_idx: res.greedy_idx as i32,
+            was_searched: u8::from(res.searched),
+            was_override: u8::from(res.searched && res.chosen_idx != res.greedy_idx),
+            frame_kind,
+            turn_pp,
+            outcome_win: f32::NAN,
+            outcome_mgn: f32::NAN,
+            game_id,
+            deal_seed,
+            actor: self.actor,
+            model_id,
+        }
+    }
+
+    /// Compute exact paired-CRN `(mean_a, mean_b, n_common)` over the common `world_id` intersection
+    /// of candidate positions `a` and `b`.
+    fn paired_crn_means(&self, a: usize, b: usize) -> Option<(f32, f32, u16)> {
+        let wa = &self.cand_world_ids[a];
+        let wb = &self.cand_world_ids[b];
+        let sa = &self.cand_world_scores[a];
+        let sb = &self.cand_world_scores[b];
+        let (mut ia, mut ib) = (0usize, 0usize);
+        let mut sum_a = 0.0f64;
+        let mut sum_b = 0.0f64;
+        let mut n = 0usize;
+        while ia < wa.len() && ib < wb.len() {
+            match wa[ia].cmp(&wb[ib]) {
+                std::cmp::Ordering::Equal => {
+                    sum_a += sa[ia] as f64;
+                    sum_b += sb[ib] as f64;
+                    n += 1;
+                    ia += 1;
+                    ib += 1;
+                }
+                std::cmp::Ordering::Less => ia += 1,
+                std::cmp::Ordering::Greater => ib += 1,
+            }
+        }
+        if n == 0 {
+            return None;
+        }
+        let ma = (sum_a / (n as f64)) as f32;
+        let mb = (sum_b / (n as f64)) as f32;
+        if !ma.is_finite() || !mb.is_finite() {
+            return None;
+        }
+        Some((ma, mb, n.min(u16::MAX as usize) as u16))
+    }
+
+    /// Extract Plan 3 paired-CRN sibling leaf pairs `(leaf_a, leaf_b)` from distinct `root_idx`
+    /// candidates sharing the EXACT same determinized world `w in 0..4` with `q_a - q_b >= 0.015`.
+    fn extract_sibling_pairs(
+        &self,
+        game_id: i32,
+        deal_seed: u64,
+        max_pairs_per_search: usize,
+        max_worlds_per_pair: usize,
+    ) -> Vec<SiblingPair> {
+        const MIN_Q_GAP: f32 = 0.015;
+        let mut out = Vec::new();
+        if !self.record_sibling_leaves
+            || self.sibling_leaf_snaps.is_empty()
+            || max_pairs_per_search == 0
+            || max_worlds_per_pair == 0
+        {
+            return out;
+        }
+        // Pick best MacroCand representative per distinct root_idx (highest cnt, tie-break highest q_mean)
+        let mut by_root: HashMap<usize, (usize, u32, f32)> = HashMap::new();
+        for (pos, mc) in self.macro_cands.iter().enumerate() {
+            let cnt = self.cand_cnts.get(pos).copied().unwrap_or(0);
+            if cnt == 0 {
+                continue;
+            }
+            let q = self.cand_sums[pos] / (cnt as f32);
+            if !q.is_finite() {
+                continue;
+            }
+            match by_root.get(&mc.root_idx).copied() {
+                None => {
+                    by_root.insert(mc.root_idx, (pos, cnt, q));
+                }
+                Some((_, pc, pq)) => {
+                    if cnt > pc || (cnt == pc && q > pq) {
+                        by_root.insert(mc.root_idx, (pos, cnt, q));
+                    }
+                }
+            }
+        }
+        if by_root.len() < 2 {
+            return out;
+        }
+        let mut reps: Vec<(usize, f32)> = by_root.into_values().map(|(pos, _, q)| (pos, q)).collect();
+        reps.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        let turn_pp = self.true_state.players[self.actor as usize].turns_taken;
+        let best_pos = reps[0].0;
+        let w_cap = max_worlds_per_pair.clamp(1, 4);
+        let mut emitted_cand_pairs = 0usize;
+        for &(other_pos, _) in reps.iter().skip(1) {
+            if emitted_cand_pairs >= max_pairs_per_search {
+                break;
+            }
+            let Some((qa_raw, qb_raw, n_common)) = self.paired_crn_means(best_pos, other_pos) else {
+                continue;
+            };
+            let (pa, pb, q_a, q_b) = if qa_raw >= qb_raw {
+                (best_pos, other_pos, qa_raw, qb_raw)
+            } else {
+                (other_pos, best_pos, qb_raw, qa_raw)
+            };
+            if q_a - q_b < MIN_Q_GAP {
+                continue;
+            }
+            let mut emitted_w = 0usize;
+            for wid in 0u32..4u32 {
+                if emitted_w >= w_cap {
+                    break;
+                }
+                if let (Some(sa), Some(sb)) = (
+                    self.sibling_leaf_snaps.get(&(pa, wid)),
+                    self.sibling_leaf_snaps.get(&(pb, wid)),
+                ) {
+                    if sa.state.over || sb.state.over {
+                        continue;
+                    }
+                    out.push(SiblingPair {
+                        leaf_a: sa.state.clone(),
+                        leaf_b: sb.state.clone(),
+                        q_a,
+                        q_b,
+                        v_base_a: sa.v_base,
+                        v_base_b: sb.v_base,
+                        sign_a: sa.sign,
+                        sign_b: sb.sign,
+                        turn_pp,
+                        game_id,
+                        deal_seed,
+                        world_id: wid,
+                        n_common_worlds: n_common,
+                    });
+                    emitted_w += 1;
+                }
+            }
+            if emitted_w > 0 {
+                emitted_cand_pairs += 1;
+            }
+        }
+        out
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.phase == MacroPhase::Done
+    }
+
+    pub fn take_result(&mut self) -> Option<MacroResult> {
+        self.result.take()
+    }
+
+    #[inline]
+    pub fn set_elapsed_ms_override(&mut self, ms: Option<u32>) {
+        self.elapsed_ms_override = ms;
+    }
+
+    #[inline]
+    fn elapsed_ms(&self) -> u32 {
+        if let Some(ms) = self.elapsed_ms_override {
+            return ms;
+        }
+        self.search_start
+            .map_or(0, |t| t.elapsed().as_millis().min(u32::MAX as u128) as u32)
+    }
+
+    #[inline]
+    fn budget_exceeded(&self) -> bool {
+        self.cfg.time_budget_ms > 0 && self.elapsed_ms() >= self.cfg.time_budget_ms
+    }
+
+    #[inline]
+    fn learned_belief_weights(&self) -> Option<determinize::LearnedBeliefWeights<'_>> {
+        if !self.cfg.use_learned_belief {
+            return None;
+        }
+        let lb = determinize::LearnedBeliefWeights {
+            opp_final_logw: self.root_opp_final_logw.as_ref(),
+            final_temp: self.cfg.belief_final_temp,
+            final_min_turn: self.cfg.belief_final_min_turn,
+            opp_hand_tag_logw: self.root_opp_hand_logw.as_ref(),
+            hand_beta: self.cfg.belief_hand_beta,
+        };
+        if lb.is_active() {
+            Some(lb)
+        } else {
+            None
+        }
+    }
+
+    /// Unified root world determinizer (used by BOTH `NeedRootProbe` and `spawn_world_batch`).
+    /// Strictly 0.00e+00 identical to legacy `v4.3`/`v5.0` when `use_learned_belief == false`.
+    #[inline]
+    fn determinize_world(&mut self, det_rng: &mut GameRng, data: &GameData) -> GameState {
+        let learned = self.learned_belief_weights();
+        let (w, fw, hw) = if self.cfg.use_public_info_v2 {
+            if let Some(ref pk) = self.knowledge {
+                determinize::constrained_determinize_v2_with_learned_belief_flags(
+                    &self.true_state,
+                    self.actor,
+                    pk,
+                    det_rng,
+                    data,
+                    self.cfg.belief_final_beta,
+                    learned.as_ref(),
+                )
+            } else {
+                determinize::determinize_with_learned_belief_flags(
+                    &self.true_state,
+                    self.actor,
+                    det_rng,
+                    data,
+                    self.cfg.belief_final_beta,
+                    learned.as_ref(),
+                )
+            }
+        } else {
+            determinize::determinize_with_learned_belief_flags(
+                &self.true_state,
+                self.actor,
+                det_rng,
+                data,
+                self.cfg.belief_final_beta,
+                learned.as_ref(),
+            )
+        };
+        if fw {
+            self.belief_final_weighted_worlds += 1;
+        }
+        if hw {
+            self.belief_hand_weighted_worlds += 1;
+        }
+        w
+    }
+
+    pub fn pending_kind(&self) -> Option<MacroBatchKind> {
+        match self.phase {
+            MacroPhase::NeedRootPolicy
+            | MacroPhase::NeedMacroSubPolicy
+            | MacroPhase::RolloutPolicy
+            | MacroPhase::BeamPolicy => Some(MacroBatchKind::PolicyOnly),
+            MacroPhase::NeedRootBelief => Some(MacroBatchKind::RootBelief),
+            MacroPhase::NeedRootProbe | MacroPhase::LeafValue | MacroPhase::BeamValue => {
+                Some(MacroBatchKind::ValueOnly)
+            }
+            MacroPhase::Done => None,
+        }
+    }
+
+    #[inline]
+    fn wants_root_belief(&self) -> bool {
+        self.cfg.use_learned_belief
+            || self.cfg.s2_adaptive_worlds
+            || self.cfg.opp_intent_beta > 0.0
+    }
+
+    #[inline]
+    pub fn root_pub_history(&self) -> &[f32; PUB_HISTORY_DIM] {
+        &self.root_pub_history
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn collect_pending_root_belief<'a>(
+        &'a self,
+        slot_idx: usize,
+        empty_opts: &'a [ActionKey],
+        out_items: &mut Vec<(&'a GameState, &'a [ActionKey])>,
+        out_targets: &mut Vec<(usize, usize)>,
+        out_counts: &mut Vec<usize>,
+        out_hist: &mut Vec<f32>,
+        cap: usize,
+    ) {
+        if self.phase == MacroPhase::NeedRootBelief
+            && (out_items.is_empty() || out_items.len() < cap)
+        {
+            out_items.push((&self.true_state, empty_opts));
+            out_targets.push((slot_idx, usize::MAX));
+            out_counts.push(0);
+            out_hist.extend_from_slice(&self.root_pub_history);
+        }
+    }
+
+    pub fn collect_pending_policy<'a>(
+        &'a self,
+        slot_idx: usize,
+        out_items: &mut Vec<(&'a GameState, &'a [ActionKey])>,
+        out_targets: &mut Vec<(usize, usize)>,
+        out_counts: &mut Vec<usize>,
+        cap: usize,
+    ) {
+        match self.phase {
+            MacroPhase::NeedRootPolicy => {
+                if out_items.is_empty() || out_items.len() < cap {
+                    out_items.push((&self.true_state, self.root_options.as_slice()));
+                    out_targets.push((slot_idx, usize::MAX));
+                    out_counts.push(self.root_options.len());
+                }
+            }
+            MacroPhase::NeedMacroSubPolicy => {
+                for (pi, pr) in self.sub_probes.iter().enumerate() {
+                    if !pr.done {
+                        if !out_items.is_empty() && out_items.len() >= cap {
+                            break;
+                        }
+                        out_items.push((&pr.mid_state, pr.mid_opts.as_slice()));
+                        out_targets.push((slot_idx, pi));
+                        out_counts.push(pr.mid_opts.len());
+                    }
+                }
+            }
+            MacroPhase::RolloutPolicy => {
+                for (bi, br) in self.branches.iter().enumerate() {
+                    if !br.rollout_done && br.pending_anchor == 0 {
+                        if !out_items.is_empty() && out_items.len() >= cap {
+                            break;
+                        }
+                        out_items.push((&br.state, br.opts.as_slice()));
+                        out_targets.push((slot_idx, bi));
+                        out_counts.push(br.opts.len());
+                    }
+                }
+            }
+            MacroPhase::BeamPolicy => {
+                for (ni, nd) in self.beam_nodes.iter().enumerate() {
+                    if nd.status == BeamNodeStatus::NeedPolicy {
+                        if !out_items.is_empty() && out_items.len() >= cap {
+                            break;
+                        }
+                        out_items.push((&nd.state, nd.opts.as_slice()));
+                        out_targets.push((slot_idx, ni));
+                        out_counts.push(nd.opts.len());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn collect_pending_value<'a>(
+        &'a self,
+        slot_idx: usize,
+        empty_opts: &'a [ActionKey],
+        out_items: &mut Vec<(&'a GameState, &'a [ActionKey])>,
+        out_targets: &mut Vec<(usize, usize)>,
+        out_counts: &mut Vec<usize>,
+        cap: usize,
+    ) {
+        if self.phase == MacroPhase::NeedRootProbe {
+            for (pi, rp) in self.root_probe_worlds.iter().enumerate() {
+                if !rp.done {
+                    if !out_items.is_empty() && out_items.len() >= cap {
+                        break;
+                    }
+                    out_items.push((&rp.state, empty_opts));
+                    out_targets.push((slot_idx, pi));
+                    out_counts.push(0);
+                }
+            }
+            return;
+        }
+        if self.phase == MacroPhase::BeamValue {
+            for (ni, nd) in self.beam_nodes.iter().enumerate() {
+                if nd.status == BeamNodeStatus::NeedLeafValue {
+                    if !out_items.is_empty() && out_items.len() >= cap {
+                        break;
+                    }
+                    out_items.push((&nd.state, empty_opts));
+                    out_targets.push((slot_idx, ni));
+                    out_counts.push(0);
+                }
+            }
+            return;
+        }
+        if self.phase != MacroPhase::LeafValue {
+            return;
+        }
+        for (bi, br) in self.branches.iter().enumerate() {
+            if br.pending_anchor > 0
+                || (br.rollout_done && br.score.is_none() && !br.is_terminal)
+            {
+                if !out_items.is_empty() && out_items.len() >= cap {
+                    break;
+                }
+                out_items.push((&br.state, empty_opts));
+                out_targets.push((slot_idx, bi));
+                out_counts.push(0);
+            }
+        }
+    }
+
+    #[inline]
+    fn blend_with_anchors(&self, base_v: f32, a1: Option<f32>, a2: Option<f32>) -> f32 {
+        let w1 = if a1.is_some() {
+            self.eff_traj_val_weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let w2 = if a2.is_some() {
+            self.eff_traj_val_weight2.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let w_sum = w1 + w2;
+        if w_sum <= 1e-6 {
+            return base_v;
+        }
+        let (eff_w1, eff_w2, eff_base) = if w_sum >= 0.99 {
+            (w1 / w_sum, w2 / w_sum, 0.0)
+        } else {
+            (w1, w2, 1.0 - w_sum)
+        };
+        eff_base * base_v + eff_w1 * a1.unwrap_or(0.0) + eff_w2 * a2.unwrap_or(0.0)
+    }
+
+    #[inline]
+    fn eval_terminal_value(&self, state: &GameState) -> f32 {
+        if self.cfg.dynamic_score_center {
+            terminal_value_weighted_centered(
+                state,
+                self.actor,
+                self.cfg.term_mgn_w,
+                self.root_vp_lead,
+                self.cfg.score_center_scale,
+            )
+        } else {
+            terminal_value_weighted(state, self.actor, self.cfg.term_mgn_w)
+        }
+    }
+
+    #[inline]
+    fn blend_terminal_with_anchors(
+        &self,
+        tv: f32,
+        term_turns: i32,
+        a1: Option<f32>,
+        a2: Option<f32>,
+    ) -> f32 {
+        if self.exact_post_crossing || self.root_end_triggered {
+            return tv;
+        }
+        if self.eff_soft_term_anchor_turns == 0 {
+            return if self.cfg.terminal_anchor_mode >= 1 {
+                tv
+            } else {
+                self.blend_with_anchors(tv, a1, a2)
+            };
+        }
+        let denom = self.eff_soft_term_anchor_turns as f32;
+        let w1 = if a1.is_some() && self.anchor1_turns > 0 {
+            let post = (term_turns - self.anchor1_turns).max(0) as f32;
+            self.eff_traj_val_weight.clamp(0.0, 1.0) * (post / denom).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let w2 = if a2.is_some() && self.anchor2_turns > 0 {
+            let post = (term_turns - self.anchor2_turns).max(0) as f32;
+            self.eff_traj_val_weight2.clamp(0.0, 1.0) * (post / denom).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let w_sum = w1 + w2;
+        if w_sum <= 1e-6 {
+            return tv;
+        }
+        let (eff_w1, eff_w2, eff_base) = if w_sum >= 0.99 {
+            (w1 / w_sum, w2 / w_sum, 0.0)
+        } else {
+            (w1, w2, 1.0 - w_sum)
+        };
+        eff_base * tv + eff_w1 * a1.unwrap_or(0.0) + eff_w2 * a2.unwrap_or(0.0)
+    }
+
+    #[inline]
+    fn is_force_upgrade_root(&self) -> bool {
+        let is_upg = matches!(
+            self.true_state.stack.last(),
+            Some(Frame::Upgrade { .. } | Frame::UpgradeOrWorker { .. })
+        );
+        if !is_upg {
+            return false;
+        }
+        if self.cfg.force_expand_all_upgrades {
+            return true;
+        }
+        self.cfg.v5_first_upgrade_expand_all
+            && self.true_state.players[self.actor as usize].upgrade_count() == 0
+    }
+
+    pub fn apply_root_policy(
+        &mut self,
+        logits: &[f32],
+        det_rng: &mut GameRng,
+        data: &GameData,
+    ) {
+        debug_assert_eq!(self.phase, MacroPhase::NeedRootPolicy);
+        let (log_p, probs) = log_softmax_and_probs(logits);
+        let greedy = (0..probs.len())
+            .max_by(|&a, &b| probs[a].total_cmp(&probs[b]).then_with(|| b.cmp(&a)))
+            .unwrap_or(0);
+        self.greedy_idx = greedy;
+        self.root_log_priors = log_p;
+        self.root_probs = probs;
+
+        let n_opts = self.root_options.len();
+        let frame = self.true_state.stack.last();
+        let is_open = frame.is_some_and(is_opening_frame);
+        let is_trivial = frame.is_some_and(is_trivial_order_frame);
+        let is_force_upg = self.is_force_upgrade_root();
+
+        // Fast-exit strictly trivial / single-option frames before any root probe
+        if n_opts <= 1 || (!is_force_upg && !is_open && is_trivial) {
+            self.finish_greedy();
+            return;
+        }
+
+        // Strict backward-compatibility gate: when neither `v5_aux_root_gating` nor `v5_adaptive_windows`
+        // is enabled, NEVER enter `NeedRootProbe` and NEVER advance `det_rng` extra times!
+        let need_root_probe = (self.cfg.v5_aux_root_gating || self.cfg.v5_adaptive_windows)
+            && self.cfg.v5_root_probe_worlds > 0
+            && !is_open
+            && !is_force_upg
+            && !(self.cfg.v5_exact_post_crossing && self.true_state.end_by.is_some())
+            && self.cfg.frame_scope != 4;
+
+        if need_root_probe {
+            let p1 = self.root_probs[greedy];
+            let upper_skip = self
+                .cfg
+                .endgame_skip_p1_thresh
+                .max(self.cfg.turn_skip_p1_thresh)
+                .max(self.cfg.skip_p1_thresh);
+            let could_consider = frame.is_some_and(|f| {
+                !is_trivial_order_frame(f)
+                    && (should_consider_frame(f, self.cfg.frame_scope)
+                        || macro_is_endgame(&self.true_state, self.cfg.endgame_vp_thresh)
+                        || self.cfg.v5_aux_root_gating)
+            });
+            if !could_consider || p1 >= upper_skip {
+                self.finish_greedy();
+                return;
+            }
+            if self.wants_root_belief() && !self.root_belief_queried {
+                self.root_belief_queried = true;
+                self.pending_root_probe_after_belief = true;
+                self.phase = MacroPhase::NeedRootBelief;
+                return;
+            }
+            self.spawn_root_probe_worlds(det_rng, data);
+            return;
+        }
+
+        self.finalize_root_plan(det_rng, data);
+    }
+
+    fn spawn_root_probe_worlds(&mut self, det_rng: &mut GameRng, data: &GameData) {
+        let k_probe = self.cfg.v5_root_probe_worlds.max(1);
+        self.root_probe_worlds.clear();
+        self.root_probe_worlds.reserve(k_probe);
+        for _ in 0..k_probe {
+            let w = self.determinize_world(det_rng, data);
+            self.root_probe_worlds.push(RootProbeWorld {
+                state: w,
+                done: false,
+                v_det: 0.0,
+                rem_turns: None,
+                rem_breaks: None,
+                proj_race: None,
+            });
+        }
+        self.root_probed = true;
+        self.phase = MacroPhase::NeedRootProbe;
+    }
+
+    pub fn apply_root_belief(
+        &mut self,
+        opp_final_logw: Option<&[f32; 17]>,
+        opp_hand_logw: Option<&[f32; 16]>,
+        s2_gap: Option<f32>,
+        opp_intent: Option<&[f32; 5]>,
+        det_rng: &mut GameRng,
+        data: &GameData,
+    ) {
+        debug_assert_eq!(self.phase, MacroPhase::NeedRootBelief);
+        self.root_opp_final_logw = opp_final_logw.copied();
+        self.root_opp_hand_logw = opp_hand_logw.copied();
+        self.root_s2_gap = s2_gap.filter(|v| v.is_finite());
+        self.root_opp_intent = opp_intent.copied();
+        if self.pending_root_probe_after_belief {
+            self.pending_root_probe_after_belief = false;
+            self.spawn_root_probe_worlds(det_rng, data);
+        } else {
+            self.finalize_root_plan(det_rng, data);
+        }
+    }
+
+    pub fn apply_root_probe_value(
+        &mut self,
+        probe_idx: usize,
+        raw_val: f32,
+        aux_rem_turns: Option<f32>,
+        aux_rem_breaks: Option<f32>,
+        aux_proj_race: Option<f32>,
+    ) {
+        debug_assert_eq!(self.phase, MacroPhase::NeedRootProbe);
+        let rp = &mut self.root_probe_worlds[probe_idx];
+        debug_assert!(!rp.done);
+        rp.done = true;
+        // Root probe states are determinized copies of `true_state` BEFORE stepping => `to_move == self.actor`.
+        rp.v_det = raw_val;
+        rp.rem_turns = aux_rem_turns.filter(|v| v.is_finite());
+        rp.rem_breaks = aux_rem_breaks.filter(|v| v.is_finite());
+        rp.proj_race = aux_proj_race.filter(|v| v.is_finite());
+    }
+
+    fn finalize_root_probe_and_plan(&mut self, det_rng: &mut GameRng, data: &GameData) {
+        let n = self.root_probe_worlds.len().max(1) as f32;
+        let v_sum: f32 = self.root_probe_worlds.iter().map(|r| r.v_det).sum();
+        self.root_v_det_mean = Some(v_sum / n);
+
+        let mut rt_sum = 0.0f32;
+        let mut rt_cnt = 0u32;
+        let mut rb_sum = 0.0f32;
+        let mut rb_cnt = 0u32;
+        let mut pr_sum = 0.0f32;
+        let mut pr_cnt = 0u32;
+        for r in &self.root_probe_worlds {
+            if let Some(x) = r.rem_turns {
+                rt_sum += x;
+                rt_cnt += 1;
+            }
+            if let Some(x) = r.rem_breaks {
+                rb_sum += x;
+                rb_cnt += 1;
+            }
+            if let Some(x) = r.proj_race {
+                pr_sum += x;
+                pr_cnt += 1;
+            }
+        }
+        if rt_cnt > 0 {
+            self.root_rem_turns_hat = Some(rt_sum / rt_cnt as f32);
+        }
+        if rb_cnt > 0 {
+            self.root_rem_breaks_hat = Some(rb_sum / rb_cnt as f32);
+        }
+        if pr_cnt > 0 {
+            self.root_proj_race_hat = Some(pr_sum / pr_cnt as f32);
+        }
+        self.root_probe_worlds.clear();
+        self.finalize_root_plan(det_rng, data);
+    }
+
+    fn finalize_root_plan(&mut self, det_rng: &mut GameRng, data: &GameData) {
+        let greedy = self.greedy_idx;
+        let n_opts = self.root_options.len();
+        let frame = self.true_state.stack.last();
+        let is_open = frame.is_some_and(is_opening_frame);
+        let is_eg_static = macro_is_endgame(&self.true_state, self.cfg.endgame_vp_thresh);
+        let is_eg_dyn = !is_eg_static
+            && self.cfg.v5_aux_root_gating
+            && self.root_turns >= 12
+            && (self
+                .root_rem_turns_hat
+                .is_some_and(|rt| rt <= self.cfg.v5_endgame_rem_turns_thresh)
+                || self
+                    .root_rem_breaks_hat
+                    .is_some_and(|rb| rb <= self.cfg.v5_endgame_rem_breaks_thresh));
+        if is_eg_dyn {
+            self.dynamic_endgame_triggered = true;
+        }
+        let is_eg = is_eg_static || is_eg_dyn;
+        let is_exact_pc = self.cfg.v5_exact_post_crossing && self.true_state.end_by.is_some();
+        self.exact_post_crossing = is_exact_pc;
+
+        let is_trivial = frame.is_some_and(is_trivial_order_frame);
+        let is_turn_root = matches!(frame, Some(Frame::Turn { .. }));
+        let is_build = matches!(frame, Some(Frame::ActBuild { .. }));
+        let is_major = frame.is_some_and(is_major_action_frame);
+        let is_force_upg = self.is_force_upgrade_root();
+        let is_force_action_draft = self.cfg.v6_expand_all_action_draft
+            && matches!(frame, Some(Frame::ActionDraft { .. }))
+            && n_opts > 1;
+        let is_setup_funnel = self.cfg.v6_setup_funnel
+            && matches!(frame, Some(Frame::SetupKeep { .. }))
+            && n_opts > 1;
+        // M1.2 trigger reads ONLY public `end_by` and public `victory_points()` (0-bit Zero-Leak!)
+        let max_public_vp = (0..self.true_state.n_players())
+            .map(|i| self.true_state.players[i].victory_points())
+            .max()
+            .unwrap_or(-100);
+        let is_v6_beam = self.cfg.v6_endgame_beam
+            && !is_open
+            && !is_trivial
+            && (self.true_state.end_by.is_some() || max_public_vp >= self.cfg.v6_endgame_vp_trigger);
+
+        let root_break_left = macro_break_left(&self.true_state);
+        let has_rem_breaks = self.root_rem_breaks_hat.unwrap_or(1.0) >= 0.5;
+        let is_pre_break = self.cfg.v5_adaptive_windows
+            && !is_open
+            && !is_eg
+            && has_rem_breaks
+            && root_break_left > 0
+            && root_break_left <= self.cfg.v5_pre_break_thresh
+            && (is_turn_root || is_major);
+
+        let is_proj_race = self.cfg.v5_aux_root_gating
+            && self
+                .root_proj_race_hat
+                .is_some_and(|pr| pr > self.cfg.v5_proj_race_thresh)
+            && matches!(frame, Some(Frame::Turn { .. } | Frame::ActAssociation { .. }));
+
+        let frame_ok = if self.cfg.frame_scope == 4 {
+            matches!(
+                frame,
+                Some(Frame::Upgrade { .. } | Frame::UpgradeOrWorker { .. })
+            )
+        } else {
+            is_open
+                || is_force_upg
+                || is_force_action_draft
+                || is_setup_funnel
+                || (!is_trivial
+                    && (is_eg
+                        || is_v6_beam
+                        || frame.is_some_and(|f| should_consider_frame(f, self.cfg.frame_scope))))
+        };
+        let p1 = self.root_probs[greedy];
+        let skip_thresh = if is_open {
+            0.995
+        } else if is_eg || is_v6_beam || is_proj_race {
+            self.cfg.endgame_skip_p1_thresh
+        } else if self.cfg.v5_adaptive_windows && is_build && !is_pre_break {
+            self.cfg.v5_build_skip_p1_thresh.min(self.cfg.skip_p1_thresh)
+        } else if is_turn_root && self.cfg.turn_skip_p1_thresh > 0.0 {
+            self.cfg.turn_skip_p1_thresh
+        } else {
+            self.cfg.skip_p1_thresh
+        };
+
+        let force_no_skip = is_force_upg || is_force_action_draft || is_setup_funnel;
+        if n_opts <= 1 || (!force_no_skip && (!frame_ok || p1 >= skip_thresh)) {
+            self.finish_greedy();
+            return;
+        }
+
+        let mut max_c = if is_force_upg || is_force_action_draft {
+            n_opts.max(2)
+        } else if is_setup_funnel {
+            self.cfg.v6_setup_stage1_cands.max(2).min(n_opts)
+        } else if is_v6_beam {
+            self.cfg
+                .max_cands
+                .max(self.cfg.v6_endgame_beam_width)
+                .max(2)
+        } else if is_exact_pc {
+            self.cfg.v5_post_crossing_max_cands.max(2)
+        } else if is_open {
+            if self.cfg.v5_adaptive_windows {
+                self.cfg.v5_opening_max_cands.max(2)
+            } else {
+                self.cfg.opening_max_cands.max(2)
+            }
+        } else {
+            self.cfg.max_cands.max(2)
+        };
+        if is_proj_race && !force_no_skip {
+            max_c = (max_c + 1).min(n_opts.max(2));
+        }
+
+        let mut cands: Vec<usize> = if is_force_upg || is_force_action_draft {
+            let mut all: Vec<usize> = (0..n_opts).collect();
+            all.sort_by(|&a, &b| {
+                self.root_probs[b]
+                    .total_cmp(&self.root_probs[a])
+                    .then_with(|| a.cmp(&b))
+            });
+            all
+        } else if is_setup_funnel {
+            let mut all: Vec<usize> = (0..n_opts).collect();
+            all.sort_by(|&a, &b| {
+                self.root_probs[b]
+                    .total_cmp(&self.root_probs[a])
+                    .then_with(|| a.cmp(&b))
+            });
+            all.truncate(max_c);
+            all
+        } else if is_build {
+            if self.cfg.v5_build_top2_strat || self.cfg.v5_build_exact_dedup {
+                let (sel, removed) = select_v5_build_candidates(
+                    &self.true_state,
+                    self.actor,
+                    &self.root_options,
+                    &self.root_probs,
+                    max_c,
+                    self.cfg.min_cand_prob,
+                    self.cfg.v5_build_top2_strat,
+                    self.cfg.v5_build_exact_dedup,
+                    data,
+                );
+                self.build_dedup_removed = removed;
+                sel
+            } else {
+                let strat =
+                    stratified_build_candidates(&self.root_options, &self.root_probs, 1, max_c);
+                let mut filtered: Vec<usize> = strat
+                    .into_iter()
+                    .filter(|&i| self.root_probs[i] >= self.cfg.min_cand_prob * 0.5)
+                    .collect();
+                if filtered.len() < 2 {
+                    let mut all: Vec<usize> = (0..n_opts).collect();
+                    all.sort_by(|&a, &b| {
+                        self.root_probs[b]
+                            .total_cmp(&self.root_probs[a])
+                            .then_with(|| a.cmp(&b))
+                    });
+                    all.truncate(2.min(n_opts));
+                    filtered = all;
+                }
+                filtered
+            }
+        } else {
+            let mut all: Vec<usize> = (0..n_opts).collect();
+            all.sort_by(|&a, &b| {
+                self.root_probs[b]
+                    .total_cmp(&self.root_probs[a])
+                    .then_with(|| a.cmp(&b))
+            });
+            let mut filtered: Vec<usize> = all
+                .iter()
+                .copied()
+                .take(max_c)
+                .filter(|&i| self.root_probs[i] >= self.cfg.min_cand_prob)
+                .collect();
+            if filtered.len() < 2 {
+                filtered = all.into_iter().take(2.min(n_opts)).collect();
+            }
+            filtered
+        };
+        if !cands.contains(&greedy) {
+            cands.insert(0, greedy);
+            cands.truncate(max_c);
+        }
+        if cands.len() <= 1 {
+            self.finish_greedy();
+            return;
+        }
+
+        // Route 1 + Route 2 + Plan 1: query root-only public BeliefNet / S2 / OppIntent ONLY for non-skipped nodes!
+        if self.wants_root_belief() && !self.root_belief_queried {
+            self.root_belief_queried = true;
+            self.pending_root_probe_after_belief = false;
+            self.phase = MacroPhase::NeedRootBelief;
+            return;
+        }
+
+        // Base (K, H) selection + MacroSearch v5.0 phase-adaptive & exact-crossing overrides
+        let (mut k_worlds, mut h_turns) = if is_exact_pc {
+            (self.cfg.v5_post_crossing_worlds.max(1), 99)
+        } else if is_open {
+            if self.cfg.v5_adaptive_windows {
+                (
+                    self.cfg.v5_opening_worlds.max(1),
+                    self.cfg.v5_opening_horizon_turns.max(1),
+                )
+            } else {
+                (
+                    self.cfg.opening_worlds.max(1),
+                    self.cfg.opening_horizon_turns.max(1),
+                )
+            }
+        } else if is_eg {
+            if self.cfg.v5_adaptive_windows {
+                (self.cfg.v5_precross_worlds.max(1), 99)
+            } else {
+                (
+                    self.cfg.endgame_worlds.max(1),
+                    self.cfg.endgame_horizon_turns.max(1),
+                )
+            }
+        } else {
+            (
+                self.cfg.num_worlds.max(1),
+                self.cfg.horizon_turns.max(1),
+            )
+        };
+
+        // Reset effective per-decision overrides to config defaults before applying window rules
+        self.eff_expand_turn_macros = self.cfg.expand_turn_macros;
+        self.eff_opp_reply_cands = self.cfg.opp_reply_cands;
+        self.eff_opp_pikl_eta = self.cfg.opp_pikl_eta;
+        self.eff_opp_sub_fork = self.cfg.opp_sub_fork;
+        self.eff_me_next_cands = self.cfg.me_next_cands;
+        self.eff_me_sub_fork = self.cfg.me_sub_fork;
+
+        // M1.1 ActionDraft full expansion (no halving)
+        if is_force_action_draft {
+            self.eff_halving_first_worlds = 0;
+            self.v6_action_draft_full_expanded = true;
+        }
+        // M1.2 Near-Deterministic Multi-Ply Endgame Beam Solver (strictly inside determinized CRN worlds!)
+        if is_v6_beam {
+            self.start_endgame_beam(&cands, det_rng, data);
+            return;
+        }
+        // M1.1 SetupKeep 2-Stage CRN Funnel (screens Top-stage1_cands at stage1_horizon, promotes Top-stage2_cands to deep H=28!)
+        if is_setup_funnel {
+            self.v6_setup_funnel_active = true;
+            self.v6_setup_funnel_stage2_done = false;
+            self.v6_setup_stage2_worlds = k_worlds.max(1);
+            k_worlds = self.cfg.v6_setup_stage1_worlds.max(1);
+            h_turns = self.cfg.v6_setup_stage1_horizon.max(1);
+        }
+        self.eff_verify_extra_worlds = self.cfg.verify_extra_worlds;
+        self.eff_verify_stage3_worlds = self.cfg.verify_stage3_worlds;
+        self.eff_traj_val_weight = self.cfg.traj_val_weight;
+        self.eff_traj_val_weight2 = self.cfg.traj_val_weight2;
+        self.eff_soft_term_anchor_turns = self.cfg.soft_term_anchor_turns;
+        self.eff_halving_first_worlds = if is_force_action_draft || is_setup_funnel {
+            0
+        } else {
+            self.cfg.halving_first_worlds
+        };
+
+        if is_exact_pc {
+            // C2: Batched Exact 2-Ply Post-Crossing Expectimax (0 leaf value error!)
+            self.eff_expand_turn_macros = self.cfg.v5_post_crossing_macro_sub;
+            self.eff_opp_reply_cands = self.cfg.v5_post_crossing_opp_replies;
+            self.eff_opp_pikl_eta = self.cfg.opp_pikl_eta.max(6.0);
+            self.eff_me_next_cands = 0;
+            self.eff_traj_val_weight = 0.0;
+            self.eff_traj_val_weight2 = 0.0;
+            self.eff_soft_term_anchor_turns = 0;
+            self.eff_verify_extra_worlds = 0;
+            self.eff_verify_stage3_worlds = 0;
+            self.eff_halving_first_worlds = 0;
+        } else if self.cfg.v5_adaptive_windows {
+            if is_eg {
+                // C1: Pre-Crossing Race
+                self.eff_verify_extra_worlds = self.cfg.v5_precross_verify_worlds;
+                self.eff_opp_reply_cands = self.eff_opp_reply_cands.max(self.cfg.v5_precross_opp_replies);
+                self.eff_me_next_cands = self.eff_me_next_cands.max(self.cfg.v5_precross_me_next);
+            } else if is_pre_break {
+                // Window B: Pre-Break Critical Window (`break_left <= 3 && rem_breaks >= 0.5`)
+                k_worlds = k_worlds.max(self.cfg.v5_pre_break_worlds.max(1));
+                self.eff_opp_reply_cands = self.eff_opp_reply_cands.max(self.cfg.v5_pre_break_opp_replies);
+                self.pre_break_boosted = true;
+            } else if !is_open && !is_proj_race {
+                // Zero-Leak Decided-Game Fast-Cut: strictly uses Stage-0 determinized mean `|E[V_world(det)]| > thresh`!
+                if let Some(v_det) = self.root_v_det_mean {
+                    if v_det.abs() > self.cfg.v5_decided_v_thresh {
+                        k_worlds = k_worlds.min(self.cfg.v5_decided_worlds.max(2));
+                        self.eff_verify_extra_worlds = 0;
+                        self.eff_verify_stage3_worlds = 0;
+                        self.decided_fast_cut = true;
+                    }
+                }
+            }
+        }
+
+        // E1 Dynamic Horizon Clamping (midgame only, strictly zero-shaping)
+        let mut eff_traj_turn = self.cfg.traj_val_turn;
+        if self.cfg.v5_aux_root_gating && !is_eg && !is_open && !is_exact_pc {
+            if let Some(rt) = self.root_rem_turns_hat {
+                let dyn_h = (rt.ceil() as i32 + 2).clamp(10, h_turns.max(10));
+                h_turns = dyn_h;
+                if eff_traj_turn > 0 {
+                    let half_rt = (0.5 * rt).floor() as i32;
+                    if half_rt >= 4 {
+                        eff_traj_turn = eff_traj_turn.min(half_rt);
+                    }
+                }
+            }
+        }
+
+        self.target_turns = self.root_turns + h_turns;
+        let disable_eg_anchors = is_exact_pc || (is_eg && self.cfg.terminal_anchor_mode == 2);
+        self.anchor1_turns = if !disable_eg_anchors
+            && eff_traj_turn > 0
+            && self.eff_traj_val_weight > 0.0
+            && eff_traj_turn < h_turns
+        {
+            self.root_turns + eff_traj_turn
+        } else {
+            0
+        };
+        self.anchor2_turns = if !disable_eg_anchors
+            && self.cfg.traj_val_turn2 > 0
+            && self.eff_traj_val_weight2 > 0.0
+            && self.cfg.traj_val_turn2 < h_turns
+            && self.cfg.traj_val_turn2 > eff_traj_turn
+        {
+            self.root_turns + self.cfg.traj_val_turn2
+        } else {
+            0
+        };
+        // Route 2 S2 Adaptive Stage-1 World Allocation based on public root uncertainty gap `|V_world - V_obs|`.
+        if self.cfg.s2_adaptive_worlds {
+            if let Some(gap) = self.root_s2_gap {
+                if gap.is_finite() {
+                    let lo = self.cfg.s2_gap_lo;
+                    let hi = self.cfg.s2_gap_hi.max(lo + 1e-6);
+                    let t = ((gap - lo) / (hi - lo)).clamp(0.0, 1.0);
+                    let mult =
+                        self.cfg.s2_lo_mult + t * (self.cfg.s2_hi_mult - self.cfg.s2_lo_mult);
+                    let max_w = self
+                        .cfg
+                        .opening_worlds
+                        .max(self.cfg.endgame_worlds)
+                        .max(self.cfg.num_worlds.saturating_mul(2))
+                        .max(8);
+                    let min_w = 8usize.min(max_w);
+                    k_worlds = ((k_worlds as f32) * mult).round().max(1.0) as usize;
+                    k_worlds = k_worlds.clamp(min_w, max_w);
+                }
+            }
+            self.s2_worlds_chosen = k_worlds as u64;
+        }
+
+        self.total_worlds_target = k_worlds;
+        self.worlds_spawned = 0;
+        self.stage = 0;
+
+        let is_turn = matches!(frame, Some(Frame::Turn { .. }));
+        if is_turn && self.eff_expand_turn_macros >= 2 {
+            let orig_deck_len = self.true_state.deck.len();
+            let orig_fdeck_len = self.true_state.final_deck.len();
+            let mut probes: Vec<PendingSubProbe> = Vec::new();
+            let mut direct: Vec<MacroCand> = Vec::new();
+            for ci in cands {
+                let mut probe = self.true_state.clone();
+                engine::step_trusted(&mut probe, &self.root_options[ci], data);
+                let next_opts = advance_forced(&mut probe, data);
+                let safe_det = !probe.over
+                    && next_opts.len() >= 2
+                    && engine::to_move(&probe) == self.actor
+                    && probe.deck.len() == orig_deck_len
+                    && probe.final_deck.len() == orig_fdeck_len
+                    && probe
+                        .stack
+                        .last()
+                        .is_some_and(is_deterministic_macro_subframe);
+                if safe_det {
+                    probes.push(PendingSubProbe {
+                        root_idx: ci,
+                        mid_state: probe,
+                        mid_opts: next_opts,
+                        done: false,
+                    });
+                } else {
+                    direct.push(MacroCand {
+                        root_idx: ci,
+                        sub_opt: None,
+                        prior_logp: self.root_log_priors[ci],
+                    });
+                }
+            }
+            if !probes.is_empty() {
+                self.macro_cands = direct;
+                self.sub_probes = probes;
+                self.phase = MacroPhase::NeedMacroSubPolicy;
+                return;
+            }
+            self.macro_cands = direct;
+        } else {
+            self.macro_cands = cands
+                .into_iter()
+                .map(|ci| MacroCand {
+                    root_idx: ci,
+                    sub_opt: None,
+                    prior_logp: self.root_log_priors[ci],
+                })
+                .collect();
+        }
+
+        self.start_stage0(det_rng, data);
+    }
+
+    pub fn apply_macro_sub_policy(&mut self, probe_idx: usize, logits: &[f32]) {
+        let pr = &mut self.sub_probes[probe_idx];
+        debug_assert!(!pr.done);
+        pr.done = true;
+        let (sub_lp, sub_p) = log_softmax_and_probs(logits);
+        let best_sub = (0..sub_p.len())
+            .max_by(|&a, &b| sub_p[a].total_cmp(&sub_p[b]).then_with(|| b.cmp(&a)))
+            .unwrap_or(0);
+        let root_ci = pr.root_idx;
+        let root_lp = self.root_log_priors[root_ci];
+
+        let max_b = self.eff_expand_turn_macros;
+        let sub_skip = if max_b >= 4 { 0.94 } else { 0.90 };
+        let sub_min_p = if max_b >= 4 { 0.03 } else { 0.05 };
+        if sub_p[best_sub] >= sub_skip {
+            self.macro_cands.push(MacroCand {
+                root_idx: root_ci,
+                sub_opt: None,
+                prior_logp: root_lp,
+            });
+            return;
+        }
+        let is_build = matches!(pr.mid_state.stack.last(), Some(Frame::ActBuild { .. }));
+        let chosen_subs: Vec<usize> = if is_build {
+            let strat = stratified_build_candidates(&pr.mid_opts, &sub_p, 1, max_b);
+            let mut flt: Vec<usize> = strat
+                .into_iter()
+                .filter(|&i| sub_p[i] >= sub_min_p)
+                .collect();
+            if flt.is_empty() {
+                flt.push(best_sub);
+            }
+            flt
+        } else {
+            let mut order: Vec<usize> = (0..sub_p.len()).collect();
+            order.sort_by(|&a, &b| sub_p[b].total_cmp(&sub_p[a]).then_with(|| a.cmp(&b)));
+            let mut flt: Vec<usize> = order
+                .into_iter()
+                .take(max_b)
+                .filter(|&i| sub_p[i] >= sub_min_p)
+                .collect();
+            if flt.is_empty() {
+                flt.push(best_sub);
+            }
+            flt
+        };
+        if chosen_subs.len() == 1 {
+            self.macro_cands.push(MacroCand {
+                root_idx: root_ci,
+                sub_opt: None,
+                prior_logp: root_lp,
+            });
+        } else {
+            for si in chosen_subs {
+                self.macro_cands.push(MacroCand {
+                    root_idx: root_ci,
+                    sub_opt: Some(pr.mid_opts[si].clone()),
+                    prior_logp: root_lp + 0.5 * sub_lp[si],
+                });
+            }
+        }
+    }
+
+    fn start_stage0(&mut self, det_rng: &mut GameRng, data: &GameData) {
+        self.sub_probes.clear();
+        let m = self.macro_cands.len();
+        self.cand_sums = vec![0.0f32; m];
+        self.cand_cnts = vec![0u32; m];
+        self.cand_world_scores = (0..m)
+            .map(|_| Vec::with_capacity(self.total_worlds_target))
+            .collect();
+        self.cand_world_ids = (0..m)
+            .map(|_| Vec::with_capacity(self.total_worlds_target))
+            .collect();
+        self.next_world_id = 0;
+        self.race_pool.clear();
+        self.race_rounds = 0;
+        let k_worlds = self.total_worlds_target;
+        let first_k = if self.eff_halving_first_worlds > 0
+            && self.eff_halving_first_worlds < k_worlds
+            && m > 2
+        {
+            self.eff_halving_first_worlds
+        } else {
+            k_worlds
+        };
+        let active_positions: Vec<usize> = (0..m).collect();
+        self.spawn_world_batch(first_k, &active_positions, det_rng, data);
+    }
+
+    fn spawn_world_batch(
+        &mut self,
+        n_worlds: usize,
+        cand_positions: &[usize],
+        det_rng: &mut GameRng,
+        data: &GameData,
+    ) {
+        self.branches.clear();
+        self.pending_forks.clear();
+        self.branches.reserve(n_worlds * cand_positions.len());
+        let mut next_group_id = 0usize;
+        self.next_opp_sub_id = 0;
+        for _ in 0..n_worlds {
+            let wid = self.next_world_id;
+            self.next_world_id += 1;
+            let base = self.determinize_world(det_rng, data);
+            for &cpos in cand_positions {
+                let mc = &self.macro_cands[cpos];
+                let mut st = base.clone();
+                engine::step_trusted(&mut st, &self.root_options[mc.root_idx], data);
+                let mut opts = advance_forced(&mut st, data);
+                if let Some(ref sub_opt) = mc.sub_opt {
+                    if !st.over && !opts.is_empty() {
+                        engine::step_trusted(&mut st, sub_opt, data);
+                        opts = advance_forced(&mut st, data);
+                    }
+                }
+                let is_term = st.over || opts.is_empty();
+                let mut break_align_extra = 0u16;
+                let allow_break_align =
+                    !self.exact_post_crossing && self.root_rem_breaks_hat.unwrap_or(1.0) >= 0.5;
+                let at_horizon = !is_term
+                    && macro_total_turns(&st) >= self.target_turns
+                    && is_horizon_turn(&st, self.actor)
+                    && {
+                        if should_extend_break_align(
+                            &st,
+                            &mut break_align_extra,
+                            self.cfg.v5_break_align_max_extra_steps,
+                            self.cfg.v5_break_align_thresh,
+                            allow_break_align,
+                        ) {
+                            self.break_align_extensions += 1;
+                            false
+                        } else {
+                            true
+                        }
+                    };
+                let rollout_done = is_term || at_horizon || self.cfg.max_rollout_steps == 0;
+                if rollout_done && !is_term {
+                    opts.clear();
+                    canonicalize_multiseat_leaf(&mut st, self.actor);
+                }
+                let score = if is_term {
+                    self.terminal_leaves += 1;
+                    self.total_leaves += 1;
+                    Some(self.eval_terminal_value(&st))
+                } else {
+                    None
+                };
+                let gid = next_group_id;
+                next_group_id += 1;
+                let osid = self.next_opp_sub_id;
+                self.next_opp_sub_id += 1;
+                self.branches.push(RolloutBranch {
+                    cand_pos: cpos,
+                    world_id: wid,
+                    group_id: gid,
+                    opp_sub_id: osid,
+                    opp_prior_w: 1.0,
+                    me_prior_w: 1.0,
+                    opp_forked: false,
+                    me_forked: false,
+                    state: st,
+                    opts,
+                    steps: 0,
+                    rollout_done,
+                    is_terminal: is_term,
+                    pending_anchor: 0,
+                    anchor1: None,
+                    anchor2: None,
+                    break_align_extra,
+                    score,
+                });
+            }
+        }
+        self.worlds_spawned += n_worlds;
+        self.transition_phase(det_rng, data);
+    }
+
+    pub fn apply_rollout_policy(
+        &mut self,
+        branch_idx: usize,
+        logits: &[f32],
+        data: &GameData,
+    ) {
+        // Level 1: 2-Ply Adversarial Opponent Counterplay (2P only; clamped to 0 in 3P/4P)
+        let opp_check = {
+            let br = &self.branches[branch_idx];
+            if self.eff_opp_reply_cands >= 2
+                && !br.opp_forked
+                && br.opts.len() >= 2
+                && engine::to_move(&br.state) != self.actor
+            {
+                let cur_t = macro_total_turns(&br.state);
+                let is_turn = matches!(br.state.stack.last(), Some(Frame::Turn { .. }));
+                let is_sub = self.eff_opp_sub_fork
+                    && cur_t <= self.root_turns + 2
+                    && br.state.stack.last().is_some_and(is_forkable_subframe);
+                if is_turn {
+                    1u8
+                } else if is_sub {
+                    2u8
+                } else {
+                    0u8
+                }
+            } else {
+                0u8
+            }
+        };
+
+        let mut biased_opp_logits: Option<Vec<f32>> = None;
+        if opp_check > 0 {
+            if opp_check == 1
+                && self.cfg.opp_intent_beta > 0.0
+                && macro_total_turns(&self.branches[branch_idx].state) <= self.root_turns + 2
+            {
+                if let Some(intent) = self.root_opp_intent {
+                    let mut legal_kinds = [false; 5];
+                    for opt in &self.branches[branch_idx].opts {
+                        if let ActionKey::Act { action, .. } = *opt {
+                            legal_kinds[action.idx()] = true;
+                        }
+                    }
+                    let mut sum_i = 0.0f32;
+                    let mut cnt_i = 0usize;
+                    for k in 0..5 {
+                        if legal_kinds[k] && intent[k].is_finite() {
+                            sum_i += intent[k];
+                            cnt_i += 1;
+                        }
+                    }
+                    if cnt_i >= 2 {
+                        let mean_i = sum_i / (cnt_i as f32);
+                        let mut biased = logits.to_vec();
+                        let mut any_applied = false;
+                        for (opt, l) in self.branches[branch_idx]
+                            .opts
+                            .iter()
+                            .zip(biased.iter_mut())
+                        {
+                            if let ActionKey::Act { action, .. } = *opt {
+                                let iv = intent[action.idx()];
+                                if iv.is_finite() {
+                                    let delta = (self.cfg.opp_intent_beta * (iv - mean_i))
+                                        .clamp(-1.5, 1.5);
+                                    *l += delta;
+                                    any_applied = true;
+                                }
+                            }
+                        }
+                        if any_applied {
+                            self.opp_intent_biased_replies += 1;
+                            biased_opp_logits = Some(biased);
+                        }
+                    }
+                }
+            }
+            let eff_opp_logits = biased_opp_logits.as_deref().unwrap_or(logits);
+            let (_, probs) = log_softmax_and_probs(eff_opp_logits);
+            let mut order: Vec<usize> = (0..probs.len()).collect();
+            order.sort_by(|&a, &b| probs[b].total_cmp(&probs[a]).then_with(|| a.cmp(&b)));
+            let p1 = probs[order[0]];
+            let sub_thresh = if self.exact_post_crossing {
+                0.995
+            } else if opp_check == 2 {
+                self.cfg.opp_reply_p_thresh.min(0.82)
+            } else {
+                self.cfg.opp_reply_p_thresh
+            };
+            if p1 < sub_thresh {
+                self.branches[branch_idx].opp_forked = true;
+                let max_r = if opp_check == 2 {
+                    self.eff_opp_reply_cands.min(2)
+                } else {
+                    self.eff_opp_reply_cands
+                };
+                let reply_floor = if self.exact_post_crossing { 0.02 } else { 0.08 };
+                let mut replies: Vec<usize> = order
+                    .iter()
+                    .copied()
+                    .take(max_r)
+                    .filter(|&i| probs[i] >= reply_floor)
+                    .collect();
+                if replies.len() < 2 {
+                    replies = order.into_iter().take(2).collect();
+                }
+                let p_sum: f32 = replies.iter().map(|&i| probs[i]).sum::<f32>().max(1e-8);
+                let base_state = self.branches[branch_idx].state.clone();
+                let base_opts = self.branches[branch_idx].opts.clone();
+                let base_cpos = self.branches[branch_idx].cand_pos;
+                let base_wid = self.branches[branch_idx].world_id;
+                let base_gid = self.branches[branch_idx].group_id;
+                let base_steps = self.branches[branch_idx].steps;
+                let base_a1 = self.branches[branch_idx].anchor1;
+                let base_a2 = self.branches[branch_idx].anchor2;
+                for &ri in &replies[1..] {
+                    let mut st = base_state.clone();
+                    engine::step_trusted(&mut st, &base_opts[ri], data);
+                    let osid = self.next_opp_sub_id;
+                    self.next_opp_sub_id += 1;
+                    let mut fb = RolloutBranch {
+                        cand_pos: base_cpos,
+                        world_id: base_wid,
+                        group_id: base_gid,
+                        opp_sub_id: osid,
+                        opp_prior_w: probs[ri] / p_sum,
+                        me_prior_w: 1.0,
+                        opp_forked: true,
+                        me_forked: false,
+                        state: st,
+                        opts: Vec::new(),
+                        steps: base_steps + 1,
+                        rollout_done: false,
+                        is_terminal: false,
+                        pending_anchor: 0,
+                        anchor1: base_a1,
+                        anchor2: base_a2,
+                        break_align_extra: 0,
+                        score: None,
+                    };
+                    self.rollout_steps_sum += 1;
+                    self.advance_after_step(&mut fb, data);
+                    self.pending_forks.push(fb);
+                }
+                let r0 = replies[0];
+                let opt0 = self.branches[branch_idx].opts[r0].clone();
+                self.branches[branch_idx].opp_prior_w = probs[r0] / p_sum;
+                engine::step_trusted(&mut self.branches[branch_idx].state, &opt0, data);
+                self.branches[branch_idx].steps += 1;
+                self.rollout_steps_sum += 1;
+                self.advance_branch_in_place(branch_idx, data);
+                return;
+            } else if (opp_check == 1 && !self.eff_opp_sub_fork) || opp_check == 2 {
+                self.branches[branch_idx].opp_forked = true;
+            }
+        }
+
+        // Level 2: 3-Ply Max-Min-Max: Actor's next Turn (2P only; clamped to 0 in 3P/4P)
+        let me_check = {
+            let br = &self.branches[branch_idx];
+            if self.eff_me_next_cands >= 2
+                && !br.me_forked
+                && br.opts.len() >= 2
+                && engine::to_move(&br.state) == self.actor
+                && macro_total_turns(&br.state) >= self.root_turns + 2
+            {
+                let cur_t = macro_total_turns(&br.state);
+                let is_turn = matches!(br.state.stack.last(), Some(Frame::Turn { .. }));
+                let is_sub = self.eff_me_sub_fork
+                    && cur_t <= self.root_turns + 3
+                    && br.state.stack.last().is_some_and(is_forkable_subframe);
+                if is_turn {
+                    1u8
+                } else if is_sub {
+                    2u8
+                } else {
+                    0u8
+                }
+            } else {
+                0u8
+            }
+        };
+
+        if me_check > 0 {
+            let (_, probs) = log_softmax_and_probs(logits);
+            let mut order: Vec<usize> = (0..probs.len()).collect();
+            order.sort_by(|&a, &b| probs[b].total_cmp(&probs[a]).then_with(|| a.cmp(&b)));
+            let p1 = probs[order[0]];
+            let me_thresh = if me_check == 2 {
+                self.cfg.me_next_p_thresh.min(0.82)
+            } else {
+                self.cfg.me_next_p_thresh
+            };
+            if p1 < me_thresh {
+                self.branches[branch_idx].me_forked = true;
+                self.branches[branch_idx].opp_forked = true;
+                let mut moves: Vec<usize> = order
+                    .iter()
+                    .copied()
+                    .take(self.eff_me_next_cands)
+                    .filter(|&i| probs[i] >= 0.10)
+                    .collect();
+                if moves.len() < 2 {
+                    moves = order.into_iter().take(2).collect();
+                }
+                let p_sum: f32 = moves.iter().map(|&i| probs[i]).sum::<f32>().max(1e-8);
+                let base_state = self.branches[branch_idx].state.clone();
+                let base_opts = self.branches[branch_idx].opts.clone();
+                let base_cpos = self.branches[branch_idx].cand_pos;
+                let base_wid = self.branches[branch_idx].world_id;
+                let base_gid = self.branches[branch_idx].group_id;
+                let base_osid = self.branches[branch_idx].opp_sub_id;
+                let base_opp_w = self.branches[branch_idx].opp_prior_w;
+                let base_steps = self.branches[branch_idx].steps;
+                let base_a1 = self.branches[branch_idx].anchor1;
+                let base_a2 = self.branches[branch_idx].anchor2;
+                for &mi in &moves[1..] {
+                    let mut st = base_state.clone();
+                    engine::step_trusted(&mut st, &base_opts[mi], data);
+                    let mut fb = RolloutBranch {
+                        cand_pos: base_cpos,
+                        world_id: base_wid,
+                        group_id: base_gid,
+                        opp_sub_id: base_osid,
+                        opp_prior_w: base_opp_w,
+                        me_prior_w: probs[mi] / p_sum,
+                        opp_forked: true,
+                        me_forked: true,
+                        state: st,
+                        opts: Vec::new(),
+                        steps: base_steps + 1,
+                        rollout_done: false,
+                        is_terminal: false,
+                        pending_anchor: 0,
+                        anchor1: base_a1,
+                        anchor2: base_a2,
+                        break_align_extra: 0,
+                        score: None,
+                    };
+                    self.rollout_steps_sum += 1;
+                    self.advance_after_step(&mut fb, data);
+                    self.pending_forks.push(fb);
+                }
+                let m0 = moves[0];
+                let opt0 = self.branches[branch_idx].opts[m0].clone();
+                self.branches[branch_idx].me_prior_w = probs[m0] / p_sum;
+                engine::step_trusted(&mut self.branches[branch_idx].state, &opt0, data);
+                self.branches[branch_idx].steps += 1;
+                self.rollout_steps_sum += 1;
+                self.advance_branch_in_place(branch_idx, data);
+                return;
+            } else if (me_check == 1 && !self.eff_me_sub_fork) || me_check == 2 {
+                self.branches[branch_idx].me_forked = true;
+            }
+        }
+
+        // Standard single rollout step
+        let chosen = {
+            let br = &mut self.branches[branch_idx];
+            debug_assert!(!br.rollout_done && br.pending_anchor == 0);
+            let step_logits = biased_opp_logits.as_deref().unwrap_or(logits);
+            pick_rollout_action(step_logits, self.cfg.rollout_temp, &mut br.state.rng)
+        };
+        let opt = self.branches[branch_idx].opts[chosen].clone();
+        engine::step_trusted(&mut self.branches[branch_idx].state, &opt, data);
+        self.branches[branch_idx].steps += 1;
+        self.rollout_steps_sum += 1;
+        self.advance_branch_in_place(branch_idx, data);
+    }
+
+    fn advance_branch_in_place(&mut self, branch_idx: usize, data: &GameData) {
+        let target_turns = self.target_turns;
+        let a1_turns = self.anchor1_turns;
+        let a2_turns = self.anchor2_turns;
+        let max_steps = self.cfg.max_rollout_steps;
+        let actor = self.actor;
+        let mgn_w = self.cfg.term_mgn_w;
+        let dyn_center = self.cfg.dynamic_score_center;
+        let score_center = self.root_vp_lead;
+        let score_scale = self.cfg.score_center_scale;
+        let allow_break_align =
+            !self.exact_post_crossing && self.root_rem_breaks_hat.unwrap_or(1.0) >= 0.5;
+        let ba_max = self.cfg.v5_break_align_max_extra_steps;
+        let ba_thresh = self.cfg.v5_break_align_thresh;
+        let (is_over, tv, term_turns, a1, a2, aligned_ext) = {
+            let br = &mut self.branches[branch_idx];
+            let next_opts = advance_forced(&mut br.state, data);
+            let mut ext = 0u32;
+            if br.state.over || next_opts.is_empty() {
+                br.opts.clear();
+                br.rollout_done = true;
+                br.is_terminal = true;
+                let tv = if dyn_center {
+                    terminal_value_weighted_centered(
+                        &br.state,
+                        actor,
+                        mgn_w,
+                        score_center,
+                        score_scale,
+                    )
+                } else {
+                    terminal_value_weighted(&br.state, actor, mgn_w)
+                };
+                (
+                    true,
+                    tv,
+                    macro_total_turns(&br.state),
+                    br.anchor1,
+                    br.anchor2,
+                    0,
+                )
+            } else if br.steps >= max_steps
+                || (macro_total_turns(&br.state) >= target_turns
+                    && is_horizon_turn(&br.state, actor)
+                    && {
+                        if should_extend_break_align(
+                            &br.state,
+                            &mut br.break_align_extra,
+                            ba_max,
+                            ba_thresh,
+                            allow_break_align,
+                        ) {
+                            ext = 1;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+            {
+                br.opts.clear();
+                br.rollout_done = true;
+                canonicalize_multiseat_leaf(&mut br.state, actor);
+                (false, 0.0, 0, None, None, ext)
+            } else {
+                br.opts = next_opts;
+                let cur_t = macro_total_turns(&br.state);
+                let is_t = is_horizon_turn(&br.state, actor);
+                if is_t && a1_turns > 0 && br.anchor1.is_none() && cur_t >= a1_turns {
+                    br.pending_anchor = 1;
+                } else if is_t && a2_turns > 0 && br.anchor2.is_none() && cur_t >= a2_turns {
+                    br.pending_anchor = 2;
+                }
+                (false, 0.0, 0, None, None, ext)
+            }
+        };
+        self.break_align_extensions += aligned_ext;
+        if is_over {
+            let final_v = self.blend_terminal_with_anchors(tv, term_turns, a1, a2);
+            self.branches[branch_idx].score = Some(final_v);
+            self.terminal_leaves += 1;
+            self.total_leaves += 1;
+        }
+    }
+
+    fn advance_after_step(&mut self, br: &mut RolloutBranch, data: &GameData) {
+        let next_opts = advance_forced(&mut br.state, data);
+        let allow_break_align =
+            !self.exact_post_crossing && self.root_rem_breaks_hat.unwrap_or(1.0) >= 0.5;
+        if br.state.over || next_opts.is_empty() {
+            br.opts.clear();
+            br.rollout_done = true;
+            br.is_terminal = true;
+            let tv = self.eval_terminal_value(&br.state);
+            let final_v = self.blend_terminal_with_anchors(
+                tv,
+                macro_total_turns(&br.state),
+                br.anchor1,
+                br.anchor2,
+            );
+            br.score = Some(final_v);
+            self.terminal_leaves += 1;
+            self.total_leaves += 1;
+        } else if br.steps >= self.cfg.max_rollout_steps
+            || (macro_total_turns(&br.state) >= self.target_turns
+                && is_horizon_turn(&br.state, self.actor)
+                && {
+                    if should_extend_break_align(
+                        &br.state,
+                        &mut br.break_align_extra,
+                        self.cfg.v5_break_align_max_extra_steps,
+                        self.cfg.v5_break_align_thresh,
+                        allow_break_align,
+                    ) {
+                        self.break_align_extensions += 1;
+                        false
+                    } else {
+                        true
+                    }
+                })
+        {
+            br.opts.clear();
+            br.rollout_done = true;
+            canonicalize_multiseat_leaf(&mut br.state, self.actor);
+        } else {
+            br.opts = next_opts;
+            let cur_t = macro_total_turns(&br.state);
+            let is_t = is_horizon_turn(&br.state, self.actor);
+            if is_t && self.anchor1_turns > 0 && br.anchor1.is_none() && cur_t >= self.anchor1_turns
+            {
+                br.pending_anchor = 1;
+            } else if is_t
+                && self.anchor2_turns > 0
+                && br.anchor2.is_none()
+                && cur_t >= self.anchor2_turns
+            {
+                br.pending_anchor = 2;
+            }
+        }
+    }
+
+    pub fn apply_leaf_value(&mut self, branch_idx: usize, raw_val: f32, data: &GameData) {
+        let (pend, leaf_actor, end_by_some, a1, a2, is_over, cpos, wid, opp_w) = {
+            let br = &self.branches[branch_idx];
+            (
+                br.pending_anchor,
+                engine::to_move(&br.state),
+                br.state.end_by.is_some(),
+                br.anchor1,
+                br.anchor2,
+                br.state.over,
+                br.cand_pos,
+                br.world_id,
+                br.opp_prior_w,
+            )
+        };
+        let sign = if leaf_actor == self.actor {
+            1.0f32
+        } else {
+            -1.0f32
+        };
+        let nv = if leaf_actor == self.actor {
+            raw_val
+        } else {
+            // Only reachable in 2P (zero-sum symmetric); 3P/4P always evaluate from `self.actor`!
+            debug_assert_eq!(self.true_state.n_players(), 2);
+            -raw_val
+        };
+        if self.record_sibling_leaves
+            && !is_over
+            && wid < 4
+            && (pend == 0 || pend == 1)
+            && nv.is_finite()
+        {
+            let is_anchor1 = pend == 1;
+            let key = (cpos, wid);
+            let should_store = match self.sibling_leaf_snaps.get(&key) {
+                None => true,
+                Some(prev) => {
+                    (!prev.is_anchor1 && is_anchor1)
+                        || (prev.is_anchor1 == is_anchor1 && opp_w > prev.opp_prior_w)
+                }
+            };
+            if should_store {
+                self.sibling_leaf_snaps.insert(
+                    key,
+                    SiblingLeafSnap {
+                        state: self.branches[branch_idx].state.clone(),
+                        v_base: nv,
+                        sign,
+                        opp_prior_w: opp_w,
+                        is_anchor1,
+                    },
+                );
+            }
+        }
+        if pend == 1 {
+            let br = &mut self.branches[branch_idx];
+            br.anchor1 = Some(nv);
+            br.pending_anchor = 0;
+            return;
+        }
+        if pend == 2 {
+            let br = &mut self.branches[branch_idx];
+            br.anchor2 = Some(nv);
+            br.pending_anchor = 0;
+            return;
+        }
+        debug_assert!(
+            self.branches[branch_idx].score.is_none() && !self.branches[branch_idx].is_terminal
+        );
+        let base_v = if self.cfg.endgame_proj_blend > 0.0 && end_by_some {
+            let vps = scoring::projected_final_vps(&self.branches[branch_idx].state, data);
+            let n = self.branches[branch_idx].state.n_players();
+            let my_p = vps[self.actor as usize];
+            let best_opp = (0..n)
+                .filter(|&j| j != self.actor as usize)
+                .map(|j| vps[j])
+                .fold(f32::NEG_INFINITY, f32::max);
+            let proj = ((my_p - best_opp) / 14.0).tanh();
+            let w = self.cfg.endgame_proj_blend.clamp(0.0, 1.0);
+            w * proj + (1.0 - w) * nv
+        } else {
+            nv
+        };
+        let final_v = self.blend_with_anchors(base_v, a1, a2);
+        self.branches[branch_idx].score = Some(final_v);
+        self.total_leaves += 1;
+    }
+
+
+    // ========================================================================
+    // M1.2 Near-Deterministic Multi-Ply Endgame Beam Solver (0-bit Zero-Leak)
+    // ========================================================================
+    fn start_endgame_beam(&mut self, cands: &[usize], det_rng: &mut GameRng, data: &GameData) {
+        self.macro_cands.clear();
+        for &ci in cands {
+            self.macro_cands.push(MacroCand {
+                root_idx: ci,
+                sub_opt: None,
+                prior_logp: self.root_log_priors[ci],
+            });
+        }
+        let m = self.macro_cands.len();
+        let k_beam = self.cfg.v6_endgame_worlds.max(1);
+        let max_depth = self.cfg.v6_endgame_beam_depth.max(1);
+        let max_nodes = self.cfg.v6_endgame_max_nodes.max(m + 2);
+
+        self.cand_sums = vec![0.0f32; m];
+        self.cand_cnts = vec![0u32; m];
+        self.cand_world_scores = (0..m).map(|_| Vec::with_capacity(k_beam)).collect();
+        self.cand_world_ids = (0..m).map(|_| Vec::with_capacity(k_beam)).collect();
+        self.next_world_id = 0;
+        self.race_pool.clear();
+        self.race_rounds = 0;
+        self.branches.clear();
+        self.pending_forks.clear();
+        self.beam_nodes.clear();
+        self.beam_root_children.clear();
+        self.beam_world_node_counts.clear();
+        self.v6_endgame_beam_used = true;
+        self.v6_endgame_beam_nodes = 0;
+        self.v6_endgame_beam_terminals = 0;
+        self.exact_post_crossing = self.true_state.end_by.is_some();
+
+        self.beam_nodes.reserve(k_beam * m * 4);
+        self.beam_root_children.reserve(k_beam * m);
+        self.beam_world_node_counts.reserve(k_beam);
+
+        for w in 0..k_beam {
+            let wid = self.next_world_id;
+            self.next_world_id += 1;
+            let base = self.determinize_world(det_rng, data);
+            let mut w_nodes = 0usize;
+            for (cpos, mc) in self.macro_cands.iter().enumerate() {
+                let mut st = base.clone();
+                engine::step_trusted(&mut st, &self.root_options[mc.root_idx], data);
+                let opts = advance_forced(&mut st, data);
+                let is_term = st.over || opts.is_empty();
+                let next_td = usize::from(macro_total_turns(&st) > self.root_turns);
+                let status = if is_term {
+                    self.v6_endgame_beam_terminals += 1;
+                    self.terminal_leaves += 1;
+                    self.total_leaves += 1;
+                    BeamNodeStatus::Terminal(self.eval_terminal_value(&st))
+                } else if next_td >= max_depth || w_nodes + 1 >= max_nodes {
+                    canonicalize_multiseat_leaf(&mut st, self.actor);
+                    BeamNodeStatus::NeedLeafValue
+                } else {
+                    BeamNodeStatus::NeedPolicy
+                };
+                let actor = if st.over {
+                    self.actor
+                } else {
+                    engine::to_move(&st)
+                };
+                let ni = self.beam_nodes.len();
+                self.beam_nodes.push(BeamNode {
+                    world_idx: w,
+                    world_id: wid,
+                    root_cand_pos: cpos,
+                    state: st,
+                    opts: if status == BeamNodeStatus::NeedPolicy {
+                        opts
+                    } else {
+                        Vec::new()
+                    },
+                    actor,
+                    prior_prob: 1.0,
+                    turn_depth: next_td,
+                    sub_steps: 1,
+                    sub_forked_this_turn: false,
+                    status,
+                    children: SmallVec::new(),
+                });
+                self.beam_root_children.push((cpos, wid, ni));
+                w_nodes += 1;
+                self.v6_endgame_beam_nodes += 1;
+            }
+            self.beam_world_node_counts.push(w_nodes);
+        }
+        self.advance_beam_phase();
+    }
+
+    pub fn apply_beam_policy(&mut self, node_idx: usize, logits: &[f32], data: &GameData) {
+        const MAX_BEAM_SUBSTEPS: usize = 40;
+        debug_assert_eq!(self.phase, MacroPhase::BeamPolicy);
+        if self.beam_nodes[node_idx].status != BeamNodeStatus::NeedPolicy {
+            return;
+        }
+        let w = self.beam_nodes[node_idx].world_idx;
+        let wid = self.beam_nodes[node_idx].world_id;
+        let cpos = self.beam_nodes[node_idx].root_cand_pos;
+        let cur_td = self.beam_nodes[node_idx].turn_depth;
+        let cur_sub = self.beam_nodes[node_idx].sub_steps;
+        let sub_forked = self.beam_nodes[node_idx].sub_forked_this_turn;
+        let cur_turns = macro_total_turns(&self.beam_nodes[node_idx].state);
+        let max_depth = self.cfg.v6_endgame_beam_depth.max(1);
+        let max_nodes = self.cfg.v6_endgame_max_nodes.max(self.macro_cands.len() + 2);
+        let avail = max_nodes.saturating_sub(self.beam_world_node_counts[w]);
+        if avail == 0 || cur_td >= max_depth || cur_sub >= MAX_BEAM_SUBSTEPS || logits.is_empty() {
+            let actor = self.actor;
+            let nd = &mut self.beam_nodes[node_idx];
+            nd.opts.clear();
+            canonicalize_multiseat_leaf(&mut nd.state, actor);
+            nd.status = BeamNodeStatus::NeedLeafValue;
+            return;
+        }
+
+        let (_, probs) = log_softmax_and_probs(logits);
+        let frame = self.beam_nodes[node_idx].state.stack.last();
+        let is_turn = matches!(frame, Some(Frame::Turn { .. }));
+        let is_build = matches!(frame, Some(Frame::ActBuild { .. }));
+        let is_trivial = frame.is_some_and(is_trivial_order_frame);
+        let is_major = frame.is_some_and(is_major_action_frame)
+            || matches!(frame, Some(Frame::Upgrade { .. } | Frame::UpgradeOrWorker { .. }));
+
+        let mut order: Vec<usize> = if is_build {
+            stratified_build_candidates(
+                &self.beam_nodes[node_idx].opts,
+                &probs,
+                1,
+                self.cfg.v6_endgame_beam_width.clamp(1, 6),
+            )
+        } else {
+            let mut o: Vec<usize> = (0..probs.len()).collect();
+            o.sort_by(|&a, &b| probs[b].total_cmp(&probs[a]).then_with(|| a.cmp(&b)));
+            o
+        };
+        if order.is_empty() {
+            let actor = self.actor;
+            let nd = &mut self.beam_nodes[node_idx];
+            nd.opts.clear();
+            canonicalize_multiseat_leaf(&mut nd.state, actor);
+            nd.status = BeamNodeStatus::NeedLeafValue;
+            return;
+        }
+        let p1 = probs[order[0]];
+        let want_k = if is_trivial {
+            1
+        } else if is_turn {
+            if p1 >= 0.96 {
+                1
+            } else {
+                self.cfg.v6_endgame_beam_width.max(1)
+            }
+        } else if is_major && !sub_forked && p1 < 0.85 {
+            self.cfg.v6_endgame_beam_width.clamp(1, 2)
+        } else {
+            1
+        };
+        let cap_k = want_k.min(avail).min(order.len()).max(1);
+        let mut chosen: Vec<usize> = if cap_k == 1 {
+            vec![order[0]]
+        } else {
+            let mut f: Vec<usize> = order
+                .iter()
+                .copied()
+                .take(cap_k)
+                .filter(|&i| probs[i] >= 0.04)
+                .collect();
+            if f.len() < 2.min(cap_k) {
+                f = order.drain(..2.min(cap_k)).collect();
+            }
+            f
+        };
+        chosen.truncate(avail.min(6));
+        if chosen.is_empty() {
+            let actor = self.actor;
+            let nd = &mut self.beam_nodes[node_idx];
+            nd.opts.clear();
+            canonicalize_multiseat_leaf(&mut nd.state, actor);
+            nd.status = BeamNodeStatus::NeedLeafValue;
+            return;
+        }
+
+        let p_sum: f32 = chosen.iter().map(|&i| probs[i]).sum::<f32>().max(1e-8);
+        let parent_state = self.beam_nodes[node_idx].state.clone();
+        let parent_opts = std::mem::take(&mut self.beam_nodes[node_idx].opts);
+        let mut child_indices: SmallVec<[usize; 6]> = SmallVec::new();
+        let child_sub_forked_base = (!is_turn && chosen.len() > 1) || sub_forked;
+
+        for ci in chosen {
+            let mut st = parent_state.clone();
+            engine::step_trusted(&mut st, &parent_opts[ci], data);
+            self.rollout_steps_sum += 1;
+            let opts = advance_forced(&mut st, data);
+            let is_term = st.over || opts.is_empty();
+            let advanced_turn = macro_total_turns(&st) > cur_turns;
+            let next_td = cur_td + usize::from(advanced_turn);
+            let next_sub = cur_sub + 1;
+            let next_sub_forked = if advanced_turn {
+                false
+            } else {
+                child_sub_forked_base
+            };
+            let w_after = self.beam_world_node_counts[w] + 1;
+            let status = if is_term {
+                self.v6_endgame_beam_terminals += 1;
+                self.terminal_leaves += 1;
+                self.total_leaves += 1;
+                BeamNodeStatus::Terminal(self.eval_terminal_value(&st))
+            } else if next_td >= max_depth || next_sub >= MAX_BEAM_SUBSTEPS || w_after >= max_nodes {
+                canonicalize_multiseat_leaf(&mut st, self.actor);
+                BeamNodeStatus::NeedLeafValue
+            } else {
+                BeamNodeStatus::NeedPolicy
+            };
+            let actor = if st.over {
+                self.actor
+            } else {
+                engine::to_move(&st)
+            };
+            let child_idx = self.beam_nodes.len();
+            self.beam_nodes.push(BeamNode {
+                world_idx: w,
+                world_id: wid,
+                root_cand_pos: cpos,
+                state: st,
+                opts: if status == BeamNodeStatus::NeedPolicy {
+                    opts
+                } else {
+                    Vec::new()
+                },
+                actor,
+                prior_prob: (probs[ci] / p_sum).max(1e-6),
+                turn_depth: next_td,
+                sub_steps: next_sub,
+                sub_forked_this_turn: next_sub_forked,
+                status,
+                children: SmallVec::new(),
+            });
+            child_indices.push(child_idx);
+            self.beam_world_node_counts[w] = w_after;
+            self.v6_endgame_beam_nodes += 1;
+        }
+        self.beam_nodes[node_idx].children = child_indices;
+        self.beam_nodes[node_idx].status = BeamNodeStatus::Expanded;
+    }
+
+    pub fn apply_beam_value(&mut self, node_idx: usize, raw_val: f32) {
+        debug_assert_eq!(self.phase, MacroPhase::BeamValue);
+        let nd = &mut self.beam_nodes[node_idx];
+        debug_assert_eq!(nd.status, BeamNodeStatus::NeedLeafValue);
+        let leaf_actor = if nd.state.over {
+            self.actor
+        } else {
+            engine::to_move(&nd.state)
+        };
+        let sign = if leaf_actor == self.actor {
+            1.0f32
+        } else {
+            -1.0f32
+        };
+        let nv = if leaf_actor == self.actor {
+            raw_val
+        } else {
+            debug_assert_eq!(self.true_state.n_players(), 2);
+            -raw_val
+        };
+        if self.record_sibling_leaves && !nd.state.over && nd.world_id < 4 && nv.is_finite() {
+            let key = (nd.root_cand_pos, nd.world_id);
+            self.sibling_leaf_snaps.entry(key).or_insert_with(|| SiblingLeafSnap {
+                state: nd.state.clone(),
+                v_base: nv,
+                sign,
+                opp_prior_w: nd.prior_prob,
+                is_anchor1: false,
+            });
+        }
+        nd.status = BeamNodeStatus::Evaluated(nv);
+        self.total_leaves += 1;
+    }
+
+    fn advance_beam_phase(&mut self) {
+        let has_need_policy = self
+            .beam_nodes
+            .iter()
+            .any(|n| n.status == BeamNodeStatus::NeedPolicy);
+        if has_need_policy {
+            if self.budget_exceeded() {
+                self.timed_out_stage = 1;
+                let actor = self.actor;
+                for nd in &mut self.beam_nodes {
+                    if nd.status == BeamNodeStatus::NeedPolicy {
+                        nd.opts.clear();
+                        canonicalize_multiseat_leaf(&mut nd.state, actor);
+                        nd.status = BeamNodeStatus::NeedLeafValue;
+                    }
+                }
+            } else {
+                self.phase = MacroPhase::BeamPolicy;
+                return;
+            }
+        }
+        if self
+            .beam_nodes
+            .iter()
+            .any(|n| n.status == BeamNodeStatus::NeedLeafValue)
+        {
+            self.phase = MacroPhase::BeamValue;
+            return;
+        }
+        self.finish_endgame_beam();
+    }
+
+    fn finish_endgame_beam(&mut self) {
+        let n = self.beam_nodes.len();
+        let mut vals = vec![0.0f32; n];
+        let eta = self.eff_opp_pikl_eta.max(6.0);
+        // Guaranteed topological bottom-up because every child_idx > parent_idx!
+        for i in (0..n).rev() {
+            match self.beam_nodes[i].status {
+                BeamNodeStatus::Terminal(v) | BeamNodeStatus::Evaluated(v) => {
+                    vals[i] = v;
+                }
+                BeamNodeStatus::Expanded => {
+                    let ch = &self.beam_nodes[i].children;
+                    if ch.is_empty() {
+                        vals[i] = 0.0;
+                    } else if ch.len() == 1 {
+                        vals[i] = vals[ch[0]];
+                    } else if self.beam_nodes[i].actor == self.actor {
+                        let mut best = f32::NEG_INFINITY;
+                        for &c in ch {
+                            if vals[c] > best {
+                                best = vals[c];
+                            }
+                        }
+                        vals[i] = best;
+                    } else {
+                        let replies: SmallVec<[(f32, f32); 6]> = ch
+                            .iter()
+                            .map(|&c| (self.beam_nodes[c].prior_prob, vals[c]))
+                            .collect();
+                        vals[i] = pikl_soft_min_opp(&replies, eta);
+                    }
+                }
+                BeamNodeStatus::NeedPolicy | BeamNodeStatus::NeedLeafValue => {
+                    debug_assert!(false, "unfinished beam node at backup");
+                }
+            }
+        }
+        for &(cpos, wid, ni) in &self.beam_root_children {
+            let v = vals[ni];
+            self.cand_sums[cpos] += v;
+            self.cand_cnts[cpos] += 1;
+            self.cand_world_scores[cpos].push(v);
+            self.cand_world_ids[cpos].push(wid);
+        }
+        self.beam_nodes.clear();
+        self.beam_root_children.clear();
+        self.beam_world_node_counts.clear();
+        self.finalize_now();
+    }
+
+    pub fn after_batch_update(&mut self, det_rng: &mut GameRng, data: &GameData) {
+        if self.phase == MacroPhase::BeamPolicy || self.phase == MacroPhase::BeamValue {
+            self.advance_beam_phase();
+            return;
+        }
+        if !self.pending_forks.is_empty() {
+            self.branches.append(&mut self.pending_forks);
+        }
+        if self.phase == MacroPhase::NeedRootProbe {
+            if self.root_probe_worlds.iter().all(|p| p.done) {
+                self.finalize_root_probe_and_plan(det_rng, data);
+            }
+            return;
+        }
+        if self.phase == MacroPhase::NeedMacroSubPolicy {
+            if self.sub_probes.iter().all(|p| p.done) {
+                self.start_stage0(det_rng, data);
+            }
+            return;
+        }
+        self.transition_phase(det_rng, data);
+    }
+
+    fn paired_crn_t(&self, a: usize, b: usize) -> f32 {
+        let wa = &self.cand_world_ids[a];
+        let wb = &self.cand_world_ids[b];
+        let sa = &self.cand_world_scores[a];
+        let sb = &self.cand_world_scores[b];
+        let prior_diff = self.eff_prior_term(a) - self.eff_prior_term(b);
+        let (mut ia, mut ib) = (0usize, 0usize);
+        let mut n = 0usize;
+        let mut sum = 0.0f64;
+        while ia < wa.len() && ib < wb.len() {
+            match wa[ia].cmp(&wb[ib]) {
+                std::cmp::Ordering::Equal => {
+                    sum += (sa[ia] - sb[ib]) as f64 + prior_diff as f64;
+                    n += 1;
+                    ia += 1;
+                    ib += 1;
+                }
+                std::cmp::Ordering::Less => ia += 1,
+                std::cmp::Ordering::Greater => ib += 1,
+            }
+        }
+        if n < 2 {
+            return 0.0;
+        }
+        let mean = sum / (n as f64);
+        let (mut ia, mut ib) = (0usize, 0usize);
+        let mut var_sum = 0.0f64;
+        while ia < wa.len() && ib < wb.len() {
+            match wa[ia].cmp(&wb[ib]) {
+                std::cmp::Ordering::Equal => {
+                    let d = (sa[ia] - sb[ib]) as f64 + prior_diff as f64 - mean;
+                    var_sum += d * d;
+                    ia += 1;
+                    ib += 1;
+                }
+                std::cmp::Ordering::Less => ia += 1,
+                std::cmp::Ordering::Greater => ib += 1,
+            }
+        }
+        let se = ((var_sum / ((n - 1) as f64)) / (n as f64)).sqrt();
+        if se <= 1e-9 {
+            if mean > 0.0 {
+                1e6
+            } else {
+                -1e6
+            }
+        } else {
+            (mean / se) as f32
+        }
+    }
+
+    fn transition_phase(&mut self, det_rng: &mut GameRng, data: &GameData) {
+        if self.phase == MacroPhase::Done {
+            return;
+        }
+        if self
+            .branches
+            .iter()
+            .any(|b| !b.rollout_done && b.pending_anchor == 0)
+        {
+            self.phase = MacroPhase::RolloutPolicy;
+            return;
+        }
+        if self.branches.iter().any(|b| {
+            b.pending_anchor > 0 || (b.rollout_done && b.score.is_none() && !b.is_terminal)
+        }) {
+            self.phase = MacroPhase::LeafValue;
+            return;
+        }
+
+        // Exact 2-Level Minimax Aggregation (MeNext MAX -> OppReply MIN/piKL -> World CRN score)
+        let max_osid = self.branches.iter().map(|b| b.opp_sub_id).max().unwrap_or(0);
+        let mut sub_gid = vec![usize::MAX; max_osid + 1];
+        let mut sub_cpos = vec![usize::MAX; max_osid + 1];
+        let mut sub_wid = vec![0u32; max_osid + 1];
+        let mut sub_oppw = vec![1.0f32; max_osid + 1];
+        let mut sub_max = vec![f32::NEG_INFINITY; max_osid + 1];
+        let mut sub_wsum = vec![0.0f32; max_osid + 1];
+        let mut sub_wtot = vec![0.0f32; max_osid + 1];
+        let mut sub_cnt = vec![0u32; max_osid + 1];
+        for br in &self.branches {
+            if let Some(sc) = br.score {
+                let s = br.opp_sub_id;
+                sub_gid[s] = br.group_id;
+                sub_cpos[s] = br.cand_pos;
+                sub_wid[s] = br.world_id;
+                sub_oppw[s] = br.opp_prior_w;
+                if sc > sub_max[s] {
+                    sub_max[s] = sc;
+                }
+                sub_wsum[s] += br.me_prior_w * sc;
+                sub_wtot[s] += br.me_prior_w;
+                sub_cnt[s] += 1;
+            }
+        }
+        let max_gid = self.branches.iter().map(|b| b.group_id).max().unwrap_or(0);
+        let mut grp_cpos = vec![usize::MAX; max_gid + 1];
+        let mut grp_wid = vec![0u32; max_gid + 1];
+        let mut grp_min = vec![f32::INFINITY; max_gid + 1];
+        let mut grp_wsum = vec![0.0f32; max_gid + 1];
+        let mut grp_wtot = vec![0.0f32; max_gid + 1];
+        let mut grp_cnt = vec![0u32; max_gid + 1];
+        let use_pikl = self.eff_opp_pikl_eta > 0.0;
+        let mut grp_replies: Vec<Vec<(f32, f32)>> = if use_pikl {
+            vec![Vec::new(); max_gid + 1]
+        } else {
+            Vec::new()
+        };
+        let me_w = self.cfg.me_max_w.clamp(0.0, 1.0);
+        for s in 0..=max_osid {
+            if sub_cnt[s] == 0 {
+                continue;
+            }
+            let s_sc = if sub_cnt[s] == 1 {
+                sub_max[s]
+            } else {
+                let exp_sc = sub_wsum[s] / sub_wtot[s].max(1e-8);
+                me_w * sub_max[s] + (1.0 - me_w) * exp_sc
+            };
+            let g = sub_gid[s];
+            grp_cpos[g] = sub_cpos[s];
+            grp_wid[g] = sub_wid[s];
+            if s_sc < grp_min[g] {
+                grp_min[g] = s_sc;
+            }
+            grp_wsum[g] += sub_oppw[s] * s_sc;
+            grp_wtot[g] += sub_oppw[s];
+            grp_cnt[g] += 1;
+            if use_pikl {
+                grp_replies[g].push((sub_oppw[s], s_sc));
+            }
+        }
+        let opp_w = self.cfg.opp_minimax_w.clamp(0.0, 1.0);
+        for g in 0..=max_gid {
+            if grp_cnt[g] == 0 {
+                continue;
+            }
+            let cpos = grp_cpos[g];
+            let g_sc = if grp_cnt[g] == 1 {
+                grp_min[g]
+            } else if use_pikl {
+                pikl_soft_min_opp(&grp_replies[g], self.eff_opp_pikl_eta)
+            } else {
+                let exp_sc = grp_wsum[g] / grp_wtot[g].max(1e-8);
+                opp_w * grp_min[g] + (1.0 - opp_w) * exp_sc
+            };
+            debug_assert!(self.cand_world_ids[cpos]
+                .last()
+                .is_none_or(|&prev| prev < grp_wid[g]));
+            self.cand_sums[cpos] += g_sc;
+            self.cand_cnts[cpos] += 1;
+            self.cand_world_scores[cpos].push(g_sc);
+            self.cand_world_ids[cpos].push(grp_wid[g]);
+        }
+        self.branches.clear();
+
+        // M1.1 SetupKeep 2-Stage CRN Funnel: promote Top-stage2_cands from short H1 to deep H2!
+        if self.timed_out_stage == 0
+            && self.v6_setup_funnel_active
+            && !self.v6_setup_funnel_stage2_done
+        {
+            self.v6_setup_funnel_stage2_done = true;
+            if self.budget_exceeded() {
+                self.timed_out_stage = 1;
+            } else {
+                let mut order: Vec<usize> = (0..self.macro_cands.len()).collect();
+                order.sort_by(|&a, &b| {
+                    self.cand_score_at(b)
+                        .total_cmp(&self.cand_score_at(a))
+                        .then_with(|| a.cmp(&b))
+                });
+                let k2 = self
+                    .cfg
+                    .v6_setup_stage2_cands
+                    .max(2)
+                    .min(order.len());
+                let mut finalists: Vec<usize> = Vec::with_capacity(k2);
+                let mut seen_roots: Vec<usize> = Vec::with_capacity(k2);
+                for &idx in &order {
+                    let r = self.macro_cands[idx].root_idx;
+                    if !seen_roots.contains(&r) {
+                        seen_roots.push(r);
+                        finalists.push(idx);
+                        if finalists.len() >= k2 {
+                            break;
+                        }
+                    }
+                }
+                if finalists.len() < 2 {
+                    finalists = order.into_iter().take(k2).collect();
+                }
+                // Reset Stage-1 short-horizon accumulators so Stage-2 evaluates purely at deep H2!
+                let m = self.macro_cands.len();
+                self.cand_sums = vec![0.0f32; m];
+                self.cand_cnts = vec![0u32; m];
+                for v in &mut self.cand_world_scores {
+                    v.clear();
+                }
+                for v in &mut self.cand_world_ids {
+                    v.clear();
+                }
+                let h2 = self.cfg.v6_setup_stage2_horizon.max(1);
+                self.target_turns = self.root_turns + h2;
+                self.anchor1_turns = if self.cfg.traj_val_turn > 0
+                    && self.eff_traj_val_weight > 0.0
+                    && self.cfg.traj_val_turn < h2
+                {
+                    self.root_turns + self.cfg.traj_val_turn
+                } else {
+                    0
+                };
+                self.anchor2_turns = if self.cfg.traj_val_turn2 > 0
+                    && self.eff_traj_val_weight2 > 0.0
+                    && self.cfg.traj_val_turn2 < h2
+                    && self.cfg.traj_val_turn2 != self.cfg.traj_val_turn
+                {
+                    self.root_turns + self.cfg.traj_val_turn2
+                } else {
+                    0
+                };
+                let w2 = self.v6_setup_stage2_worlds.max(1);
+                self.stage = 1;
+                self.total_worlds_target = w2;
+                self.worlds_spawned = 0;
+                self.v6_setup_funnel_triggered = true;
+                self.spawn_world_batch(w2, &finalists, det_rng, data);
+                return;
+            }
+        }
+
+        // Optional Stage 1: CRN Sequential Halving (Stage-boundary `time_budget_ms` check preserves CRN pairing!)
+        if self.stage == 0 && self.worlds_spawned < self.total_worlds_target {
+            if self.budget_exceeded() {
+                self.timed_out_stage = 1;
+            } else {
+            self.stage = 1;
+            let rem_k = self.total_worlds_target - self.worlds_spawned;
+            let mut order: Vec<usize> = (0..self.macro_cands.len()).collect();
+            order.sort_by(|&a, &b| {
+                self.cand_score_at(b)
+                    .total_cmp(&self.cand_score_at(a))
+                    .then_with(|| a.cmp(&b))
+            });
+            if self.is_force_upgrade_root() {
+                self.spawn_world_batch(rem_k, &order, det_rng, data);
+                return;
+            }
+            let keep = self
+                .macro_cands
+                .len()
+                .div_ceil(2)
+                .max(2)
+                .min(self.macro_cands.len());
+            let mut kept_order: Vec<usize> = Vec::with_capacity(keep);
+            let mut seen_roots: Vec<usize> = Vec::with_capacity(keep);
+            for &idx in &order {
+                let r = self.macro_cands[idx].root_idx;
+                if !seen_roots.contains(&r) {
+                    seen_roots.push(r);
+                    kept_order.push(idx);
+                    if kept_order.len() >= keep {
+                        break;
+                    }
+                }
+            }
+            if kept_order.len() < 2 {
+                kept_order = order.into_iter().take(keep).collect();
+            }
+            self.spawn_world_batch(rem_k, &kept_order, det_rng, data);
+            return;
+            }
+        }
+
+        // M1.3 Conditional Stage-2 3-Ply + Sub-Fork Deepening on close midgame strategic frames
+        if self.timed_out_stage == 0
+            && self.cfg.v6_cond_deepen
+            && !self.v6_cond_deepen_done
+            && self.stage < 2
+            && self.true_state.n_players() == 2
+            && self.cfg.v6_cond_deepen_worlds > 0
+            && !self.v6_endgame_beam_used
+            && self.true_state.stack.last().is_some_and(|f| {
+                is_strategic_frame(f) && !is_opening_frame(f)
+            })
+        {
+            self.v6_cond_deepen_done = true;
+            let max_cnt = self.cand_cnts.iter().copied().max().unwrap_or(0);
+            let mut active: Vec<usize> = (0..self.macro_cands.len())
+                .filter(|&i| self.cand_cnts[i] == max_cnt)
+                .collect();
+            active.sort_by(|&a, &b| {
+                self.cand_score_at(b)
+                    .total_cmp(&self.cand_score_at(a))
+                    .then_with(|| a.cmp(&b))
+            });
+            let mut distinct: Vec<usize> = Vec::with_capacity(active.len());
+            let mut seen_roots: Vec<usize> = Vec::with_capacity(active.len());
+            for idx in active {
+                let r = self.macro_cands[idx].root_idx;
+                if !seen_roots.contains(&r) {
+                    seen_roots.push(r);
+                    distinct.push(idx);
+                }
+            }
+            if distinct.len() >= 2 {
+                let best = distinct[0];
+                let runner = distinct[1];
+                let q_gap = (self.cand_score_at(best) - self.cand_score_at(runner)).abs();
+                let t_abs = self.paired_crn_t(best, runner).abs();
+                if q_gap < self.cfg.v6_cond_deepen_margin
+                    || t_abs < self.cfg.v6_cond_deepen_t_thresh
+                {
+                    if self.budget_exceeded() {
+                        self.timed_out_stage = 2;
+                    } else {
+                        let k = self
+                            .cfg
+                            .v6_cond_deepen_top_k
+                            .max(2)
+                            .min(distinct.len());
+                        let finalists: Vec<usize> = distinct.into_iter().take(k).collect();
+                        self.eff_opp_reply_cands = self.eff_opp_reply_cands.max(2);
+                        self.eff_opp_sub_fork = self.cfg.v6_cond_deepen_opp_sub_fork;
+                        self.eff_me_next_cands =
+                            self.eff_me_next_cands.max(self.cfg.v6_cond_deepen_me_next);
+                        self.eff_me_sub_fork = self.cfg.v6_cond_deepen_me_sub_fork;
+                        self.v6_cond_deepen_triggered = true;
+                        self.verified = true;
+                        self.stage = 2;
+                        if self.cfg.top_two_racing {
+                            self.race_pool = finalists.clone();
+                        }
+                        let extra_k = self.cfg.v6_cond_deepen_worlds;
+                        self.spawn_world_batch(extra_k, &finalists, det_rng, data);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // T1-3 Mini-Batched Top-Two Paired-CRN Racing (opt-in; replaces rigid Stage 2/3 when ON!)
+        if self.timed_out_stage == 0 && self.cfg.top_two_racing && self.macro_cands.len() >= 2 {
+            if self.budget_exceeded() {
+                self.timed_out_stage = 2;
+            } else {
+            if self.stage < 2 {
+                let max_cnt = self.cand_cnts.iter().copied().max().unwrap_or(0);
+                let mut active: Vec<usize> = (0..self.macro_cands.len())
+                    .filter(|&i| self.cand_cnts[i] == max_cnt)
+                    .collect();
+                active.sort_by(|&a, &b| {
+                    self.cand_score_at(b)
+                        .total_cmp(&self.cand_score_at(a))
+                        .then_with(|| a.cmp(&b))
+                });
+                let mut distinct: Vec<usize> = Vec::with_capacity(active.len());
+                let mut seen_roots: Vec<usize> = Vec::with_capacity(active.len());
+                for idx in active {
+                    let r = self.macro_cands[idx].root_idx;
+                    if !seen_roots.contains(&r) {
+                        seen_roots.push(r);
+                        distinct.push(idx);
+                    }
+                }
+                self.stage = 2;
+                if distinct.len() >= 2 {
+                    let best = distinct[0];
+                    let pool_cap = self.cfg.verify_top_k.max(2);
+                    let mut rivals: Vec<(usize, f32)> = distinct
+                        .iter()
+                        .skip(1)
+                        .copied()
+                        .map(|i| (i, self.paired_crn_t(best, i)))
+                        .filter(|&(_, t)| t < self.cfg.race_t_stop)
+                        .collect();
+                    rivals.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+                    let mut pool = vec![best];
+                    for (ri, _) in rivals {
+                        pool.push(ri);
+                        if pool.len() >= pool_cap {
+                            break;
+                        }
+                    }
+                    self.race_pool = pool;
+                } else {
+                    self.race_pool = distinct;
+                }
+            }
+
+            if self.race_pool.len() >= 2 {
+                let leader = self
+                    .race_pool
+                    .iter()
+                    .copied()
+                    .max_by(|&a, &b| {
+                        self.cand_score_at(a)
+                            .total_cmp(&self.cand_score_at(b))
+                            .then_with(|| b.cmp(&a))
+                    })
+                    .unwrap();
+                let (challenger, min_t) = self
+                    .race_pool
+                    .iter()
+                    .copied()
+                    .filter(|&i| i != leader)
+                    .map(|i| (i, self.paired_crn_t(leader, i)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+                    .unwrap();
+                let max_w = (self.cfg.race_max_worlds as u32).max(1);
+                let top_cnt = self.cand_cnts[leader].max(self.cand_cnts[challenger]);
+                let rem_w = max_w.saturating_sub(top_cnt);
+                let max_rounds = (self.race_pool.len() as u32).saturating_mul(max_w).max(1);
+                if min_t < self.cfg.race_t_stop && rem_w > 0 && self.race_rounds < max_rounds {
+                    let batch_k = (self.cfg.race_batch_worlds as usize)
+                        .max(1)
+                        .min(rem_w as usize);
+                    self.verified = true;
+                    self.race_rounds += 1;
+                    self.spawn_world_batch(batch_k, &[leader, challenger], det_rng, data);
+                    return;
+                }
+            }
+            }
+        } else if self.timed_out_stage == 0 {
+            // Gen-3/Gen-4 Stage 2: Adaptive Finals CRN Verification (exact paired Student-t OR scalar margin!)
+            if self.stage < 2
+                && self.eff_verify_extra_worlds > 0
+                && self.macro_cands.len() >= 2
+            {
+                let max_cnt = self.cand_cnts.iter().copied().max().unwrap_or(0);
+                let mut active: Vec<usize> = (0..self.macro_cands.len())
+                    .filter(|&i| self.cand_cnts[i] == max_cnt)
+                    .collect();
+                if active.len() >= 2 {
+                    active.sort_by(|&a, &b| {
+                        self.cand_score_at(b)
+                            .total_cmp(&self.cand_score_at(a))
+                            .then_with(|| a.cmp(&b))
+                    });
+                    let best = active[0];
+                    let top_root = self.macro_cands[best].root_idx;
+                    let top_k = self.cfg.verify_top_k.max(2);
+
+                    let finalists: Vec<usize> = if self.cfg.verify_t_thresh > 0.0 {
+                        let mut rivals: Vec<(usize, f32)> = active
+                            .iter()
+                            .skip(1)
+                            .copied()
+                            .filter(|&i| self.macro_cands[i].root_idx != top_root)
+                            .map(|i| (i, self.paired_crn_t(best, i)))
+                            .filter(|&(_, t)| t < self.cfg.verify_t_thresh)
+                            .collect();
+                        rivals.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+                        if rivals.is_empty() {
+                            Vec::new()
+                        } else {
+                            let mut f = vec![best];
+                            let mut seen_roots = vec![top_root];
+                            for (ri, _) in rivals {
+                                let r_idx = self.macro_cands[ri].root_idx;
+                                if !seen_roots.contains(&r_idx) {
+                                    seen_roots.push(r_idx);
+                                    f.push(ri);
+                                    if f.len() >= top_k {
+                                        break;
+                                    }
+                                }
+                            }
+                            f
+                        }
+                    } else {
+                        let best_sc = self.cand_score_at(best);
+                        let second_sc = self.cand_score_at(active[1]);
+                        let has_close_rival = active.iter().skip(1).any(|&i| {
+                            self.macro_cands[i].root_idx != top_root
+                                && (best_sc - self.cand_score_at(i)) < self.cfg.verify_margin
+                        });
+                        if (best_sc - second_sc) < self.cfg.verify_margin && has_close_rival {
+                            let mut f: Vec<usize> = vec![best];
+                            let mut seen_roots: Vec<usize> = vec![top_root];
+                            for &i in active.iter().skip(1) {
+                                let r_idx = self.macro_cands[i].root_idx;
+                                if !seen_roots.contains(&r_idx)
+                                    && (best_sc - self.cand_score_at(i)) < self.cfg.verify_margin
+                                {
+                                    seen_roots.push(r_idx);
+                                    f.push(i);
+                                    if f.len() >= top_k {
+                                        break;
+                                    }
+                                }
+                            }
+                            if f.len() < 2 {
+                                if let Some(&rival) = active
+                                    .iter()
+                                    .skip(1)
+                                    .find(|&&i| self.macro_cands[i].root_idx != top_root)
+                                {
+                                    f.push(rival);
+                                }
+                            }
+                            f
+                        } else {
+                            Vec::new()
+                        }
+                    };
+
+                    if finalists.len() >= 2 {
+                        if self.budget_exceeded() {
+                            self.timed_out_stage = 2;
+                        } else {
+                            self.stage = 2;
+                            self.verified = true;
+                            let extra_k = self.eff_verify_extra_worlds;
+                            self.spawn_world_batch(extra_k, &finalists, det_rng, data);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // Gen-4.1 Stage 3: Championship Tiebreaker (with Stage-boundary `time_budget_ms` check)
+            if self.timed_out_stage == 0
+                && self.stage == 2
+                && self.eff_verify_stage3_worlds > 0
+                && self.cfg.verify_stage3_t_thresh > 0.0
+            {
+                let max_cnt = self.cand_cnts.iter().copied().max().unwrap_or(0);
+                let mut active: Vec<usize> = (0..self.macro_cands.len())
+                    .filter(|&i| self.cand_cnts[i] == max_cnt)
+                    .collect();
+                if active.len() >= 2 {
+                    active.sort_by(|&a, &b| {
+                        self.cand_score_at(b)
+                            .total_cmp(&self.cand_score_at(a))
+                            .then_with(|| a.cmp(&b))
+                    });
+                    let best = active[0];
+                    let top_root = self.macro_cands[best].root_idx;
+                    if let Some(&runner_up) = active
+                        .iter()
+                        .skip(1)
+                        .find(|&&i| self.macro_cands[i].root_idx != top_root)
+                    {
+                        if self.paired_crn_t(best, runner_up) < self.cfg.verify_stage3_t_thresh {
+                            if self.budget_exceeded() {
+                                self.timed_out_stage = 3;
+                            } else {
+                                self.stage = 3;
+                                let extra3 = self.eff_verify_stage3_worlds;
+                                self.spawn_world_batch(extra3, &[best, runner_up], det_rng, data);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.finalize_now();
+    }
+
+    fn finalize_now(&mut self) {
+        let max_cnt = self.cand_cnts.iter().copied().max().unwrap_or(0);
+        let use_race_pool =
+            self.cfg.top_two_racing && self.race_rounds > 0 && !self.race_pool.is_empty();
+        let mut best_pos = 0usize;
+        let mut best_sc = f32::NEG_INFINITY;
+        let mut scores = Vec::with_capacity(self.macro_cands.len());
+        let mut root_cands = Vec::with_capacity(self.macro_cands.len());
+        for i in 0..self.macro_cands.len() {
+            let sc = self.cand_score_at(i);
+            scores.push(sc);
+            root_cands.push(self.macro_cands[i].root_idx);
+            let is_eligible = if use_race_pool {
+                self.race_pool.contains(&i)
+            } else {
+                self.cand_cnts[i] == max_cnt
+            };
+            if is_eligible && sc > best_sc {
+                best_sc = sc;
+                best_pos = i;
+            }
+        }
+
+        self.result = Some(MacroResult {
+            chosen_idx: self.macro_cands[best_pos].root_idx,
+            greedy_idx: self.greedy_idx,
+            searched: true,
+            verified: self.verified,
+            frame_kind: self.frame_kind,
+            cands: root_cands,
+            cand_scores: scores,
+            terminal_leaves: self.terminal_leaves,
+            total_leaves: self.total_leaves,
+            rollout_steps_sum: self.rollout_steps_sum,
+            root_v_det_mean: self.root_v_det_mean,
+            root_rem_turns_hat: self.root_rem_turns_hat,
+            root_rem_breaks_hat: self.root_rem_breaks_hat,
+            root_proj_race_hat: self.root_proj_race_hat,
+            exact_post_crossing: self.exact_post_crossing,
+            dynamic_endgame_triggered: self.dynamic_endgame_triggered,
+            timed_out_stage: self.timed_out_stage,
+            build_dedup_removed: self.build_dedup_removed,
+            break_align_extensions: self.break_align_extensions,
+            decided_fast_cut: self.decided_fast_cut,
+            pre_break_boosted: self.pre_break_boosted,
+            root_probed: self.root_probed,
+            root_belief_queried: self.root_belief_queried,
+            belief_final_weighted_worlds: self.belief_final_weighted_worlds,
+            belief_hand_weighted_worlds: self.belief_hand_weighted_worlds,
+            root_s2_gap: self.root_s2_gap,
+            s2_worlds_chosen: self.s2_worlds_chosen,
+            opp_intent_biased_replies: self.opp_intent_biased_replies,
+            v6_setup_funnels: u64::from(self.v6_setup_funnel_triggered),
+            v6_action_draft_full_expansions: u64::from(self.v6_action_draft_full_expanded),
+            v6_endgame_beam_decisions: u64::from(self.v6_endgame_beam_used),
+            v6_endgame_beam_nodes: self.v6_endgame_beam_nodes,
+            v6_endgame_beam_terminals: self.v6_endgame_beam_terminals,
+            v6_cond_deepen_triggers: u64::from(self.v6_cond_deepen_triggered),
+        });
+        self.phase = MacroPhase::Done;
+    }
+
+    #[inline]
+    fn eff_prior_term(&self, pos: usize) -> f32 {
+        let lp = self.macro_cands[pos].prior_logp;
+        if self.is_force_upgrade_root() {
+            if self.cfg.upgrade_prior_weight >= 0.0 {
+                self.cfg.upgrade_prior_weight * lp
+            } else {
+                self.cfg.prior_weight * lp.max(-3.5)
+            }
+        } else {
+            self.cfg.prior_weight * lp
+        }
+    }
+
+    #[inline]
+    fn cand_score_at(&self, pos: usize) -> f32 {
+        let q = self.cand_sums[pos] / (self.cand_cnts[pos].max(1) as f32);
+        q + self.eff_prior_term(pos)
+    }
+
+    fn finish_greedy(&mut self) {
+        self.result = Some(MacroResult {
+            chosen_idx: self.greedy_idx,
+            greedy_idx: self.greedy_idx,
+            searched: false,
+            verified: false,
+            frame_kind: self.frame_kind,
+            cands: vec![self.greedy_idx],
+            cand_scores: vec![0.0],
+            terminal_leaves: 0,
+            total_leaves: 0,
+            rollout_steps_sum: 0,
+            root_v_det_mean: self.root_v_det_mean,
+            root_rem_turns_hat: self.root_rem_turns_hat,
+            root_rem_breaks_hat: self.root_rem_breaks_hat,
+            root_proj_race_hat: self.root_proj_race_hat,
+            exact_post_crossing: self.exact_post_crossing,
+            dynamic_endgame_triggered: self.dynamic_endgame_triggered,
+            timed_out_stage: self.timed_out_stage,
+            build_dedup_removed: self.build_dedup_removed,
+            break_align_extensions: self.break_align_extensions,
+            decided_fast_cut: self.decided_fast_cut,
+            pre_break_boosted: self.pre_break_boosted,
+            root_probed: self.root_probed,
+            root_belief_queried: self.root_belief_queried,
+            belief_final_weighted_worlds: self.belief_final_weighted_worlds,
+            belief_hand_weighted_worlds: self.belief_hand_weighted_worlds,
+            root_s2_gap: self.root_s2_gap,
+            s2_worlds_chosen: self.s2_worlds_chosen,
+            opp_intent_biased_replies: self.opp_intent_biased_replies,
+            v6_setup_funnels: 0,
+            v6_action_draft_full_expansions: 0,
+            v6_endgame_beam_decisions: 0,
+            v6_endgame_beam_nodes: 0,
+            v6_endgame_beam_terminals: 0,
+            v6_cond_deepen_triggers: 0,
+        });
+        self.phase = MacroPhase::Done;
+    }
+}
+
+// ============================================================================
+// Unified Concurrent Multi-Seat Runner: Greedy / Gumbel / MacroSearch (`2..=4` seats)
+// ============================================================================
+
+#[derive(Copy, Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
+pub enum UnifiedAgentSpec {
+    Greedy {
+        v18_housing: bool,
+        max_seats: usize,
+    },
+    Gumbel {
+        strategic_sims: u32,
+        build_sims: u32,
+        sub_sims: u32,
+        num_worlds: usize,
+        c_scale: f32,
+        q_rescale_floor: f32,
+        privileged_value: bool,
+        v18_housing: bool,
+        max_seats: usize,
+    },
+    Macro(MacroConfig),
+}
+
+impl UnifiedAgentSpec {
+    #[inline]
+    pub fn v18_housing(&self) -> bool {
+        match *self {
+            Self::Greedy { v18_housing, .. } => v18_housing,
+            Self::Gumbel { v18_housing, .. } => v18_housing,
+            Self::Macro(c) => c.v18_housing,
+        }
+    }
+
+    #[inline]
+    pub fn max_seats(&self) -> usize {
+        match *self {
+            Self::Greedy { max_seats, .. } => max_seats,
+            Self::Gumbel { max_seats, .. } => max_seats,
+            Self::Macro(c) => c.max_seats,
+        }
+    }
+
+    #[inline]
+    pub fn set_max_seats(&mut self, ms: usize) {
+        match self {
+            Self::Greedy { max_seats, .. } => *max_seats = ms,
+            Self::Gumbel { max_seats, .. } => *max_seats = ms,
+            Self::Macro(c) => c.max_seats = ms,
+        }
+    }
+}
+
+/// Per-seat behavioral audit stats for `MacroH2HRunner` (all 19 `AuditSeatStats` fields + `first_upg_taken`).
+#[derive(Clone, Debug)]
+pub struct MacroSeatStats {
+    pub score: i32,
+    pub turns: u16,
+    pub final_appeal: i32,
+    pub final_cons: i32,
+    pub upgrades_mask: u8,
+    pub enclosure_sizes: [u16; 5],
+    pub pavilion_cnt: u16,
+    pub kiosk_cnt: u16,
+    pub special_bldg_cnt: u16,
+    pub animals_played: u16,
+    pub sponsors_played: u16,
+    pub projects_supported: u16,
+    pub first_proj_turn: u16,
+    pub first_upg_turn: u16,
+    pub first_upg_taken: u8,
+    pub turn10_appeal: i16,
+    pub turn10_cons: i16,
+    pub break2_turn: u16,
+    pub break2_appeal: i16,
+    pub break2_cons: i16,
+}
+
+/// Multi-seat (`2..=4`) game result returned by `MacroH2HRunner::results`.
+#[derive(Clone, Debug)]
+pub struct MacroGameResult {
+    pub seed: u64,
+    pub seat_a: u8,
+    pub n_players: u8,
+    pub map_id: MapId,
+    pub seat_maps: SmallVec<[MapId; N_PLAYERS]>,
+    pub scores: SmallVec<[i32; N_PLAYERS]>,
+    pub winners: Vec<u8>,
+    pub outcomes: SmallVec<[f32; N_PLAYERS]>,
+    pub margins: SmallVec<[f32; N_PLAYERS]>,
+    pub ranks: SmallVec<[f32; N_PLAYERS]>,
+    pub decisions: u32,
+    pub truncated: bool,
+    pub seats: SmallVec<[MacroSeatStats; N_PLAYERS]>,
+}
+
+enum SlotMode {
+    GreedyWait {
+        model_id: u8,
+        opts: Vec<ActionKey>,
+    },
+    GumbelWait {
+        model_id: u8,
+        opts: Vec<ActionKey>,
+        search: Box<GumbelSearch>,
+    },
+    MacroWait {
+        model_id: u8,
+        opts: Vec<ActionKey>,
+        search: Box<MacroSearch>,
+    },
+    Finished,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct MacroTelemetry {
+    pub decisions_a: u64,
+    pub decisions_b: u64,
+    pub searches_a: u64,
+    pub verified_a: u64,
+    pub overrides_a: u64,
+    pub terminal_leaves_a: u64,
+    pub total_leaves_a: u64,
+    pub rollout_steps_a: u64,
+    pub by_frame_a: HashMap<&'static str, (u64, u64, u64)>,
+    pub upgrade_switch_counts: [u32; 5],
+    // MacroSearch v5.0 telemetry counters (Seat A)
+    pub root_probes: u64,
+    pub dynamic_endgame_triggers: u64,
+    pub exact_post_crossing_decisions: u64,
+    pub break_align_extensions: u64,
+    pub decided_fast_cuts: u64,
+    pub pre_break_boosts: u64,
+    pub build_dedup_removed: u64,
+    pub timed_out_decisions: u64,
+    // Route 1 + Route 2 belief & S2 telemetry (Seat A)
+    pub root_belief_queries: u64,
+    pub belief_final_weighted_worlds: u64,
+    pub belief_hand_weighted_worlds: u64,
+    pub s2_worlds_sum: u64,
+    pub opp_intent_biased_replies: u64,
+    // MacroSearch v6 M1 telemetry counters (Seat A)
+    pub v6_setup_funnels: u64,
+    pub v6_action_draft_full_expansions: u64,
+    pub v6_endgame_beam_decisions: u64,
+    pub v6_endgame_beam_nodes: u64,
+    pub v6_endgame_beam_terminals: u64,
+    pub v6_cond_deepen_triggers: u64,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct SeatRhythm {
+    first_proj_turn: u16,
+    first_upg_turn: u16,
+    first_upg_taken: u8,
+    turn10_done: bool,
+    turn10_appeal: i16,
+    turn10_cons: i16,
+    break2_done: bool,
+    break2_turn: u16,
+    break2_appeal: i16,
+    break2_cons: i16,
+}
+
+impl Default for SeatRhythm {
+    fn default() -> Self {
+        Self {
+            first_proj_turn: 0,
+            first_upg_turn: 0,
+            first_upg_taken: 255,
+            turn10_done: false,
+            turn10_appeal: 0,
+            turn10_cons: 0,
+            break2_done: false,
+            break2_turn: 0,
+            break2_appeal: 0,
+            break2_cons: 0,
+        }
+    }
+}
+
+struct UnifiedSlot {
+    game_id: i32,
+    seed: u64,
+    seat_a: u8,
+    state: GameState,
+    rng: GameRng,
+    knowledge: SmallVec<[PublicKnowledgeTracker; N_PLAYERS]>,
+    history: PublicHistoryTracker,
+    decisions: u32,
+    decisions_a: u32,
+    decisions_b: u32,
+    searches_a: u64,
+    verified_a: u64,
+    overrides_a: u64,
+    terminal_leaves_a: u64,
+    total_leaves_a: u64,
+    rollout_steps_a: u64,
+    by_frame_a: HashMap<&'static str, (u64, u64, u64)>,
+    upgrade_switch_counts: [u32; 5],
+    root_probes_a: u64,
+    dynamic_endgame_triggers_a: u64,
+    exact_post_crossing_decisions_a: u64,
+    break_align_extensions_a: u64,
+    decided_fast_cuts_a: u64,
+    pre_break_boosts_a: u64,
+    build_dedup_removed_a: u64,
+    timed_out_decisions_a: u64,
+    root_belief_queries_a: u64,
+    belief_final_weighted_worlds_a: u64,
+    belief_hand_weighted_worlds_a: u64,
+    s2_worlds_sum_a: u64,
+    opp_intent_biased_replies_a: u64,
+    v6_setup_funnels_a: u64,
+    v6_action_draft_full_expansions_a: u64,
+    v6_endgame_beam_decisions_a: u64,
+    v6_endgame_beam_nodes_a: u64,
+    v6_endgame_beam_terminals_a: u64,
+    v6_cond_deepen_triggers_a: u64,
+    last_break_pos: i32,
+    breaks_seen: u16,
+    rhythm: SmallVec<[SeatRhythm; N_PLAYERS]>,
+    pending_exit: Vec<ExitSample>,
+    pending_siblings: Vec<SiblingPair>,
+    pending_vsearch: Vec<VSearchSample>,
+    vsearch_eligible_ctr: u32,
+    mode: SlotMode,
+}
+
+impl UnifiedSlot {
+    fn update_rhythm(&mut self) {
+        if self.state.break_pos < self.last_break_pos {
+            self.breaks_seen = self.breaks_seen.saturating_add(1);
+        }
+        self.last_break_pos = self.state.break_pos;
+        let n_p = self.state.n_players();
+        for seat in 0..n_p {
+            let pl = &self.state.players[seat];
+            let r = &mut self.rhythm[seat];
+            if r.first_proj_turn == 0 && pl.projects_supported() > 0 {
+                r.first_proj_turn = pl.turns_taken.max(1);
+            }
+            if r.first_upg_turn == 0 && pl.upgraded != 0 {
+                r.first_upg_turn = pl.turns_taken.max(1);
+                r.first_upg_taken = pl.upgraded.trailing_zeros() as u8;
+            }
+            if !r.turn10_done && pl.turns_taken >= 10 {
+                r.turn10_done = true;
+                r.turn10_appeal = pl.appeal as i16;
+                r.turn10_cons = pl.conservation as i16;
+            }
+            if !r.break2_done && self.breaks_seen >= 2 {
+                r.break2_done = true;
+                r.break2_turn = pl.turns_taken;
+                r.break2_appeal = pl.appeal as i16;
+                r.break2_cons = pl.conservation as i16;
+            }
+        }
+    }
+
+    fn step_real(&mut self, opt: &ActionKey, data: &GameData) {
+        let actor = engine::to_move(&self.state);
+        let snap = PublicPreSnap::capture(&self.state, actor);
+        let evs = public_events::capture_public_events(|| {
+            engine::step_trusted(&mut self.state, opt, data);
+        });
+        self.history
+            .record_public_action_snap(actor, &snap, opt, &self.state, data);
+        for tk in &mut self.knowledge {
+            tk.observe_all(&evs);
+        }
+    }
+
+    fn backfill_pending_exit_outcomes(&mut self) {
+        if self.pending_exit.is_empty() && self.pending_vsearch.is_empty() {
+            return;
+        }
+        if self.state.over {
+            let (sc_arr, tb_arr, n_p) = state_scores_and_tiebreaks(&self.state);
+            let (outs, mgns, _) = hybrid_rank_outcomes_and_margins(&sc_arr[..n_p], &tb_arr[..n_p]);
+            for s in &mut self.pending_exit {
+                let a = (s.actor as usize).min(n_p - 1);
+                s.outcome_win = outs[a];
+                s.outcome_mgn = mgns[a];
+            }
+            let total_turns = macro_total_turns(&self.state).max(0) as u16;
+            let total_breaks = self.breaks_seen;
+            for s in &mut self.pending_vsearch {
+                let a = (s.seat as usize).min(n_p - 1);
+                s.z_win = outs[a];
+                s.z_margin = mgns[a];
+                s.rem_turns = total_turns.saturating_sub(s.turn_idx) as f32;
+                s.rem_breaks = total_breaks.saturating_sub(s.breaks_done) as f32;
+            }
+        } else {
+            for s in &mut self.pending_exit {
+                s.outcome_win = f32::NAN;
+                s.outcome_mgn = f32::NAN;
+            }
+            for s in &mut self.pending_vsearch {
+                s.z_win = f32::NAN;
+                s.z_margin = f32::NAN;
+                s.rem_turns = f32::NAN;
+                s.rem_breaks = f32::NAN;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn maybe_record_vsearch(
+        &mut self,
+        export_cfg: MacroExportConfig,
+        vsearch_resident: &AtomicUsize,
+        model_id: u8,
+        was_searched: u8,
+        was_override: u8,
+        dq_search: f32,
+        chosen_idx: i32,
+    ) {
+        if !export_cfg.record_vsearch_traj
+            || (export_cfg.vsearch_seat_mask & (1u8 << model_id)) == 0
+            || self.state.over
+        {
+            return;
+        }
+        let top = self.state.stack.last();
+        let is_turn = matches!(top, Some(Frame::Turn { .. }));
+        let is_strat_override = was_override == 1 && top.is_some_and(is_strategic_frame);
+        if !is_turn && !is_strat_override {
+            return;
+        }
+        let stride = export_cfg.vsearch_sample_stride.max(1);
+        let pass_stride = was_override == 1 || self.vsearch_eligible_ctr.is_multiple_of(stride);
+        self.vsearch_eligible_ctr = self.vsearch_eligible_ctr.wrapping_add(1);
+        if !pass_stride || !try_reserve_cap(vsearch_resident, export_cfg.vsearch_max_samples) {
+            return;
+        }
+        let seat = engine::to_move(&self.state);
+        let turn_idx = macro_total_turns(&self.state).max(0) as u16;
+        let turn_pp = self.state.players[seat as usize].turns_taken;
+        self.pending_vsearch.push(VSearchSample {
+            state: self.state.clone(),
+            game_id: self.game_id,
+            deal_seed: self.seed,
+            seat,
+            model_id,
+            turn_idx,
+            turn_pp,
+            breaks_done: self.breaks_seen,
+            was_searched,
+            was_override,
+            dq_search: if dq_search.is_finite() { dq_search } else { 0.0 },
+            chosen_idx,
+            z_win: f32::NAN,
+            z_margin: f32::NAN,
+            rem_turns: f32::NAN,
+            rem_breaks: f32::NAN,
+        });
+    }
+
+    fn setup_next_decision(
+        &mut self,
+        specs: [UnifiedAgentSpec; 2],
+        export_cfg: MacroExportConfig,
+        sibling_resident: &AtomicUsize,
+        data: &GameData,
+    ) {
+        self.update_rhythm();
+        if self.decisions >= MAX_EVAL_DECISIONS {
+            self.backfill_pending_exit_outcomes();
+            self.mode = SlotMode::Finished;
+            return;
+        }
+        let history = &mut self.history;
+        let state = &mut self.state;
+        let (opts, evs) = public_events::capture_public_events_ret(|| {
+            while !state.over {
+                let opts = engine::legal_options(state, data);
+                if opts.len() != 1 {
+                    return opts;
+                }
+                let a = engine::to_move(state);
+                let snap = PublicPreSnap::capture(state, a);
+                engine::step_trusted(state, &opts[0], data);
+                history.record_public_action_snap(a, &snap, &opts[0], state, data);
+            }
+            Vec::new()
+        });
+        for tk in &mut self.knowledge {
+            tk.observe_all(&evs);
+        }
+        self.update_rhythm();
+        if self.state.over || opts.is_empty() {
+            self.backfill_pending_exit_outcomes();
+            self.mode = SlotMode::Finished;
+            return;
+        }
+        let actor = engine::to_move(&self.state);
+        let model_id: u8 = if actor == self.seat_a { 0 } else { 1 };
+        match specs[model_id as usize] {
+            UnifiedAgentSpec::Greedy { .. } => {
+                self.mode = SlotMode::GreedyWait { model_id, opts };
+            }
+            UnifiedAgentSpec::Gumbel {
+                strategic_sims,
+                build_sims,
+                sub_sims,
+                num_worlds,
+                c_scale,
+                q_rescale_floor,
+                privileged_value,
+                ..
+            } => {
+                let cfg = GumbelConfig {
+                    full_sims_strategic: strategic_sims,
+                    fast_sims_strategic: strategic_sims,
+                    full_sims_build: build_sims,
+                    sub_sims,
+                    fast_sims_sub: sub_sims,
+                    full_search_prob: 1.0,
+                    add_gumbel_noise: false,
+                    c_scale,
+                    q_rescale_floor,
+                    use_privileged_value: privileged_value,
+                    num_worlds: num_worlds.max(1),
+                    ..GumbelConfig::default()
+                };
+                let search =
+                    GumbelSearch::start(&self.state, opts.clone(), cfg, &mut self.rng, data);
+                self.mode = SlotMode::GumbelWait {
+                    model_id,
+                    opts,
+                    search: Box::new(search),
+                };
+            }
+            UnifiedAgentSpec::Macro(mcfg) => {
+                let mut h_arr = [0.0f32; PUB_HISTORY_DIM];
+                self.history.encode_for_actor(actor, &self.state, &mut h_arr);
+                let mut search = MacroSearch::start_with_knowledge_and_history(
+                    &self.state,
+                    opts.clone(),
+                    mcfg,
+                    Some(&self.knowledge[actor as usize]),
+                    h_arr,
+                    data,
+                );
+                if export_cfg.record_sibling_leaves
+                    && (export_cfg.sibling_seat_mask & (1u8 << model_id)) != 0
+                    && sibling_resident.load(Ordering::Relaxed) < export_cfg.sibling_max_pairs
+                {
+                    search.enable_sibling_leaf_capture();
+                }
+                self.mode = SlotMode::MacroWait {
+                    model_id,
+                    opts,
+                    search: Box::new(search),
+                };
+            }
+        }
+    }
+}
+
+fn collect_macro_seat_stats(
+    state: &GameState,
+    seat: usize,
+    rhythm: &SeatRhythm,
+    data: &GameData,
+) -> MacroSeatStats {
+    let pl = &state.players[seat];
+    let mut enc = [0u16; 5];
+    let mut pav = 0u16;
+    let mut kiosk = 0u16;
+    let mut spec = 0u16;
+    for b in &pl.zoo.buildings {
+        if b.cells == 0 {
+            continue;
+        }
+        match b.kind {
+            BuildingKind::Enclosure => {
+                let sz = (b.size.clamp(1, 5) - 1) as usize;
+                enc[sz] += 1;
+            }
+            BuildingKind::Pavilion => pav += 1,
+            BuildingKind::Kiosk => kiosk += 1,
+            BuildingKind::PettingZoo
+            | BuildingKind::ReptileHouse
+            | BuildingKind::Aviary
+            | BuildingKind::SmallAquarium
+            | BuildingKind::LargeAquarium => spec += 1,
+            _ => {}
+        }
+    }
+    let mut animals = 0u16;
+    let mut sponsors = 0u16;
+    for &cid in &pl.zoo_cards {
+        match data.card(cid).card_type {
+            CardType::Animal => animals += 1,
+            CardType::Sponsor => sponsors += 1,
+            _ => {}
+        }
+    }
+    MacroSeatStats {
+        score: state
+            .scores
+            .as_ref()
+            .and_then(|s| s.get(seat).copied())
+            .unwrap_or_else(|| pl.victory_points()),
+        turns: pl.turns_taken,
+        final_appeal: pl.appeal,
+        final_cons: pl.conservation,
+        upgrades_mask: pl.upgraded,
+        enclosure_sizes: enc,
+        pavilion_cnt: pav,
+        kiosk_cnt: kiosk,
+        special_bldg_cnt: spec,
+        animals_played: animals,
+        sponsors_played: sponsors,
+        projects_supported: pl.projects_supported() as u16,
+        first_proj_turn: rhythm.first_proj_turn,
+        first_upg_turn: rhythm.first_upg_turn,
+        first_upg_taken: rhythm.first_upg_taken,
+        turn10_appeal: if rhythm.turn10_done {
+            rhythm.turn10_appeal
+        } else {
+            pl.appeal as i16
+        },
+        turn10_cons: if rhythm.turn10_done {
+            rhythm.turn10_cons
+        } else {
+            pl.conservation as i16
+        },
+        break2_turn: if rhythm.break2_done {
+            rhythm.break2_turn
+        } else {
+            pl.turns_taken
+        },
+        break2_appeal: if rhythm.break2_done {
+            rhythm.break2_appeal
+        } else {
+            pl.appeal as i16
+        },
+        break2_cons: if rhythm.break2_done {
+            rhythm.break2_cons
+        } else {
+            pl.conservation as i16
+        },
+    }
+}
+
+/// Metadata returned by zero-copy `MacroH2HRunner::next_batch_into`.
+#[derive(Copy, Clone, Debug)]
+pub struct PackedMacroMeta {
+    pub model_id: u8,
+    pub kind: MacroBatchKind,
+    pub batch_size: usize,
+    pub total_options: usize,
+    pub pack_len: usize,
+    pub privileged: bool,
+}
+
+struct CollectedQueue<'a> {
+    items: Vec<(&'a GameState, &'a [ActionKey])>,
+    targets: Vec<(usize, usize)>,
+    counts: Vec<usize>,
+    pub_history: Vec<f32>,
+    enc_cfg: EncodeConfig,
+}
+
+pub struct MacroH2HRunner {
+    specs: [UnifiedAgentSpec; 2],
+    slots: Vec<UnifiedSlot>,
+    pool: rayon::ThreadPool,
+    max_batch_size: usize,
+    pending_key: Option<(u8, MacroBatchKind)>,
+    pending_targets: Vec<(usize, usize)>,
+    pending_counts: Vec<usize>,
+    last_root_belief_hist: Vec<f32>,
+    export_cfg: MacroExportConfig,
+    completed_exit: VecDeque<ExitSample>,
+    completed_siblings: VecDeque<SiblingPair>,
+    completed_vsearch: VecDeque<VSearchSample>,
+    exit_resident: Arc<AtomicUsize>,
+    sibling_resident: Arc<AtomicUsize>,
+    vsearch_resident: Arc<AtomicUsize>,
+}
+
+impl MacroH2HRunner {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        games: &[(u64, u8)],
+        map_pool: &[MapId],
+        spec_a: UnifiedAgentSpec,
+        spec_b: UnifiedAgentSpec,
+        det_base_seed: u64,
+        num_threads: usize,
+        max_batch_size: usize,
+        use_py_rng: bool,
+        data: &GameData,
+    ) -> Self {
+        Self::new_with_maps(
+            games,
+            map_pool,
+            &[],
+            spec_a,
+            spec_b,
+            det_base_seed,
+            num_threads,
+            max_batch_size,
+            use_py_rng,
+            data,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_maps(
+        games: &[(u64, u8)],
+        a_map_pool: &[MapId],
+        b_map_pool: &[MapId],
+        spec_a: UnifiedAgentSpec,
+        spec_b: UnifiedAgentSpec,
+        det_base_seed: u64,
+        num_threads: usize,
+        max_batch_size: usize,
+        use_py_rng: bool,
+        data: &GameData,
+    ) -> Self {
+        Self::new_with_maps_and_export(
+            games,
+            a_map_pool,
+            b_map_pool,
+            spec_a,
+            spec_b,
+            det_base_seed,
+            num_threads,
+            max_batch_size,
+            use_py_rng,
+            MacroExportConfig::default(),
+            data,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_maps_and_export(
+        games: &[(u64, u8)],
+        a_map_pool: &[MapId],
+        b_map_pool: &[MapId],
+        spec_a: UnifiedAgentSpec,
+        spec_b: UnifiedAgentSpec,
+        det_base_seed: u64,
+        num_threads: usize,
+        max_batch_size: usize,
+        use_py_rng: bool,
+        export_cfg: MacroExportConfig,
+        data: &GameData,
+    ) -> Self {
+        let n_p = N_PLAYERS;
+        let exit_resident = Arc::new(AtomicUsize::new(0));
+        let sibling_resident = Arc::new(AtomicUsize::new(0));
+        let vsearch_resident = Arc::new(AtomicUsize::new(0));
+        let n_players = N_PLAYERS as u8;
+        let a_maps: &[MapId] = if a_map_pool.is_empty() {
+            &[MapId::Map0]
+        } else {
+            a_map_pool
+        };
+        let mut seed_to_idx: HashMap<u64, usize> = HashMap::new();
+        let game_pair_maps: Vec<(MapId, MapId)> = games
+            .iter()
+            .map(|&(seed, _)| {
+                let next_idx = seed_to_idx.len();
+                let idx = *seed_to_idx.entry(seed).or_insert(next_idx);
+                let am = a_maps[idx % a_maps.len()];
+                let bm = if b_map_pool.is_empty() {
+                    am
+                } else {
+                    b_map_pool[idx % b_map_pool.len()]
+                };
+                (am, bm)
+            })
+            .collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(num_threads.max(1))
+            .build()
+            .expect("failed to build macro h2h rayon pool");
+        let specs = [spec_a, spec_b];
+        let slots: Vec<UnifiedSlot> = pool.install(|| {
+            games
+                .par_iter()
+                .enumerate()
+                .map(|(gi, &(seed, seat_a))| {
+                    assert!(
+                        (seat_a as usize) < n_p,
+                        "seat_a={seat_a} out of range for n_players={n_p}"
+                    );
+                    let (am, bm) = game_pair_maps[gi];
+                    let seat_maps_arr = if seat_a == 0 { [am, bm] } else { [bm, am] };
+                    let (state, init_evs) = public_events::capture_public_events_ret(|| {
+                        engine::new_game_with_seat_maps(seed, seat_maps_arr, data, use_py_rng)
+                    });
+                    let mut knowledge: SmallVec<[PublicKnowledgeTracker; N_PLAYERS]> =
+                        (0..n_p)
+                            .map(|s| PublicKnowledgeTracker::new_for_players(s as u8, n_players))
+                            .collect();
+                    for tk in &mut knowledge {
+                        tk.observe_all(&init_evs);
+                    }
+                    let rng = GameRng::fast(
+                        det_base_seed
+                            ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                            ^ ((gi as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)),
+                    );
+                    let init_bp = state.break_pos;
+                    let mut sl = UnifiedSlot {
+                        game_id: gi as i32,
+                        seed,
+                        seat_a,
+                        state,
+                        rng,
+                        knowledge,
+                        history: PublicHistoryTracker::new(),
+                        decisions: 0,
+                        decisions_a: 0,
+                        decisions_b: 0,
+                        searches_a: 0,
+                        verified_a: 0,
+                        overrides_a: 0,
+                        terminal_leaves_a: 0,
+                        total_leaves_a: 0,
+                        rollout_steps_a: 0,
+                        by_frame_a: HashMap::new(),
+                        upgrade_switch_counts: [0; 5],
+                        root_probes_a: 0,
+                        dynamic_endgame_triggers_a: 0,
+                        exact_post_crossing_decisions_a: 0,
+                        break_align_extensions_a: 0,
+                        decided_fast_cuts_a: 0,
+                        pre_break_boosts_a: 0,
+                        build_dedup_removed_a: 0,
+                        timed_out_decisions_a: 0,
+                        root_belief_queries_a: 0,
+                        belief_final_weighted_worlds_a: 0,
+                        belief_hand_weighted_worlds_a: 0,
+                        s2_worlds_sum_a: 0,
+                        opp_intent_biased_replies_a: 0,
+                        v6_setup_funnels_a: 0,
+                        v6_action_draft_full_expansions_a: 0,
+                        v6_endgame_beam_decisions_a: 0,
+                        v6_endgame_beam_nodes_a: 0,
+                        v6_endgame_beam_terminals_a: 0,
+                        v6_cond_deepen_triggers_a: 0,
+                        last_break_pos: init_bp,
+                        breaks_seen: 0,
+                        rhythm: SmallVec::from_elem(SeatRhythm::default(), n_p),
+                        pending_exit: Vec::new(),
+                        pending_siblings: Vec::new(),
+                        pending_vsearch: Vec::new(),
+                        vsearch_eligible_ctr: 0,
+                        mode: SlotMode::Finished,
+                    };
+                    sl.setup_next_decision(specs, export_cfg, &sibling_resident, data);
+                    sl
+                })
+                .collect()
+        });
+        Self {
+            specs,
+            slots,
+            pool,
+            max_batch_size: max_batch_size.max(64),
+            pending_key: None,
+            pending_targets: Vec::new(),
+            pending_counts: Vec::new(),
+            last_root_belief_hist: Vec::new(),
+            export_cfg,
+            completed_exit: VecDeque::new(),
+            completed_siblings: VecDeque::new(),
+            completed_vsearch: VecDeque::new(),
+            exit_resident,
+            sibling_resident,
+            vsearch_resident,
+        }
+    }
+
+    pub fn exit_sample_count(&self) -> usize {
+        self.completed_exit.len()
+    }
+
+    pub fn sibling_pair_count(&self) -> usize {
+        self.completed_siblings.len()
+    }
+
+    pub fn vsearch_sample_count(&self) -> usize {
+        self.completed_vsearch.len()
+    }
+
+    fn export_encode_shape(&self, seat_mask: u8) -> (bool, usize) {
+        let spec = if seat_mask == 0b10 {
+            self.specs[1]
+        } else {
+            self.specs[0]
+        };
+        match spec {
+            UnifiedAgentSpec::Greedy {
+                v18_housing,
+                max_seats,
+            }
+            | UnifiedAgentSpec::Gumbel {
+                v18_housing,
+                max_seats,
+                ..
+            } => (v18_housing, max_seats),
+            UnifiedAgentSpec::Macro(mc) => (mc.v18_housing, mc.max_seats),
+        }
+    }
+
+    /// Drain up to `max_samples` completed-game strategic-frame ExIt samples into a packed
+    /// strictly-public (`privileged=false`, ZERO `priv_*` keys) batch ready for `FastArkNovaPPONet`.
+    pub fn drain_exit_batch(&mut self, max_samples: Option<usize>, data: &GameData) -> ExitDrainBatch {
+        let (v18_housing, max_seats) = self.export_encode_shape(self.export_cfg.exit_seat_mask);
+        let enc_cfg = EncodeConfig {
+            max_seats,
+            privileged: false,
+            compact_option_cells: true,
+            omit_option_effects: true,
+            v18_housing,
+        };
+        let avail = self.completed_exit.len();
+        let take_n = max_samples.map_or(avail, |m| m.min(avail));
+        let mut samples = Vec::with_capacity(take_n);
+        for _ in 0..take_n {
+            if let Some(s) = self.completed_exit.pop_front() {
+                samples.push(s);
+            }
+        }
+        let b = samples.len();
+        if b > 0 {
+            self.exit_resident.fetch_sub(b, Ordering::AcqRel);
+        }
+        if b == 0 {
+            return ExitDrainBatch {
+                batch_size: 0,
+                total_options: 0,
+                pack_len: 1,
+                enc_cfg,
+                scalars: Vec::new(),
+                context: Vec::new(),
+                packed_card_ids: Vec::new(),
+                packed_set_extras: Vec::new(),
+                packed_slot_kind: Vec::new(),
+                maps_dyn: Vec::new(),
+                maps_bid: Vec::new(),
+                option_words: Vec::new(),
+                option_cards: Vec::new(),
+                option_numbers: Vec::new(),
+                option_cell_ids: Vec::new(),
+                option_packed_slots: Vec::new(),
+                option_build_cat: Vec::new(),
+                counts: Vec::new(),
+                owner: Vec::new(),
+                cand_q: Vec::new(),
+                cand_mask: Vec::new(),
+                prior_prob: Vec::new(),
+                chosen_idx: Vec::new(),
+                greedy_idx: Vec::new(),
+                was_searched: Vec::new(),
+                was_override: Vec::new(),
+                frame_kind: Vec::new(),
+                turn_pp: Vec::new(),
+                outcome_win: Vec::new(),
+                outcome_mgn: Vec::new(),
+                game_id: Vec::new(),
+                deal_seed: Vec::new(),
+                actor: Vec::new(),
+                model_id: Vec::new(),
+            };
+        }
+
+        let mut pack_len = 1usize;
+        let mut total_options = 0usize;
+        for s in &samples {
+            pack_len = pack_len.max(count_present_set_slots(&s.state));
+            total_options += s.options.len();
+        }
+        pack_len = pack_len.clamp(1, enc_cfg.n_set_slots());
+
+        let n_sc = enc_cfg.total_scalars();
+        let se_stride = enc_cfg.set_extra_stride();
+        let map_dyn_len = enc_cfg.max_seats * EV::N_CELLS * enc_cfg.cell_feature_stride();
+        let opt_cell_stride = enc_cfg.option_cell_stride();
+
+        let mut scalars = vec![0.0f32; b * n_sc];
+        let mut context = vec![0i16; b * 2];
+        let mut packed_card_ids = vec![0i16; b * pack_len];
+        let mut packed_set_extras = vec![0.0f32; b * pack_len * se_stride];
+        let mut packed_slot_kind = vec![0u8; b * pack_len];
+        let mut maps_dyn = vec![0u8; b * map_dyn_len];
+        let mut maps_bid = vec![0i16; b * enc_cfg.max_seats];
+        let mut option_words = vec![0i16; total_options * 3];
+        let mut option_cards = vec![0i16; total_options * EV::OPTION_CARDS];
+        let mut option_numbers = vec![0.0f32; total_options * EV::OPTION_NUMBERS];
+        let mut option_cell_ids = vec![0u8; total_options * opt_cell_stride];
+        let mut option_packed_slots = vec![0i16; total_options * EV::OPTION_CARDS];
+        let mut option_build_cat = vec![0u8; total_options];
+        let mut counts = vec![0i32; b];
+        let mut owner = vec![0i32; total_options];
+
+        let items: Vec<(&GameState, &[ActionKey])> = samples
+            .iter()
+            .map(|s| (&s.state, s.options.as_slice()))
+            .collect();
+        let enc_res = {
+            let mut sb = PackedStateBuffers {
+                scalars: &mut scalars,
+                context: &mut context,
+                packed_card_ids: &mut packed_card_ids,
+                packed_set_extras: &mut packed_set_extras,
+                packed_slot_kind: &mut packed_slot_kind,
+                maps_dyn: &mut maps_dyn,
+                maps_bid: &mut maps_bid,
+                priv_sets: None,
+                priv_positions: None,
+                priv_scalars: None,
+            };
+            let mut ob = PackedOptionBuffers {
+                option_words: &mut option_words,
+                option_cards: &mut option_cards,
+                option_numbers: &mut option_numbers,
+                option_cell_ids: &mut option_cell_ids,
+                option_packed_slots: &mut option_packed_slots,
+                option_build_cat: &mut option_build_cat,
+                counts: &mut counts,
+                owner: &mut owner,
+            };
+            self.pool
+                .install(|| encode_batch_packed_into(&items, enc_cfg, data, &mut sb, Some(&mut ob)))
+                .expect("exit packed encode buffers sized exactly")
+        };
+        debug_assert_eq!(enc_res.batch_size, b);
+        debug_assert_eq!(enc_res.total_options, total_options);
+        debug_assert_eq!(enc_res.pack_len, pack_len);
+
+        let mut cand_q = Vec::with_capacity(total_options);
+        let mut cand_mask = Vec::with_capacity(total_options);
+        let mut prior_prob = Vec::with_capacity(total_options);
+        let mut chosen_idx = Vec::with_capacity(b);
+        let mut greedy_idx = Vec::with_capacity(b);
+        let mut was_searched = Vec::with_capacity(b);
+        let mut was_override = Vec::with_capacity(b);
+        let mut frame_kind = Vec::with_capacity(b);
+        let mut turn_pp = Vec::with_capacity(b);
+        let mut outcome_win = Vec::with_capacity(b);
+        let mut outcome_mgn = Vec::with_capacity(b);
+        let mut game_id = Vec::with_capacity(b);
+        let mut deal_seed = Vec::with_capacity(b);
+        let mut actor = Vec::with_capacity(b);
+        let mut model_id = Vec::with_capacity(b);
+
+        for s in samples {
+            cand_q.extend_from_slice(&s.cand_q);
+            cand_mask.extend_from_slice(&s.cand_mask);
+            prior_prob.extend_from_slice(&s.prior_prob);
+            chosen_idx.push(s.chosen_idx);
+            greedy_idx.push(s.greedy_idx);
+            was_searched.push(s.was_searched);
+            was_override.push(s.was_override);
+            frame_kind.push(s.frame_kind);
+            turn_pp.push(s.turn_pp);
+            outcome_win.push(s.outcome_win);
+            outcome_mgn.push(s.outcome_mgn);
+            game_id.push(s.game_id);
+            deal_seed.push(s.deal_seed);
+            actor.push(s.actor);
+            model_id.push(s.model_id);
+        }
+
+        ExitDrainBatch {
+            batch_size: b,
+            total_options,
+            pack_len,
+            enc_cfg,
+            scalars,
+            context,
+            packed_card_ids,
+            packed_set_extras,
+            packed_slot_kind,
+            maps_dyn,
+            maps_bid,
+            option_words,
+            option_cards,
+            option_numbers,
+            option_cell_ids,
+            option_packed_slots,
+            option_build_cat,
+            counts,
+            owner,
+            cand_q,
+            cand_mask,
+            prior_prob,
+            chosen_idx,
+            greedy_idx,
+            was_searched,
+            was_override,
+            frame_kind,
+            turn_pp,
+            outcome_win,
+            outcome_mgn,
+            game_id,
+            deal_seed,
+            actor,
+            model_id,
+        }
+    }
+
+    /// Drain up to `max_pairs` paired-CRN sibling leaf pairs into aligned packed privileged
+    /// state batches (`leaf_a_*` and `leaf_b_*`, NO options, identical shared `pack_len`).
+    pub fn drain_sibling_pairs(
+        &mut self,
+        max_pairs: Option<usize>,
+        data: &GameData,
+    ) -> SiblingDrainBatch {
+        let (v18_housing, max_seats) = self.export_encode_shape(self.export_cfg.sibling_seat_mask);
+        let enc_cfg = EncodeConfig {
+            max_seats,
+            privileged: true,
+            compact_option_cells: true,
+            omit_option_effects: true,
+            v18_housing,
+        };
+        let avail = self.completed_siblings.len();
+        let take_n = max_pairs.map_or(avail, |m| m.min(avail));
+        let mut pairs = Vec::with_capacity(take_n);
+        for _ in 0..take_n {
+            if let Some(sp) = self.completed_siblings.pop_front() {
+                pairs.push(sp);
+            }
+        }
+        let p = pairs.len();
+        if p > 0 {
+            self.sibling_resident.fetch_sub(p, Ordering::AcqRel);
+        }
+        if p == 0 {
+            return SiblingDrainBatch {
+                num_pairs: 0,
+                pack_len: 1,
+                enc_cfg,
+                leaf_a_scalars: Vec::new(),
+                leaf_a_context: Vec::new(),
+                leaf_a_packed_card_ids: Vec::new(),
+                leaf_a_packed_set_extras: Vec::new(),
+                leaf_a_packed_slot_kind: Vec::new(),
+                leaf_a_maps_dyn: Vec::new(),
+                leaf_a_maps_bid: Vec::new(),
+                leaf_a_priv_sets: Vec::new(),
+                leaf_a_priv_positions: Vec::new(),
+                leaf_a_priv_scalars: Vec::new(),
+                leaf_b_scalars: Vec::new(),
+                leaf_b_context: Vec::new(),
+                leaf_b_packed_card_ids: Vec::new(),
+                leaf_b_packed_set_extras: Vec::new(),
+                leaf_b_packed_slot_kind: Vec::new(),
+                leaf_b_maps_dyn: Vec::new(),
+                leaf_b_maps_bid: Vec::new(),
+                leaf_b_priv_sets: Vec::new(),
+                leaf_b_priv_positions: Vec::new(),
+                leaf_b_priv_scalars: Vec::new(),
+                q_a: Vec::new(),
+                q_b: Vec::new(),
+                v_base_a: Vec::new(),
+                v_base_b: Vec::new(),
+                sign_a: Vec::new(),
+                sign_b: Vec::new(),
+                turn_pp: Vec::new(),
+                game_id: Vec::new(),
+                deal_seed: Vec::new(),
+                world_id: Vec::new(),
+                n_common_worlds: Vec::new(),
+            };
+        }
+
+        let mut pack_len = 1usize;
+        for sp in &pairs {
+            pack_len = pack_len
+                .max(count_present_set_slots(&sp.leaf_a))
+                .max(count_present_set_slots(&sp.leaf_b));
+        }
+        pack_len = pack_len.clamp(1, enc_cfg.n_set_slots());
+
+        let n2 = 2 * p;
+        let n_sc = enc_cfg.total_scalars();
+        let se_stride = enc_cfg.set_extra_stride();
+        let map_dyn_len = enc_cfg.max_seats * EV::N_CELLS * enc_cfg.cell_feature_stride();
+
+        let mut scalars = vec![0.0f32; n2 * n_sc];
+        let mut context = vec![0i16; n2 * 2];
+        let mut packed_card_ids = vec![0i16; n2 * pack_len];
+        let mut packed_set_extras = vec![0.0f32; n2 * pack_len * se_stride];
+        let mut packed_slot_kind = vec![0u8; n2 * pack_len];
+        let mut maps_dyn = vec![0u8; n2 * map_dyn_len];
+        let mut maps_bid = vec![0i16; n2 * enc_cfg.max_seats];
+        let mut priv_sets = vec![0i16; n2 * EV::PRIV_SLOTS];
+        let mut priv_positions = vec![0.0f32; n2 * EV::PRIV_SLOTS];
+        let mut priv_scalars = vec![0.0f32; n2 * EV::PRIV_SCALARS];
+
+        let empty_opts: [ActionKey; 0] = [];
+        let mut items: Vec<(&GameState, &[ActionKey])> = Vec::with_capacity(n2);
+        for sp in &pairs {
+            items.push((&sp.leaf_a, &empty_opts));
+        }
+        for sp in &pairs {
+            items.push((&sp.leaf_b, &empty_opts));
+        }
+        let enc_res = {
+            let mut sb = PackedStateBuffers {
+                scalars: &mut scalars,
+                context: &mut context,
+                packed_card_ids: &mut packed_card_ids,
+                packed_set_extras: &mut packed_set_extras,
+                packed_slot_kind: &mut packed_slot_kind,
+                maps_dyn: &mut maps_dyn,
+                maps_bid: &mut maps_bid,
+                priv_sets: Some(&mut priv_sets),
+                priv_positions: Some(&mut priv_positions),
+                priv_scalars: Some(&mut priv_scalars),
+            };
+            self.pool
+                .install(|| encode_batch_packed_into(&items, enc_cfg, data, &mut sb, None))
+                .expect("sibling packed encode buffers sized exactly")
+        };
+        debug_assert_eq!(enc_res.batch_size, n2);
+        debug_assert_eq!(enc_res.pack_len, pack_len);
+
+        let leaf_b_scalars = scalars.split_off(p * n_sc);
+        let leaf_b_context = context.split_off(p * 2);
+        let leaf_b_packed_card_ids = packed_card_ids.split_off(p * pack_len);
+        let leaf_b_packed_set_extras = packed_set_extras.split_off(p * pack_len * se_stride);
+        let leaf_b_packed_slot_kind = packed_slot_kind.split_off(p * pack_len);
+        let leaf_b_maps_dyn = maps_dyn.split_off(p * map_dyn_len);
+        let leaf_b_maps_bid = maps_bid.split_off(p * enc_cfg.max_seats);
+        let leaf_b_priv_sets = priv_sets.split_off(p * EV::PRIV_SLOTS);
+        let leaf_b_priv_positions = priv_positions.split_off(p * EV::PRIV_SLOTS);
+        let leaf_b_priv_scalars = priv_scalars.split_off(p * EV::PRIV_SCALARS);
+
+        let mut q_a = Vec::with_capacity(p);
+        let mut q_b = Vec::with_capacity(p);
+        let mut v_base_a = Vec::with_capacity(p);
+        let mut v_base_b = Vec::with_capacity(p);
+        let mut sign_a = Vec::with_capacity(p);
+        let mut sign_b = Vec::with_capacity(p);
+        let mut turn_pp = Vec::with_capacity(p);
+        let mut game_id = Vec::with_capacity(p);
+        let mut deal_seed = Vec::with_capacity(p);
+        let mut world_id = Vec::with_capacity(p);
+        let mut n_common_worlds = Vec::with_capacity(p);
+        for sp in pairs {
+            q_a.push(sp.q_a);
+            q_b.push(sp.q_b);
+            v_base_a.push(sp.v_base_a);
+            v_base_b.push(sp.v_base_b);
+            sign_a.push(sp.sign_a);
+            sign_b.push(sp.sign_b);
+            turn_pp.push(sp.turn_pp);
+            game_id.push(sp.game_id);
+            deal_seed.push(sp.deal_seed);
+            world_id.push(sp.world_id);
+            n_common_worlds.push(sp.n_common_worlds);
+        }
+
+        SiblingDrainBatch {
+            num_pairs: p,
+            pack_len,
+            enc_cfg,
+            leaf_a_scalars: scalars,
+            leaf_a_context: context,
+            leaf_a_packed_card_ids: packed_card_ids,
+            leaf_a_packed_set_extras: packed_set_extras,
+            leaf_a_packed_slot_kind: packed_slot_kind,
+            leaf_a_maps_dyn: maps_dyn,
+            leaf_a_maps_bid: maps_bid,
+            leaf_a_priv_sets: priv_sets,
+            leaf_a_priv_positions: priv_positions,
+            leaf_a_priv_scalars: priv_scalars,
+            leaf_b_scalars,
+            leaf_b_context,
+            leaf_b_packed_card_ids,
+            leaf_b_packed_set_extras,
+            leaf_b_packed_slot_kind,
+            leaf_b_maps_dyn,
+            leaf_b_maps_bid,
+            leaf_b_priv_sets,
+            leaf_b_priv_positions,
+            leaf_b_priv_scalars,
+            q_a,
+            q_b,
+            v_base_a,
+            v_base_b,
+            sign_a,
+            sign_b,
+            turn_pp,
+            game_id,
+            deal_seed,
+            world_id,
+            n_common_worlds,
+        }
+    }
+
+    /// Drain up to `max_samples` completed-game privileged trajectory states with exact backfilled
+    /// outcomes (`z_win`, `z_margin`, `rem_turns`, `rem_breaks`) for M2 `V_search` training.
+    pub fn drain_vsearch_batch(
+        &mut self,
+        max_samples: Option<usize>,
+        data: &GameData,
+    ) -> VSearchDrainBatch {
+        let (v18_housing, max_seats) = self.export_encode_shape(self.export_cfg.vsearch_seat_mask);
+        let enc_cfg = EncodeConfig {
+            max_seats,
+            privileged: true,
+            compact_option_cells: true,
+            omit_option_effects: true,
+            v18_housing,
+        };
+        let avail = self.completed_vsearch.len();
+        let take_n = max_samples.map_or(avail, |m| m.min(avail));
+        let mut samples = Vec::with_capacity(take_n);
+        for _ in 0..take_n {
+            if let Some(s) = self.completed_vsearch.pop_front() {
+                samples.push(s);
+            }
+        }
+        let b = samples.len();
+        if b > 0 {
+            self.vsearch_resident.fetch_sub(b, Ordering::AcqRel);
+        }
+        if b == 0 {
+            return VSearchDrainBatch {
+                batch_size: 0,
+                pack_len: 1,
+                enc_cfg,
+                scalars: Vec::new(),
+                context: Vec::new(),
+                packed_card_ids: Vec::new(),
+                packed_set_extras: Vec::new(),
+                packed_slot_kind: Vec::new(),
+                maps_dyn: Vec::new(),
+                maps_bid: Vec::new(),
+                priv_sets: Vec::new(),
+                priv_positions: Vec::new(),
+                priv_scalars: Vec::new(),
+                z_win: Vec::new(),
+                z_margin: Vec::new(),
+                rem_turns: Vec::new(),
+                rem_breaks: Vec::new(),
+                game_id: Vec::new(),
+                deal_seed: Vec::new(),
+                seat: Vec::new(),
+                model_id: Vec::new(),
+                turn_idx: Vec::new(),
+                turn_pp: Vec::new(),
+                breaks_done: Vec::new(),
+                was_searched: Vec::new(),
+                was_override: Vec::new(),
+                dq_search: Vec::new(),
+                chosen_idx: Vec::new(),
+            };
+        }
+
+        let mut pack_len = 1usize;
+        for s in &samples {
+            pack_len = pack_len.max(count_present_set_slots(&s.state));
+        }
+        pack_len = pack_len.clamp(1, enc_cfg.n_set_slots());
+
+        let n_sc = enc_cfg.total_scalars();
+        let se_stride = enc_cfg.set_extra_stride();
+        let map_dyn_len = enc_cfg.max_seats * EV::N_CELLS * enc_cfg.cell_feature_stride();
+
+        let mut scalars = vec![0.0f32; b * n_sc];
+        let mut context = vec![0i16; b * 2];
+        let mut packed_card_ids = vec![0i16; b * pack_len];
+        let mut packed_set_extras = vec![0.0f32; b * pack_len * se_stride];
+        let mut packed_slot_kind = vec![0u8; b * pack_len];
+        let mut maps_dyn = vec![0u8; b * map_dyn_len];
+        let mut maps_bid = vec![0i16; b * enc_cfg.max_seats];
+        let mut priv_sets = vec![0i16; b * EV::PRIV_SLOTS];
+        let mut priv_positions = vec![0.0f32; b * EV::PRIV_SLOTS];
+        let mut priv_scalars = vec![0.0f32; b * EV::PRIV_SCALARS];
+
+        let empty_opts: [ActionKey; 0] = [];
+        let items: Vec<(&GameState, &[ActionKey])> = samples
+            .iter()
+            .map(|s| (&s.state, empty_opts.as_slice()))
+            .collect();
+        let enc_res = {
+            let mut sb = PackedStateBuffers {
+                scalars: &mut scalars,
+                context: &mut context,
+                packed_card_ids: &mut packed_card_ids,
+                packed_set_extras: &mut packed_set_extras,
+                packed_slot_kind: &mut packed_slot_kind,
+                maps_dyn: &mut maps_dyn,
+                maps_bid: &mut maps_bid,
+                priv_sets: Some(&mut priv_sets),
+                priv_positions: Some(&mut priv_positions),
+                priv_scalars: Some(&mut priv_scalars),
+            };
+            self.pool
+                .install(|| encode_batch_packed_into(&items, enc_cfg, data, &mut sb, None))
+                .expect("vsearch packed encode buffers sized exactly")
+        };
+        debug_assert_eq!(enc_res.batch_size, b);
+        debug_assert_eq!(enc_res.pack_len, pack_len);
+
+        let mut z_win = Vec::with_capacity(b);
+        let mut z_margin = Vec::with_capacity(b);
+        let mut rem_turns = Vec::with_capacity(b);
+        let mut rem_breaks = Vec::with_capacity(b);
+        let mut game_id = Vec::with_capacity(b);
+        let mut deal_seed = Vec::with_capacity(b);
+        let mut seat = Vec::with_capacity(b);
+        let mut model_id = Vec::with_capacity(b);
+        let mut turn_idx = Vec::with_capacity(b);
+        let mut turn_pp = Vec::with_capacity(b);
+        let mut breaks_done = Vec::with_capacity(b);
+        let mut was_searched = Vec::with_capacity(b);
+        let mut was_override = Vec::with_capacity(b);
+        let mut dq_search = Vec::with_capacity(b);
+        let mut chosen_idx = Vec::with_capacity(b);
+        for s in samples {
+            z_win.push(s.z_win);
+            z_margin.push(s.z_margin);
+            rem_turns.push(s.rem_turns);
+            rem_breaks.push(s.rem_breaks);
+            game_id.push(s.game_id);
+            deal_seed.push(s.deal_seed);
+            seat.push(s.seat);
+            model_id.push(s.model_id);
+            turn_idx.push(s.turn_idx);
+            turn_pp.push(s.turn_pp);
+            breaks_done.push(s.breaks_done);
+            was_searched.push(s.was_searched);
+            was_override.push(s.was_override);
+            dq_search.push(s.dq_search);
+            chosen_idx.push(s.chosen_idx);
+        }
+
+        VSearchDrainBatch {
+            batch_size: b,
+            pack_len,
+            enc_cfg,
+            scalars,
+            context,
+            packed_card_ids,
+            packed_set_extras,
+            packed_slot_kind,
+            maps_dyn,
+            maps_bid,
+            priv_sets,
+            priv_positions,
+            priv_scalars,
+            z_win,
+            z_margin,
+            rem_turns,
+            rem_breaks,
+            game_id,
+            deal_seed,
+            seat,
+            model_id,
+            turn_idx,
+            turn_pp,
+            breaks_done,
+            was_searched,
+            was_override,
+            dq_search,
+            chosen_idx,
+        }
+    }
+
+    /// Flattened `(B * PUB_HISTORY_DIM)` public opponent history vector for the most recent
+    /// `MacroBatchKind::RootBelief` batch returned by `next_batch` / `next_batch_into`.
+    pub fn last_root_belief_history(&self) -> &[f32] {
+        &self.last_root_belief_hist
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.slots
+            .iter()
+            .all(|s| matches!(s.mode, SlotMode::Finished))
+    }
+
+    fn need_privileged_for(&self, model_id: u8, kind: MacroBatchKind) -> bool {
+        let spec = self.specs[model_id as usize];
+        match (kind, spec) {
+            (MacroBatchKind::ValueOnly, UnifiedAgentSpec::Macro(mc)) => mc.use_privileged_value,
+            (
+                MacroBatchKind::PolicyAndValue,
+                UnifiedAgentSpec::Gumbel {
+                    privileged_value, ..
+                },
+            ) => privileged_value,
+            _ => false,
+        }
+    }
+
+    fn select_next_queue(&self) -> Option<(u8, MacroBatchKind, usize)> {
+        let mut q_est = [[0usize; 4]; 2];
+        let mut q_greedy_slots = [0usize; 2];
+        for sl in &self.slots {
+            match &sl.mode {
+                SlotMode::GreedyWait { model_id, .. } => {
+                    q_est[*model_id as usize][0] += 1;
+                    q_greedy_slots[*model_id as usize] += 1;
+                }
+                SlotMode::GumbelWait {
+                    model_id, search, ..
+                } => {
+                    q_est[*model_id as usize][2] += search.pending_evals().len();
+                }
+                SlotMode::MacroWait {
+                    model_id, search, ..
+                } => match search.pending_kind() {
+                    Some(MacroBatchKind::PolicyOnly) => {
+                        let cnt = match search.phase {
+                            MacroPhase::NeedRootPolicy => 1,
+                            MacroPhase::NeedMacroSubPolicy => {
+                                search.sub_probes.iter().filter(|p| !p.done).count()
+                            }
+                            MacroPhase::RolloutPolicy => search
+                                .branches
+                                .iter()
+                                .filter(|b| !b.rollout_done && b.pending_anchor == 0)
+                                .count(),
+                            MacroPhase::BeamPolicy => search
+                                .beam_nodes
+                                .iter()
+                                .filter(|n| n.status == BeamNodeStatus::NeedPolicy)
+                                .count(),
+                            _ => 0,
+                        };
+                        q_est[*model_id as usize][0] += cnt;
+                    }
+                    Some(MacroBatchKind::ValueOnly) => {
+                        let cnt = match search.phase {
+                            MacroPhase::NeedRootProbe => {
+                                search.root_probe_worlds.iter().filter(|p| !p.done).count()
+                            }
+                            MacroPhase::LeafValue => search
+                                .branches
+                                .iter()
+                                .filter(|b| {
+                                    b.pending_anchor > 0
+                                        || (b.rollout_done && b.score.is_none() && !b.is_terminal)
+                                })
+                                .count(),
+                            MacroPhase::BeamValue => search
+                                .beam_nodes
+                                .iter()
+                                .filter(|n| n.status == BeamNodeStatus::NeedLeafValue)
+                                .count(),
+                            _ => 0,
+                        };
+                        q_est[*model_id as usize][1] += cnt;
+                    }
+                    Some(MacroBatchKind::RootBelief)
+                        if search.phase == MacroPhase::NeedRootBelief =>
+                    {
+                        q_est[*model_id as usize][3] += 1;
+                    }
+                    _ => {}
+                },
+                SlotMode::Finished => {}
+            }
+        }
+
+        let cap_half = (self.max_batch_size / 2).max(256);
+        let mut best_m = 0u8;
+        let mut best_k_idx = 0usize;
+        let mut best_sz = 0usize;
+        for (m, row) in q_est.iter().enumerate() {
+            for (k, &sz) in row.iter().enumerate() {
+                if sz > best_sz {
+                    best_sz = sz;
+                    best_m = m as u8;
+                    best_k_idx = k;
+                }
+            }
+        }
+        if best_sz > 0 && best_sz < cap_half {
+            for (m, &gcnt) in q_greedy_slots.iter().enumerate() {
+                if gcnt >= 24 && q_est[m][0] == gcnt {
+                    best_m = m as u8;
+                    best_k_idx = 0;
+                    best_sz = gcnt;
+                    break;
+                }
+            }
+        }
+        if best_sz == 0 {
+            return None;
+        }
+        let kind = match best_k_idx {
+            0 => MacroBatchKind::PolicyOnly,
+            1 => MacroBatchKind::ValueOnly,
+            2 => MacroBatchKind::PolicyAndValue,
+            _ => MacroBatchKind::RootBelief,
+        };
+        Some((best_m, kind, best_sz))
+    }
+
+    fn collect_items_for_queue<'a>(
+        &'a self,
+        best_m: u8,
+        kind: MacroBatchKind,
+        best_sz: usize,
+        empty_opts: &'a [ActionKey],
+    ) -> CollectedQueue<'a> {
+        let cap = self.max_batch_size;
+        let mut items: Vec<(&'a GameState, &'a [ActionKey])> = Vec::with_capacity(cap.min(best_sz));
+        let mut targets: Vec<(usize, usize)> = Vec::with_capacity(cap.min(best_sz));
+        let mut counts: Vec<usize> = Vec::with_capacity(cap.min(best_sz));
+        let mut pub_history: Vec<f32> = if kind == MacroBatchKind::RootBelief {
+            Vec::with_capacity(cap.min(best_sz) * PUB_HISTORY_DIM)
+        } else {
+            Vec::new()
+        };
+
+        for (si, sl) in self.slots.iter().enumerate() {
+            if !items.is_empty() && items.len() >= cap {
+                break;
+            }
+            match &sl.mode {
+                SlotMode::GreedyWait { model_id, opts }
+                    if *model_id == best_m && kind == MacroBatchKind::PolicyOnly =>
+                {
+                    items.push((&sl.state, opts.as_slice()));
+                    targets.push((si, usize::MAX));
+                    counts.push(opts.len());
+                }
+                SlotMode::GumbelWait {
+                    model_id, search, ..
+                } if *model_id == best_m && kind == MacroBatchKind::PolicyAndValue => {
+                    let pe = search.pending_evals();
+                    if !items.is_empty() && items.len() + pe.len() > cap {
+                        break;
+                    }
+                    for (wi, st, opts) in pe {
+                        items.push((st, opts));
+                        targets.push((si, wi));
+                        counts.push(opts.len());
+                    }
+                }
+                SlotMode::MacroWait {
+                    model_id, search, ..
+                } if *model_id == best_m => {
+                    if kind == MacroBatchKind::PolicyOnly {
+                        search.collect_pending_policy(
+                            si,
+                            &mut items,
+                            &mut targets,
+                            &mut counts,
+                            cap,
+                        );
+                    } else if kind == MacroBatchKind::ValueOnly {
+                        search.collect_pending_value(
+                            si,
+                            empty_opts,
+                            &mut items,
+                            &mut targets,
+                            &mut counts,
+                            cap,
+                        );
+                    } else if kind == MacroBatchKind::RootBelief {
+                        search.collect_pending_root_belief(
+                            si,
+                            empty_opts,
+                            &mut items,
+                            &mut targets,
+                            &mut counts,
+                            &mut pub_history,
+                            cap,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let spec = self.specs[best_m as usize];
+        let privileged = self.need_privileged_for(best_m, kind);
+        let enc_cfg = EncodeConfig {
+            max_seats: spec.max_seats(),
+            privileged,
+            compact_option_cells: true,
+            omit_option_effects: true,
+            v18_housing: spec.v18_housing(),
+        };
+        CollectedQueue {
+            items,
+            targets,
+            counts,
+            pub_history,
+            enc_cfg,
+        }
+    }
+
+    /// Inspect which `(model_id, kind, need_privileged)` batch is ready next without mutating state.
+    pub fn peek_next_batch(&self) -> Option<(u8, MacroBatchKind, bool)> {
+        let (mid, kind, _) = self.select_next_queue()?;
+        Some((mid, kind, self.need_privileged_for(mid, kind)))
+    }
+
+    /// Zero-copy packed batch encoder writing directly into caller-owned pinned staging buffers.
+    /// Strictly idempotent on `Err(PpoError::BufferTooSmall(_))`: never marks a batch pending on
+    /// overflow so the caller can grow `option_cap` and retry immediately.
+    pub fn next_batch_into(
+        &mut self,
+        state_bufs: &mut PackedStateBuffers<'_>,
+        opt_bufs: Option<&mut PackedOptionBuffers<'_>>,
+        data: &GameData,
+    ) -> Result<Option<PackedMacroMeta>, PpoError> {
+        if self.pending_key.is_some() {
+            return Err(PpoError::InvalidState(
+                "submit_evals must be called before next_batch_into".to_string(),
+            ));
+        }
+        let Some((best_m, kind, best_sz)) = self.select_next_queue() else {
+            return Ok(None);
+        };
+        let need_opts = !matches!(kind, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
+        if need_opts && opt_bufs.is_none() {
+            return Err(PpoError::InvalidState(
+                "option buffers required for PolicyOnly / PolicyAndValue batch".to_string(),
+            ));
+        }
+        let opt_arg = if need_opts { opt_bufs } else { None };
+        let (enc_res, privileged, targets, counts, pub_history) = {
+            let empty_opts: [ActionKey; 0] = [];
+            let q = self.collect_items_for_queue(best_m, kind, best_sz, &empty_opts);
+            let enc_res = self
+                .pool
+                .install(|| encode_batch_packed_into(&q.items, q.enc_cfg, data, state_bufs, opt_arg))
+                .map_err(PpoError::BufferTooSmall)?;
+            (enc_res, q.enc_cfg.privileged, q.targets, q.counts, q.pub_history)
+        };
+        self.pending_key = Some((best_m, kind));
+        self.pending_targets = targets;
+        self.pending_counts = counts;
+        if kind == MacroBatchKind::RootBelief {
+            self.last_root_belief_hist = pub_history;
+        }
+        Ok(Some(PackedMacroMeta {
+            model_id: best_m,
+            kind,
+            batch_size: enc_res.batch_size,
+            total_options: enc_res.total_options,
+            pack_len: enc_res.pack_len,
+            privileged,
+        }))
+    }
+
+    pub fn next_batch(&mut self, data: &GameData) -> Option<(u8, MacroBatchKind, EncodedBatch)> {
+        assert!(self.pending_key.is_none(), "submit_evals before next_batch");
+        let (best_m, kind, best_sz) = self.select_next_queue()?;
+        let (batch, targets, counts, pub_history) = {
+            let empty_opts: [ActionKey; 0] = [];
+            let q = self.collect_items_for_queue(best_m, kind, best_sz, &empty_opts);
+            let batch = self.pool.install(|| encode_batch(&q.items, q.enc_cfg, data));
+            (batch, q.targets, q.counts, q.pub_history)
+        };
+        self.pending_key = Some((best_m, kind));
+        self.pending_targets = targets;
+        self.pending_counts = counts;
+        if kind == MacroBatchKind::RootBelief {
+            self.last_root_belief_hist = pub_history;
+        }
+        Some((best_m, kind, batch))
+    }
+
+    pub fn submit_evals(&mut self, logits: &[f32], values: &[f32], data: &GameData) {
+        self.submit_evals_with_aux(logits, values, None, None, None, data)
+            .expect("submit_evals_with_aux failed");
+    }
+
+    pub fn submit_evals_with_aux(
+        &mut self,
+        logits: &[f32],
+        values: &[f32],
+        aux_rem_turns: Option<&[f32]>,
+        aux_rem_breaks: Option<&[f32]>,
+        aux_proj_race: Option<&[f32]>,
+        data: &GameData,
+    ) -> Result<(), String> {
+        self.submit_evals_full(
+            logits,
+            values,
+            aux_rem_turns,
+            aux_rem_breaks,
+            aux_proj_race,
+            None,
+            None,
+            None,
+            None,
+            data,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_evals_full(
+        &mut self,
+        logits: &[f32],
+        values: &[f32],
+        aux_rem_turns: Option<&[f32]>,
+        aux_rem_breaks: Option<&[f32]>,
+        aux_proj_race: Option<&[f32]>,
+        belief_final: Option<&[f32]>,
+        belief_hand: Option<&[f32]>,
+        s2_gap: Option<&[f32]>,
+        opp_intent: Option<&[f32]>,
+        data: &GameData,
+    ) -> Result<(), String> {
+        let (_mid, kind) = self
+            .pending_key
+            .take()
+            .ok_or_else(|| "no pending batch".to_string())?;
+        let targets = std::mem::take(&mut self.pending_targets);
+        let counts = std::mem::take(&mut self.pending_counts);
+
+        let mut offsets = Vec::with_capacity(targets.len());
+        let mut off = 0usize;
+        for &c in &counts {
+            offsets.push((off, c));
+            off += c;
+        }
+        if kind == MacroBatchKind::RootBelief {
+            if let Some(bf) = belief_final {
+                let exp = targets.len() * 17;
+                if bf.len() != exp {
+                    return Err(format!(
+                        "belief_final flat length mismatch: expected {exp}, got {}",
+                        bf.len()
+                    ));
+                }
+            }
+            if let Some(bh) = belief_hand {
+                let exp = targets.len() * 16;
+                if bh.len() != exp {
+                    return Err(format!(
+                        "belief_hand flat length mismatch: expected {exp}, got {}",
+                        bh.len()
+                    ));
+                }
+            }
+            if let Some(sg) = s2_gap {
+                if sg.len() != targets.len() {
+                    return Err(format!(
+                        "s2_gap length mismatch: expected {}, got {}",
+                        targets.len(),
+                        sg.len()
+                    ));
+                }
+            }
+            if let Some(oi) = opp_intent {
+                let exp = targets.len() * 5;
+                if oi.len() != exp {
+                    return Err(format!(
+                        "opp_intent flat length mismatch: expected {exp}, got {}",
+                        oi.len()
+                    ));
+                }
+            }
+        } else {
+            if kind != MacroBatchKind::ValueOnly {
+                debug_assert_eq!(off, logits.len());
+            }
+            if kind != MacroBatchKind::PolicyOnly {
+                if values.len() != targets.len() {
+                    return Err(format!(
+                        "values length mismatch: expected {}, got {}",
+                        targets.len(),
+                        values.len()
+                    ));
+                }
+                for (name, opt_arr) in [
+                    ("aux_rem_turns", aux_rem_turns),
+                    ("aux_rem_breaks", aux_rem_breaks),
+                    ("aux_proj_race", aux_proj_race),
+                ] {
+                    if let Some(a) = opt_arr {
+                        if a.len() != targets.len() {
+                            return Err(format!(
+                                "{name} length mismatch: expected {}, got {}",
+                                targets.len(),
+                                a.len()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut slot_evals: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.slots.len()];
+        for (pos, &(si, sub)) in targets.iter().enumerate() {
+            slot_evals[si].push((sub, pos));
+        }
+
+        let specs = self.specs;
+        let export_cfg = self.export_cfg;
+        let exit_resident = Arc::clone(&self.exit_resident);
+        let sibling_resident = Arc::clone(&self.sibling_resident);
+        let vsearch_resident = Arc::clone(&self.vsearch_resident);
+        self.pool.install(|| {
+            self.slots.par_iter_mut().enumerate().for_each(|(si, sl)| {
+                if slot_evals[si].is_empty() {
+                    return;
+                }
+                match &mut sl.mode {
+                    SlotMode::GreedyWait { model_id, opts } => {
+                        let m_id = *model_id;
+                        let (_, pos) = slot_evals[si][0];
+                        let (start, cnt) = offsets[pos];
+                        let sl_logits = &logits[start..start + cnt];
+                        let best = (0..cnt)
+                            .max_by(|&a, &b| {
+                                sl_logits[a]
+                                    .total_cmp(&sl_logits[b])
+                                    .then_with(|| b.cmp(&a))
+                            })
+                            .unwrap_or(0);
+                        let chosen = opts[best].clone();
+                        sl.maybe_record_vsearch(
+                            export_cfg,
+                            &vsearch_resident,
+                            m_id,
+                            0,
+                            0,
+                            0.0,
+                            best as i32,
+                        );
+                        sl.step_real(&chosen, data);
+                        sl.decisions += 1;
+                        if m_id == 0 {
+                            sl.decisions_a += 1;
+                        } else {
+                            sl.decisions_b += 1;
+                        }
+                        sl.setup_next_decision(specs, export_cfg, &sibling_resident, data);
+                    }
+                    SlotMode::GumbelWait {
+                        model_id,
+                        opts,
+                        search,
+                    } => {
+                        let m_id = *model_id;
+                        for &(wi, pos) in &slot_evals[si] {
+                            let (start, cnt) = offsets[pos];
+                            search.apply_eval_world(
+                                wi,
+                                &logits[start..start + cnt],
+                                values[pos],
+                                data,
+                            );
+                        }
+                        if search.is_done() {
+                            let res = search.take_result().expect("gumbel done");
+                            let chosen = opts[res.chosen_idx].clone();
+                            sl.step_real(&chosen, data);
+                            sl.decisions += 1;
+                            if m_id == 0 {
+                                sl.decisions_a += 1;
+                            } else {
+                                sl.decisions_b += 1;
+                            }
+                            sl.setup_next_decision(specs, export_cfg, &sibling_resident, data);
+                        }
+                    }
+                    SlotMode::MacroWait {
+                        model_id,
+                        opts,
+                        search,
+                    } => {
+                        let m_id = *model_id;
+                        match kind {
+                            MacroBatchKind::PolicyOnly => match search.phase {
+                                MacroPhase::NeedRootPolicy => {
+                                    let (_, pos) = slot_evals[si][0];
+                                    let (start, cnt) = offsets[pos];
+                                    search.apply_root_policy(
+                                        &logits[start..start + cnt],
+                                        &mut sl.rng,
+                                        data,
+                                    );
+                                }
+                                MacroPhase::NeedMacroSubPolicy => {
+                                    for &(pi, pos) in &slot_evals[si] {
+                                        let (start, cnt) = offsets[pos];
+                                        search.apply_macro_sub_policy(
+                                            pi,
+                                            &logits[start..start + cnt],
+                                        );
+                                    }
+                                    search.after_batch_update(&mut sl.rng, data);
+                                }
+                                MacroPhase::RolloutPolicy => {
+                                    for &(bi, pos) in &slot_evals[si] {
+                                        let (start, cnt) = offsets[pos];
+                                        search.apply_rollout_policy(
+                                            bi,
+                                            &logits[start..start + cnt],
+                                            data,
+                                        );
+                                    }
+                                    search.after_batch_update(&mut sl.rng, data);
+                                }
+                                MacroPhase::BeamPolicy => {
+                                    for &(ni, pos) in &slot_evals[si] {
+                                        let (start, cnt) = offsets[pos];
+                                        search.apply_beam_policy(
+                                            ni,
+                                            &logits[start..start + cnt],
+                                            data,
+                                        );
+                                    }
+                                    search.after_batch_update(&mut sl.rng, data);
+                                }
+                                _ => unreachable!(),
+                            },
+                            MacroBatchKind::ValueOnly => match search.phase {
+                                MacroPhase::NeedRootProbe => {
+                                    for &(pi, pos) in &slot_evals[si] {
+                                        search.apply_root_probe_value(
+                                            pi,
+                                            values[pos],
+                                            aux_rem_turns.map(|a| a[pos]),
+                                            aux_rem_breaks.map(|a| a[pos]),
+                                            aux_proj_race.map(|a| a[pos]),
+                                        );
+                                    }
+                                    search.after_batch_update(&mut sl.rng, data);
+                                }
+                                MacroPhase::LeafValue => {
+                                    for &(bi, pos) in &slot_evals[si] {
+                                        search.apply_leaf_value(bi, values[pos], data);
+                                    }
+                                    search.after_batch_update(&mut sl.rng, data);
+                                }
+                                MacroPhase::BeamValue => {
+                                    for &(ni, pos) in &slot_evals[si] {
+                                        search.apply_beam_value(ni, values[pos]);
+                                    }
+                                    search.after_batch_update(&mut sl.rng, data);
+                                }
+                                _ => unreachable!(),
+                            },
+                            MacroBatchKind::RootBelief => {
+                                let (_, pos) = slot_evals[si][0];
+                                let bf_arr: Option<[f32; 17]> = belief_final.map(|bf| {
+                                    let mut arr = [0.0f32; 17];
+                                    arr.copy_from_slice(&bf[pos * 17..(pos + 1) * 17]);
+                                    arr
+                                });
+                                let bh_arr: Option<[f32; 16]> = belief_hand.map(|bh| {
+                                    let mut arr = [0.0f32; 16];
+                                    arr.copy_from_slice(&bh[pos * 16..(pos + 1) * 16]);
+                                    arr
+                                });
+                                let sg_val = s2_gap.map(|sg| sg[pos]);
+                                let oi_arr: Option<[f32; 5]> = opp_intent.map(|oi| {
+                                    let mut arr = [0.0f32; 5];
+                                    arr.copy_from_slice(&oi[pos * 5..(pos + 1) * 5]);
+                                    arr
+                                });
+                                search.apply_root_belief(
+                                    bf_arr.as_ref(),
+                                    bh_arr.as_ref(),
+                                    sg_val,
+                                    oi_arr.as_ref(),
+                                    &mut sl.rng,
+                                    data,
+                                );
+                            }
+                            MacroBatchKind::PolicyAndValue => unreachable!(),
+                        }
+                        if search.is_done() {
+                            let res = search.take_result().expect("macro done");
+                            if export_cfg.record_exit
+                                && (export_cfg.exit_seat_mask & (1u8 << m_id)) != 0
+                                && opts.len() > 1
+                            {
+                                if let Some(fk) = search.root_strategic_frame_code() {
+                                    if try_reserve_cap(&exit_resident, export_cfg.exit_max_samples) {
+                                        sl.pending_exit.push(search.build_exit_sample(
+                                            &res,
+                                            fk,
+                                            sl.game_id,
+                                            sl.seed,
+                                            m_id,
+                                        ));
+                                    }
+                                }
+                            }
+                            if export_cfg.record_sibling_leaves
+                                && res.searched
+                                && (export_cfg.sibling_seat_mask & (1u8 << m_id)) != 0
+                            {
+                                let extracted = search.extract_sibling_pairs(
+                                    sl.game_id,
+                                    sl.seed,
+                                    export_cfg.sibling_max_pairs_per_search,
+                                    export_cfg.sibling_max_worlds_per_pair,
+                                );
+                                for sp in extracted {
+                                    if try_reserve_cap(
+                                        &sibling_resident,
+                                        export_cfg.sibling_max_pairs,
+                                    ) {
+                                        sl.pending_siblings.push(sp);
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                            let dq_s = if export_cfg.record_vsearch_traj {
+                                search.chosen_minus_greedy_q(&res)
+                            } else {
+                                0.0
+                            };
+                            let was_ov = u8::from(res.searched && res.chosen_idx != res.greedy_idx);
+                            let chosen = opts[res.chosen_idx].clone();
+                            if m_id == 0 {
+                                sl.decisions_a += 1;
+                                if res.root_probed {
+                                    sl.root_probes_a += 1;
+                                }
+                                if res.dynamic_endgame_triggered {
+                                    sl.dynamic_endgame_triggers_a += 1;
+                                }
+                                if res.exact_post_crossing {
+                                    sl.exact_post_crossing_decisions_a += 1;
+                                }
+                                sl.break_align_extensions_a += res.break_align_extensions as u64;
+                                if res.decided_fast_cut {
+                                    sl.decided_fast_cuts_a += 1;
+                                }
+                                if res.pre_break_boosted {
+                                    sl.pre_break_boosts_a += 1;
+                                }
+                                sl.build_dedup_removed_a += res.build_dedup_removed as u64;
+                                if res.timed_out_stage > 0 {
+                                    sl.timed_out_decisions_a += 1;
+                                }
+                                if res.root_belief_queried {
+                                    sl.root_belief_queries_a += 1;
+                                }
+                                sl.belief_final_weighted_worlds_a +=
+                                    res.belief_final_weighted_worlds;
+                                sl.belief_hand_weighted_worlds_a += res.belief_hand_weighted_worlds;
+                                sl.s2_worlds_sum_a += res.s2_worlds_chosen;
+                                sl.opp_intent_biased_replies_a += res.opp_intent_biased_replies;
+                                sl.v6_setup_funnels_a += res.v6_setup_funnels;
+                                sl.v6_action_draft_full_expansions_a +=
+                                    res.v6_action_draft_full_expansions;
+                                sl.v6_endgame_beam_decisions_a += res.v6_endgame_beam_decisions;
+                                sl.v6_endgame_beam_nodes_a += res.v6_endgame_beam_nodes;
+                                sl.v6_endgame_beam_terminals_a += res.v6_endgame_beam_terminals;
+                                sl.v6_cond_deepen_triggers_a += res.v6_cond_deepen_triggers;
+                                let e = sl.by_frame_a.entry(res.frame_kind).or_insert((0, 0, 0));
+                                e.0 += 1;
+                                if res.searched {
+                                    sl.searches_a += 1;
+                                    e.1 += 1;
+                                    if res.verified {
+                                        sl.verified_a += 1;
+                                    }
+                                    sl.terminal_leaves_a += res.terminal_leaves as u64;
+                                    sl.total_leaves_a += res.total_leaves as u64;
+                                    sl.rollout_steps_a += res.rollout_steps_sum as u64;
+                                    if res.chosen_idx != res.greedy_idx {
+                                        sl.overrides_a += 1;
+                                        e.2 += 1;
+                                        if let ActionKey::Upgrade(ak) = &chosen {
+                                            sl.upgrade_switch_counts[ak.idx()] += 1;
+                                        }
+                                    }
+                                }
+                            } else {
+                                sl.decisions_b += 1;
+                            }
+                            sl.maybe_record_vsearch(
+                                export_cfg,
+                                &vsearch_resident,
+                                m_id,
+                                u8::from(res.searched),
+                                was_ov,
+                                dq_s,
+                                res.chosen_idx as i32,
+                            );
+                            sl.step_real(&chosen, data);
+                            sl.decisions += 1;
+                            sl.setup_next_decision(specs, export_cfg, &sibling_resident, data);
+                        }
+                    }
+                    SlotMode::Finished => unreachable!(),
+                }
+            });
+        });
+        if self.export_cfg.record_exit {
+            for sl in &mut self.slots {
+                if matches!(sl.mode, SlotMode::Finished) && !sl.pending_exit.is_empty() {
+                    self.completed_exit.extend(sl.pending_exit.drain(..));
+                }
+            }
+        }
+        if self.export_cfg.record_sibling_leaves {
+            for sl in &mut self.slots {
+                if !sl.pending_siblings.is_empty() {
+                    self.completed_siblings.extend(sl.pending_siblings.drain(..));
+                }
+            }
+        }
+        if self.export_cfg.record_vsearch_traj {
+            for sl in &mut self.slots {
+                if matches!(sl.mode, SlotMode::Finished) && !sl.pending_vsearch.is_empty() {
+                    self.completed_vsearch.extend(sl.pending_vsearch.drain(..));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn results(&self, data: &GameData) -> Vec<MacroGameResult> {
+        self.slots
+            .iter()
+            .map(|sl| {
+                let (sc_arr, tb_arr, n_p) = state_scores_and_tiebreaks(&sl.state);
+                let scores = SmallVec::from_slice(&sc_arr[..n_p]);
+                let (outs_arr, mgns_arr, rnks_arr) =
+                    hybrid_rank_outcomes_and_margins(&sc_arr[..n_p], &tb_arr[..n_p]);
+                let truncated = !sl.state.over;
+                let winners = if truncated {
+                    Vec::new()
+                } else {
+                    engine::winners(&sl.state).to_vec()
+                };
+                let mut seats = SmallVec::new();
+                for s in 0..n_p {
+                    seats.push(collect_macro_seat_stats(&sl.state, s, &sl.rhythm[s], data));
+                }
+                MacroGameResult {
+                    seed: sl.seed,
+                    seat_a: sl.seat_a,
+                    n_players: n_p as u8,
+                    map_id: sl.state.map_id_for(sl.seat_a),
+                    seat_maps: SmallVec::from_slice(&sl.state.seat_maps),
+                    scores,
+                    winners,
+                    outcomes: SmallVec::from_slice(&outs_arr[..n_p]),
+                    margins: SmallVec::from_slice(&mgns_arr[..n_p]),
+                    ranks: SmallVec::from_slice(&rnks_arr[..n_p]),
+                    decisions: sl.decisions,
+                    truncated,
+                    seats,
+                }
+            })
+            .collect()
+    }
+
+    pub fn telemetry(&self) -> MacroTelemetry {
+        let mut t = MacroTelemetry::default();
+        for sl in &self.slots {
+            t.decisions_a += sl.decisions_a as u64;
+            t.decisions_b += sl.decisions_b as u64;
+            t.searches_a += sl.searches_a;
+            t.verified_a += sl.verified_a;
+            t.overrides_a += sl.overrides_a;
+            t.terminal_leaves_a += sl.terminal_leaves_a;
+            t.total_leaves_a += sl.total_leaves_a;
+            t.rollout_steps_a += sl.rollout_steps_a;
+            t.root_probes += sl.root_probes_a;
+            t.dynamic_endgame_triggers += sl.dynamic_endgame_triggers_a;
+            t.exact_post_crossing_decisions += sl.exact_post_crossing_decisions_a;
+            t.break_align_extensions += sl.break_align_extensions_a;
+            t.decided_fast_cuts += sl.decided_fast_cuts_a;
+            t.pre_break_boosts += sl.pre_break_boosts_a;
+            t.build_dedup_removed += sl.build_dedup_removed_a;
+            t.timed_out_decisions += sl.timed_out_decisions_a;
+            t.root_belief_queries += sl.root_belief_queries_a;
+            t.belief_final_weighted_worlds += sl.belief_final_weighted_worlds_a;
+            t.belief_hand_weighted_worlds += sl.belief_hand_weighted_worlds_a;
+            t.s2_worlds_sum += sl.s2_worlds_sum_a;
+            t.opp_intent_biased_replies += sl.opp_intent_biased_replies_a;
+            t.v6_setup_funnels += sl.v6_setup_funnels_a;
+            t.v6_action_draft_full_expansions += sl.v6_action_draft_full_expansions_a;
+            t.v6_endgame_beam_decisions += sl.v6_endgame_beam_decisions_a;
+            t.v6_endgame_beam_nodes += sl.v6_endgame_beam_nodes_a;
+            t.v6_endgame_beam_terminals += sl.v6_endgame_beam_terminals_a;
+            t.v6_cond_deepen_triggers += sl.v6_cond_deepen_triggers_a;
+            for (&k, &(tot, srch, ov)) in &sl.by_frame_a {
+                let e = t.by_frame_a.entry(k).or_insert((0, 0, 0));
+                e.0 += tot;
+                e.1 += srch;
+                e.2 += ov;
+            }
+            for (dst, &src) in t
+                .upgrade_switch_counts
+                .iter_mut()
+                .zip(sl.upgrade_switch_counts.iter())
+            {
+                *dst += src;
+            }
+        }
+        t
+    }
+}
+
+// ============================================================================
+// Interactive Single-Position Runner (`MacroSearcher` for 18793 Web Frontend)
+// ============================================================================
+
+/// Metadata returned by `SingleMacroRunner::next_batch_into` after zero-copy packed encoding.
+#[derive(Copy, Clone, Debug)]
+pub struct PackedSingleMacroMeta {
+    pub kind: MacroBatchKind,
+    pub batch_size: usize,
+    pub total_options: usize,
+    pub pack_len: usize,
+    pub privileged: bool,
+}
+
+/// Interactive single-position runner for `MacroSearch v4.3 / v4.3-MP` (supports `2..=4` players,
+/// `max_seats=2..=4`, Public-Info v2, and zero-copy Packed-Obs).
+pub struct SingleMacroRunner {
+    search: MacroSearch,
+    rng: GameRng,
+    pool: rayon::ThreadPool,
+    max_seats: usize,
+    v18_housing: bool,
+    use_privileged_value: bool,
+    max_batch_size: usize,
+    pending: Option<(MacroBatchKind, MacroPhase)>,
+    pending_targets: Vec<usize>,
+    pending_counts: Vec<usize>,
+    last_root_belief_hist: Vec<f32>,
+}
+
+impl SingleMacroRunner {
+    pub fn new(
+        state: &GameState,
+        cfg: MacroConfig,
+        det_seed: u64,
+        num_threads: usize,
+        max_batch_size: usize,
+        data: &GameData,
+    ) -> Result<Self, String> {
+        Self::new_with_knowledge(state, None, cfg, det_seed, num_threads, max_batch_size, data)
+    }
+
+    pub fn new_with_knowledge(
+        state: &GameState,
+        knowledge: Option<&PublicKnowledgeTracker>,
+        cfg: MacroConfig,
+        det_seed: u64,
+        num_threads: usize,
+        max_batch_size: usize,
+        data: &GameData,
+    ) -> Result<Self, String> {
+        Self::new_with_knowledge_and_history(
+            state,
+            knowledge,
+            [0.0; PUB_HISTORY_DIM],
+            cfg,
+            det_seed,
+            num_threads,
+            max_batch_size,
+            data,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_knowledge_and_history(
+        state: &GameState,
+        knowledge: Option<&PublicKnowledgeTracker>,
+        root_pub_history: [f32; PUB_HISTORY_DIM],
+        cfg: MacroConfig,
+        det_seed: u64,
+        num_threads: usize,
+        max_batch_size: usize,
+        data: &GameData,
+    ) -> Result<Self, String> {
+        if state.over {
+            return Err("game is over".to_string());
+        }
+        let n_p = state.n_players();
+        if !(2..=N_PLAYERS).contains(&cfg.max_seats) || cfg.max_seats < n_p {
+            return Err(format!(
+                "invalid max_seats={} for n_players={n_p}",
+                cfg.max_seats
+            ));
+        }
+        let opts = engine::legal_options(state, data);
+        if opts.is_empty() {
+            return Err("no legal options for MacroSearch".to_string());
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(num_threads.clamp(1, 8))
+            .build()
+            .map_err(|e| format!("rayon pool init failed: {e}"))?;
+        let search = MacroSearch::start_with_knowledge_and_history(
+            state,
+            opts,
+            cfg,
+            knowledge,
+            root_pub_history,
+            data,
+        );
+        Ok(Self {
+            search,
+            rng: GameRng::fast(det_seed),
+            pool,
+            max_seats: cfg.max_seats,
+            v18_housing: cfg.v18_housing,
+            use_privileged_value: cfg.use_privileged_value,
+            max_batch_size: max_batch_size.max(64),
+            pending: None,
+            pending_targets: Vec::new(),
+            pending_counts: Vec::new(),
+            last_root_belief_hist: Vec::new(),
+        })
+    }
+
+    pub fn last_root_belief_history(&self) -> &[f32] {
+        &self.last_root_belief_hist
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.search.is_done()
+    }
+
+    pub fn peek_next_batch(&self) -> Option<(MacroBatchKind, bool)> {
+        if self.search.is_done() {
+            return None;
+        }
+        let kind = self.search.pending_kind()?;
+        let need_priv = kind == MacroBatchKind::ValueOnly && self.use_privileged_value;
+        Some((kind, need_priv))
+    }
+
+    pub fn next_batch(&mut self, data: &GameData) -> Option<(MacroBatchKind, EncodedBatch)> {
+        assert!(self.pending.is_none(), "submit_evals before next_batch");
+        if self.search.is_done() {
+            return None;
+        }
+        let kind = self.search.pending_kind()?;
+        let phase = self.search.phase;
+        let cap = self.max_batch_size;
+        let empty_opts: [ActionKey; 0] = [];
+        let mut items: Vec<(&GameState, &[ActionKey])> = Vec::new();
+        let mut raw_targets: Vec<(usize, usize)> = Vec::new();
+        let mut counts: Vec<usize> = Vec::new();
+
+        match kind {
+            MacroBatchKind::PolicyOnly => {
+                self.search
+                    .collect_pending_policy(0, &mut items, &mut raw_targets, &mut counts, cap);
+            }
+            MacroBatchKind::ValueOnly => {
+                self.search.collect_pending_value(
+                    0,
+                    &empty_opts,
+                    &mut items,
+                    &mut raw_targets,
+                    &mut counts,
+                    cap,
+                );
+            }
+            MacroBatchKind::RootBelief => {
+                self.last_root_belief_hist.clear();
+                self.search.collect_pending_root_belief(
+                    0,
+                    &empty_opts,
+                    &mut items,
+                    &mut raw_targets,
+                    &mut counts,
+                    &mut self.last_root_belief_hist,
+                    cap,
+                );
+            }
+            MacroBatchKind::PolicyAndValue => unreachable!(),
+        }
+        if items.is_empty() {
+            return None;
+        }
+        let privileged = kind == MacroBatchKind::ValueOnly && self.use_privileged_value;
+        let enc_cfg = EncodeConfig {
+            max_seats: self.max_seats,
+            privileged,
+            compact_option_cells: true,
+            omit_option_effects: true,
+            v18_housing: self.v18_housing,
+        };
+        let batch = self.pool.install(|| encode_batch(&items, enc_cfg, data));
+        self.pending = Some((kind, phase));
+        self.pending_targets = raw_targets.into_iter().map(|(_, sub)| sub).collect();
+        self.pending_counts = counts;
+        Some((kind, batch))
+    }
+
+    /// Zero-copy packed encoding into caller-owned staging buffers.
+    /// Does NOT mutate pending state if `PpoError::BufferTooSmall` is returned so caller may grow and retry.
+    pub fn next_batch_into(
+        &mut self,
+        state_bufs: &mut PackedStateBuffers<'_>,
+        opt_bufs: Option<&mut PackedOptionBuffers<'_>>,
+        data: &GameData,
+    ) -> Result<Option<PackedSingleMacroMeta>, PpoError> {
+        if self.pending.is_some() {
+            return Err(PpoError::InvalidState(
+                "submit_evals must be called before next_batch_into".to_string(),
+            ));
+        }
+        if self.search.is_done() {
+            return Ok(None);
+        }
+        let Some(kind) = self.search.pending_kind() else {
+            return Ok(None);
+        };
+        let need_opts = !matches!(kind, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
+        if need_opts && opt_bufs.is_none() {
+            return Err(PpoError::InvalidState(
+                "option buffers required for PolicyOnly batch".to_string(),
+            ));
+        }
+        let phase = self.search.phase;
+        let cap = self.max_batch_size;
+        let empty_opts: [ActionKey; 0] = [];
+        let mut items: Vec<(&GameState, &[ActionKey])> = Vec::new();
+        let mut raw_targets: Vec<(usize, usize)> = Vec::new();
+        let mut counts: Vec<usize> = Vec::new();
+
+        match kind {
+            MacroBatchKind::PolicyOnly => {
+                self.search
+                    .collect_pending_policy(0, &mut items, &mut raw_targets, &mut counts, cap);
+            }
+            MacroBatchKind::ValueOnly => {
+                self.search.collect_pending_value(
+                    0,
+                    &empty_opts,
+                    &mut items,
+                    &mut raw_targets,
+                    &mut counts,
+                    cap,
+                );
+            }
+            MacroBatchKind::RootBelief => {
+                self.last_root_belief_hist.clear();
+                self.search.collect_pending_root_belief(
+                    0,
+                    &empty_opts,
+                    &mut items,
+                    &mut raw_targets,
+                    &mut counts,
+                    &mut self.last_root_belief_hist,
+                    cap,
+                );
+            }
+            MacroBatchKind::PolicyAndValue => unreachable!(),
+        }
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let privileged = kind == MacroBatchKind::ValueOnly && self.use_privileged_value;
+        let enc_cfg = EncodeConfig {
+            max_seats: self.max_seats,
+            privileged,
+            compact_option_cells: true,
+            omit_option_effects: true,
+            v18_housing: self.v18_housing,
+        };
+        let opt_arg = if need_opts { opt_bufs } else { None };
+        let enc_res = self
+            .pool
+            .install(|| encode_batch_packed_into(&items, enc_cfg, data, state_bufs, opt_arg))
+            .map_err(PpoError::BufferTooSmall)?;
+        self.pending = Some((kind, phase));
+        self.pending_targets = raw_targets.into_iter().map(|(_, sub)| sub).collect();
+        self.pending_counts = counts;
+        Ok(Some(PackedSingleMacroMeta {
+            kind,
+            batch_size: enc_res.batch_size,
+            total_options: enc_res.total_options,
+            pack_len: enc_res.pack_len,
+            privileged,
+        }))
+    }
+
+    pub fn set_elapsed_ms_override(&mut self, ms: Option<u32>) {
+        self.search.set_elapsed_ms_override(ms);
+    }
+
+    pub fn submit_evals(
+        &mut self,
+        logits: &[f32],
+        values: &[f32],
+        data: &GameData,
+    ) -> Result<(), String> {
+        self.submit_evals_with_aux(logits, values, None, None, None, data)
+    }
+
+    pub fn submit_evals_with_aux(
+        &mut self,
+        logits: &[f32],
+        values: &[f32],
+        aux_rem_turns: Option<&[f32]>,
+        aux_rem_breaks: Option<&[f32]>,
+        aux_proj_race: Option<&[f32]>,
+        data: &GameData,
+    ) -> Result<(), String> {
+        self.submit_evals_full(
+            logits,
+            values,
+            aux_rem_turns,
+            aux_rem_breaks,
+            aux_proj_race,
+            None,
+            None,
+            None,
+            None,
+            data,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_evals_full(
+        &mut self,
+        logits: &[f32],
+        values: &[f32],
+        aux_rem_turns: Option<&[f32]>,
+        aux_rem_breaks: Option<&[f32]>,
+        aux_proj_race: Option<&[f32]>,
+        belief_final: Option<&[f32]>,
+        belief_hand: Option<&[f32]>,
+        s2_gap: Option<&[f32]>,
+        opp_intent: Option<&[f32]>,
+        data: &GameData,
+    ) -> Result<(), String> {
+        let (kind, phase) = self
+            .pending
+            .take()
+            .ok_or_else(|| "no pending batch".to_string())?;
+        let targets = std::mem::take(&mut self.pending_targets);
+        let counts = std::mem::take(&mut self.pending_counts);
+
+        let mut offsets = Vec::with_capacity(targets.len());
+        let mut off = 0usize;
+        for &c in &counts {
+            offsets.push((off, c));
+            off += c;
+        }
+        if kind == MacroBatchKind::RootBelief {
+            if let Some(bf) = belief_final {
+                let exp = targets.len() * 17;
+                if bf.len() != exp {
+                    return Err(format!(
+                        "belief_final flat length mismatch: expected {exp}, got {}",
+                        bf.len()
+                    ));
+                }
+            }
+            if let Some(bh) = belief_hand {
+                let exp = targets.len() * 16;
+                if bh.len() != exp {
+                    return Err(format!(
+                        "belief_hand flat length mismatch: expected {exp}, got {}",
+                        bh.len()
+                    ));
+                }
+            }
+            if let Some(sg) = s2_gap {
+                if sg.len() != targets.len() {
+                    return Err(format!(
+                        "s2_gap length mismatch: expected {}, got {}",
+                        targets.len(),
+                        sg.len()
+                    ));
+                }
+            }
+            if let Some(oi) = opp_intent {
+                let exp = targets.len() * 5;
+                if oi.len() != exp {
+                    return Err(format!(
+                        "opp_intent flat length mismatch: expected {exp}, got {}",
+                        oi.len()
+                    ));
+                }
+            }
+        } else {
+            if kind != MacroBatchKind::ValueOnly && off != logits.len() {
+                return Err(format!(
+                    "logits length mismatch: expected {off}, got {}",
+                    logits.len()
+                ));
+            }
+            if kind != MacroBatchKind::PolicyOnly {
+                if values.len() != targets.len() {
+                    return Err(format!(
+                        "values length mismatch: expected {}, got {}",
+                        targets.len(),
+                        values.len()
+                    ));
+                }
+                for (name, opt_arr) in [
+                    ("aux_rem_turns", aux_rem_turns),
+                    ("aux_rem_breaks", aux_rem_breaks),
+                    ("aux_proj_race", aux_proj_race),
+                ] {
+                    if let Some(a) = opt_arr {
+                        if a.len() != targets.len() {
+                            return Err(format!(
+                                "{name} length mismatch: expected {}, got {}",
+                                targets.len(),
+                                a.len()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        match phase {
+            MacroPhase::NeedRootPolicy => {
+                let (start, cnt) = offsets[0];
+                self.search
+                    .apply_root_policy(&logits[start..start + cnt], &mut self.rng, data);
+            }
+            MacroPhase::NeedRootBelief => {
+                let bf_arr: Option<[f32; 17]> = belief_final.map(|bf| {
+                    let mut arr = [0.0f32; 17];
+                    arr.copy_from_slice(&bf[0..17]);
+                    arr
+                });
+                let bh_arr: Option<[f32; 16]> = belief_hand.map(|bh| {
+                    let mut arr = [0.0f32; 16];
+                    arr.copy_from_slice(&bh[0..16]);
+                    arr
+                });
+                let sg_val = s2_gap.map(|sg| sg[0]);
+                let oi_arr: Option<[f32; 5]> = opp_intent.map(|oi| {
+                    let mut arr = [0.0f32; 5];
+                    arr.copy_from_slice(&oi[0..5]);
+                    arr
+                });
+                self.search.apply_root_belief(
+                    bf_arr.as_ref(),
+                    bh_arr.as_ref(),
+                    sg_val,
+                    oi_arr.as_ref(),
+                    &mut self.rng,
+                    data,
+                );
+            }
+            MacroPhase::NeedRootProbe => {
+                for (&pi, (idx, &val)) in targets.iter().zip(values.iter().enumerate()) {
+                    self.search.apply_root_probe_value(
+                        pi,
+                        val,
+                        aux_rem_turns.map(|a| a[idx]),
+                        aux_rem_breaks.map(|a| a[idx]),
+                        aux_proj_race.map(|a| a[idx]),
+                    );
+                }
+                self.search.after_batch_update(&mut self.rng, data);
+            }
+            MacroPhase::NeedMacroSubPolicy => {
+                for (&pi, &(start, cnt)) in targets.iter().zip(offsets.iter()) {
+                    self.search
+                        .apply_macro_sub_policy(pi, &logits[start..start + cnt]);
+                }
+                self.search.after_batch_update(&mut self.rng, data);
+            }
+            MacroPhase::RolloutPolicy => {
+                for (&bi, &(start, cnt)) in targets.iter().zip(offsets.iter()) {
+                    self.search
+                        .apply_rollout_policy(bi, &logits[start..start + cnt], data);
+                }
+                self.search.after_batch_update(&mut self.rng, data);
+            }
+            MacroPhase::LeafValue => {
+                for (&bi, &val) in targets.iter().zip(values.iter()) {
+                    self.search.apply_leaf_value(bi, val, data);
+                }
+                self.search.after_batch_update(&mut self.rng, data);
+            }
+            MacroPhase::BeamPolicy => {
+                for (&ni, &(start, cnt)) in targets.iter().zip(offsets.iter()) {
+                    self.search
+                        .apply_beam_policy(ni, &logits[start..start + cnt], data);
+                }
+                self.search.after_batch_update(&mut self.rng, data);
+            }
+            MacroPhase::BeamValue => {
+                for (&ni, &val) in targets.iter().zip(values.iter()) {
+                    self.search.apply_beam_value(ni, val);
+                }
+                self.search.after_batch_update(&mut self.rng, data);
+            }
+            MacroPhase::Done => return Err("MacroSearch already done".to_string()),
+        }
+        Ok(())
+    }
+
+    pub fn take_result_bundle(
+        &mut self,
+        data: &GameData,
+    ) -> Option<(MacroResult, String, Vec<f32>)> {
+        let res = self.search.take_result()?;
+        let key_json = self.search.root_options[res.chosen_idx].to_canonical_json(data);
+        Some((res, key_json, self.search.root_probs.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arknova_core::data::game_data;
+    use arknova_core::ids::ActionKind;
+    use arknova_core::public_events::capture_public_events;
+    use arknova_encode::v17::{encode_batch, EncodeConfig};
+
+    fn mock_public_eval(
+        st: &GameState,
+        opts: &[ActionKey],
+        privileged: bool,
+        data: &GameData,
+    ) -> (Vec<f32>, f32) {
+        let cfg = EncodeConfig {
+            max_seats: 2,
+            privileged,
+            compact_option_cells: true,
+            omit_option_effects: true,
+            v18_housing: true,
+        };
+        let b = encode_batch(&[(st, opts)], cfg, data);
+        let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+        for &x in &b.scalars {
+            h ^= x.to_bits() as u64;
+            h = h.wrapping_mul(0x100_0000_01B3);
+        }
+        for &x in &b.sets {
+            h ^= x as u64;
+            h = h.wrapping_mul(0x100_0000_01B3);
+        }
+        if privileged {
+            for &x in &b.priv_sets {
+                h ^= x as u64;
+                h = h.wrapping_mul(0x100_0000_01B3);
+            }
+        }
+        let val = (((h & 0xFFFF) as f32) / 32768.0) - 1.0;
+        let mut logits = Vec::with_capacity(opts.len());
+        for i in 0..opts.len() {
+            let mut oh = h ^ (i as u64);
+            for j in 0..3 {
+                oh ^= b.option_words[i * 3 + j] as u64;
+                oh = oh.wrapping_mul(0x100_0000_01B3);
+            }
+            for j in 0..5 {
+                oh ^= b.option_cards[i * 5 + j] as u64;
+                oh = oh.wrapping_mul(0x100_0000_01B3);
+            }
+            let l = (((oh & 0xFFFF) as f32) / 32768.0) - 1.0;
+            logits.push(l * 0.25);
+        }
+        (logits, val)
+    }
+
+    fn scramble_opp_hidden(state: &GameState, actor: u8) -> GameState {
+        let mut s = state.clone();
+        let opp = 1 - (actor as usize);
+        let mut pool = Vec::new();
+        pool.extend_from_slice(&s.deck);
+        let opp_h = s.players[opp].hand.len();
+        pool.extend_from_slice(&s.players[opp].hand);
+        let opp_s = s.players[opp].stored_cards.len();
+        pool.extend_from_slice(&s.players[opp].stored_cards);
+        pool.reverse();
+        let mut pos = 0;
+        s.players[opp].hand = pool[pos..pos + opp_h].to_vec();
+        pos += opp_h;
+        s.players[opp].stored_cards = SmallVec::from_slice(&pool[pos..pos + opp_s]);
+        pos += opp_s;
+        s.deck = pool[pos..].to_vec();
+        s.final_deck.reverse();
+        s
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_single(
+        st: &GameState,
+        pk: Option<&PublicKnowledgeTracker>,
+        cfg: MacroConfig,
+        det_seed: u64,
+        aux_rt: Option<f32>,
+        aux_rb: Option<f32>,
+        aux_pr: Option<f32>,
+        force_v_det: Option<f32>,
+        elapsed_override: Option<u32>,
+        gd: &GameData,
+    ) -> MacroResult {
+        let mut runner = SingleMacroRunner::new_with_knowledge(st, pk, cfg, det_seed, 2, 256, gd).unwrap();
+        let mut step_n = 0usize;
+        while let Some((kind, batch)) = runner.next_batch(gd) {
+            step_n += 1;
+            if let Some(ov) = elapsed_override {
+                // Inject simulated timeout right after Stage 0 completes
+                if step_n >= 3 {
+                    runner.set_elapsed_ms_override(Some(ov));
+                }
+            }
+            let bs = batch.counts.len();
+            let mut logits = Vec::new();
+            let mut vals = Vec::new();
+            match kind {
+                MacroBatchKind::PolicyOnly => {
+                    let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                    logits.resize(tot, 0.0f32);
+                    // deterministic logits keyed by batch scalars & option_words
+                    let mut off = 0usize;
+                    for (bi, &cnt_i) in batch.counts.iter().enumerate() {
+                        let cnt = cnt_i as usize;
+                        let mut h = 0x9E37_79B9_7F4A_7C15u64 ^ (cnt as u64);
+                        let sc_w = batch.scalars.len() / bs.max(1);
+                        for &x in &batch.scalars[bi * sc_w..(bi + 1) * sc_w] {
+                            h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ (x.to_bits() as u64);
+                        }
+                        for j in 0..cnt {
+                            let oi = off + j;
+                            let mut oh = h ^ (j as u64);
+                            for k in 0..3 {
+                                oh = oh.wrapping_mul(0x94D0_49BB_1331_11EB)
+                                    ^ (batch.option_words[oi * 3 + k] as u64);
+                            }
+                            for k in 0..5 {
+                                oh = oh.wrapping_mul(0xD1B5_4A32_D192_ED03)
+                                    ^ (batch.option_cards[oi * 5 + k] as u64);
+                            }
+                            logits[oi] = ((((oh >> 16) & 0xFFFF) as f32) / 32768.0 - 1.0) * 0.25;
+                        }
+                        off += cnt;
+                    }
+                }
+                MacroBatchKind::ValueOnly => {
+                    vals.resize(bs, 0.0f32);
+                    let sc_w = batch.scalars.len() / bs.max(1);
+                    let ps_w = batch.priv_sets.len() / bs.max(1);
+                    for bi in 0..bs {
+                        if let Some(fv) = force_v_det {
+                            vals[bi] = fv;
+                        } else {
+                            let mut h = 0x517C_C1B7_2722_0A95u64;
+                            for &x in &batch.scalars[bi * sc_w..(bi + 1) * sc_w] {
+                                h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ (x.to_bits() as u64);
+                            }
+                            if ps_w > 0 {
+                                for &x in &batch.priv_sets[bi * ps_w..(bi + 1) * ps_w] {
+                                    h = h.wrapping_mul(0x94D0_49BB_1331_11EB) ^ (x as u64);
+                                }
+                            }
+                            vals[bi] = (((h >> 16) & 0xFFFF) as f32 / 32768.0 - 1.0) * 0.5;
+                        }
+                    }
+                }
+                MacroBatchKind::PolicyAndValue | MacroBatchKind::RootBelief => unreachable!(),
+            }
+            let rt_vec = aux_rt.map(|v| vec![v; bs]);
+            let rb_vec = aux_rb.map(|v| vec![v; bs]);
+            let pr_vec = aux_pr.map(|v| vec![v; bs]);
+            runner
+                .submit_evals_with_aux(
+                    &logits,
+                    &vals,
+                    rt_vec.as_deref(),
+                    rb_vec.as_deref(),
+                    pr_vec.as_deref(),
+                    gd,
+                )
+                .unwrap();
+        }
+        runner.take_result_bundle(gd).unwrap().0
+    }
+
+    fn advance_to_midgame(seed: u64, map_id: MapId, turns: usize, gd: &GameData) -> (GameState, [PublicKnowledgeTracker; 2]) {
+        let (mut st, init_evs) = public_events::capture_public_events_ret(|| {
+            engine::new_game_with_map(seed, map_id, gd, false)
+        });
+        let mut pks = [PublicKnowledgeTracker::new(0), PublicKnowledgeTracker::new(1)];
+        for pk in &mut pks {
+            pk.observe_all(&init_evs);
+        }
+        let mut steps = 0usize;
+        while !st.over && (macro_total_turns(&st) < turns as i32 || !matches!(st.stack.last(), Some(Frame::Turn { .. }))) && steps < 400 {
+            let opts = engine::legal_options(&st, gd);
+            if opts.is_empty() {
+                break;
+            }
+            let evs = capture_public_events(|| {
+                engine::step_trusted(&mut st, &opts[0], gd);
+            });
+            for pk in &mut pks {
+                pk.observe_all(&evs);
+            }
+            steps += 1;
+        }
+        (st, pks)
+    }
+
+    #[test]
+    fn v5_e0_default_flags_off_deterministic_and_zero_leak() {
+        let gd = game_data();
+        let (st, pks) = advance_to_midgame(20269901, MapId::Plan11, 14, gd);
+        let actor = engine::to_move(&st);
+        let scram = scramble_opp_hidden(&st, actor);
+        let cfg = MacroConfig {
+            num_worlds: 6,
+            horizon_turns: 4,
+            max_cands: 4,
+            halving_first_worlds: 3,
+            opp_reply_cands: 2,
+            opp_pikl_eta: 6.0,
+            use_public_info_v2: true,
+            ..MacroConfig::default()
+        };
+        let r1 = run_single(&st, Some(&pks[actor as usize]), cfg, 777, None, None, None, None, None, gd);
+        let r2 = run_single(&scram, Some(&pks[actor as usize]), cfg, 777, None, None, None, None, None, gd);
+        assert!(r1.searched);
+        assert!(!r1.root_probed, "E0 default must NOT enter NeedRootProbe!");
+        assert!(!r1.exact_post_crossing);
+        assert!(!r1.dynamic_endgame_triggered);
+        assert_eq!(r1.chosen_idx, r2.chosen_idx);
+        assert_eq!(r1.cand_scores, r2.cand_scores);
+        assert_eq!(r1.total_leaves, r2.total_leaves);
+    }
+
+    #[test]
+    fn v5_e1_aux_root_probe_zero_leak_and_dynamic_endgame_trigger() {
+        let gd = game_data();
+        let (mut st, pks) = advance_to_midgame(20269902, MapId::PlanA, 14, gd);
+        // Ensure static VP is strictly below -22 so static endgame is FALSE!
+        st.players[0].appeal = 10;
+        st.players[0].conservation = 2;
+        st.players[1].appeal = 10;
+        st.players[1].conservation = 2;
+        assert!(!macro_is_endgame(&st, -22));
+        let actor = engine::to_move(&st);
+        let scram = scramble_opp_hidden(&st, actor);
+        let cfg = MacroConfig {
+            num_worlds: 4,
+            endgame_worlds: 6,
+            horizon_turns: 6,
+            endgame_horizon_turns: 6,
+            max_cands: 3,
+            endgame_vp_thresh: -22,
+            use_public_info_v2: true,
+            v5_aux_root_gating: true,
+            v5_root_probe_worlds: 4,
+            v5_endgame_rem_turns_thresh: 6.5,
+            ..MacroConfig::default()
+        };
+        // Pass rem_turns_hat = 4.5 <= 6.5 -> MUST dynamically trigger endgame with 0-bit zero-leak!
+        let r1 = run_single(&st, Some(&pks[actor as usize]), cfg, 888, Some(4.5), Some(0.2), Some(0.45), None, None, gd);
+        let r2 = run_single(&scram, Some(&pks[actor as usize]), cfg, 888, Some(4.5), Some(0.2), Some(0.45), None, None, gd);
+        assert!(r1.root_probed);
+        assert!(r1.dynamic_endgame_triggered, "rem_turns_hat=4.5 must trigger dynamic endgame!");
+        assert!((r1.root_rem_turns_hat.unwrap() - 4.5).abs() < 1e-5);
+        assert_eq!(r1.root_v_det_mean.unwrap().to_bits(), r2.root_v_det_mean.unwrap().to_bits());
+        assert_eq!(r1.chosen_idx, r2.chosen_idx);
+        assert_eq!(r1.cand_scores, r2.cand_scores);
+    }
+
+    #[test]
+    fn v5_e1_post_crossing_exact_2ply_expectimax_zero_leaf_error() {
+        let gd = game_data();
+        let (mut st, pks) = advance_to_midgame(20269903, MapId::Map0, 14, gd);
+        let actor = engine::to_move(&st);
+        // Simulate crossing already triggered by actor (so opp gets 1 final turn, or opp triggered and actor gets final turn!)
+        st.end_by = Some(1 - actor);
+        st.final_turns = Some(2);
+        st.players[0].appeal = 65;
+        st.players[0].conservation = 18;
+        st.players[1].appeal = 62;
+        st.players[1].conservation = 17;
+        let scram = scramble_opp_hidden(&st, actor);
+        let cfg = MacroConfig {
+            num_worlds: 6,
+            max_cands: 4,
+            use_public_info_v2: true,
+            v5_exact_post_crossing: true,
+            v5_post_crossing_worlds: 8,
+            v5_post_crossing_max_cands: 6,
+            v5_post_crossing_macro_sub: 3,
+            v5_post_crossing_opp_replies: 3,
+            traj_val_turn: 4,
+            traj_val_weight: 0.45,
+            soft_term_anchor_turns: 2,
+            ..MacroConfig::default()
+        };
+        let r1 = run_single(&st, Some(&pks[actor as usize]), cfg, 999, None, None, None, None, None, gd);
+        let r2 = run_single(&scram, Some(&pks[actor as usize]), cfg, 999, None, None, None, None, None, gd);
+        assert!(r1.searched);
+        assert!(r1.exact_post_crossing, "end_by.is_some() must enter exact post-crossing 2-Ply Expectimax!");
+        assert_eq!(
+            r1.terminal_leaves, r1.total_leaves,
+            "Post-crossing exact solver must reach 100% terminal leaves with 0 leaf value error!"
+        );
+        assert!(r1.total_leaves >= 8);
+        assert_eq!(r1.chosen_idx, r2.chosen_idx);
+        assert_eq!(r1.cand_scores, r2.cand_scores);
+    }
+
+    #[test]
+    fn v5_e2c_decided_fast_cut_and_stage_boundary_time_budget_preserve_crn() {
+        let gd = game_data();
+        let (mut st, pks) = advance_to_midgame(20269904, MapId::Plan3a, 14, gd);
+        // Pin midgame non-endgame / non-pre-break state to cleanly isolate decided-game fast-cut
+        st.break_pos = 0;
+        st.players[0].appeal = 12;
+        st.players[0].conservation = 2;
+        st.players[1].appeal = 12;
+        st.players[1].conservation = 2;
+        let actor = engine::to_move(&st);
+        let scram = scramble_opp_hidden(&st, actor);
+
+        // 1) Decided-game fast-cut strictly from Stage-0 determinized mean |E[V_world(det)]| = 0.92 > 0.85
+        let cfg_cut = MacroConfig {
+            num_worlds: 16,
+            horizon_turns: 4,
+            max_cands: 3,
+            halving_first_worlds: 0,
+            verify_extra_worlds: 8,
+            use_public_info_v2: true,
+            v5_adaptive_windows: true,
+            v5_root_probe_worlds: 4,
+            v5_decided_v_thresh: 0.85,
+            v5_decided_worlds: 6,
+            ..MacroConfig::default()
+        };
+        let rc1 = run_single(&st, Some(&pks[actor as usize]), cfg_cut, 1001, Some(16.0), Some(2.0), Some(0.1), Some(0.92), None, gd);
+        let rc2 = run_single(&scram, Some(&pks[actor as usize]), cfg_cut, 1001, Some(16.0), Some(2.0), Some(0.1), Some(0.92), None, gd);
+        assert!(rc1.decided_fast_cut, "|E[V_world(det)]|=0.92 > 0.85 must trigger zero-leak decided fast-cut!");
+        assert!(!rc1.verified, "Decided fast-cut must suppress Stage 2 verification!");
+        assert_eq!(rc1.chosen_idx, rc2.chosen_idx);
+        assert_eq!(rc1.cand_scores, rc2.cand_scores);
+
+        // 2) Stage-boundary `time_budget_ms` stops cleanly before Stage 1 while preserving exact CRN pairing!
+        let cfg_to = MacroConfig {
+            num_worlds: 12,
+            horizon_turns: 3,
+            max_cands: 3,
+            halving_first_worlds: 4,
+            verify_extra_worlds: 6,
+            use_public_info_v2: true,
+            time_budget_ms: 50,
+            ..MacroConfig::default()
+        };
+        let rt = run_single(&st, Some(&pks[actor as usize]), cfg_to, 1002, None, None, None, None, Some(100), gd);
+        assert!(rt.searched);
+        assert_eq!(rt.timed_out_stage, 1, "Simulated elapsed=100ms >= 50ms must cleanly halt at Stage 1 boundary!");
+        assert!(!rt.cand_scores.is_empty());
+        assert!(rt.cand_scores.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn v5_e1_break_alignment_and_e2b_build_integration() {
+        let gd = game_data();
+        // Force a state with break_left == 1 right before horizon!
+        let (mut st, pks) = advance_to_midgame(20269905, MapId::Plan13, 12, gd);
+        st.break_pos = T::BREAK_TRACK_2P - 1; // break_left == 1 <= 2!
+        let actor = engine::to_move(&st);
+        let cfg = MacroConfig {
+            num_worlds: 4,
+            horizon_turns: 2,
+            max_cands: 3,
+            use_public_info_v2: true,
+            v5_aux_root_gating: true,
+            v5_root_probe_worlds: 3,
+            v5_break_align_thresh: 2,
+            v5_break_align_max_extra_steps: 3,
+            v5_adaptive_windows: true,
+            v5_pre_break_thresh: 3,
+            v5_pre_break_worlds: 6,
+            v5_pre_break_opp_replies: 3,
+            ..MacroConfig::default()
+        };
+        let res = run_single(&st, Some(&pks[actor as usize]), cfg, 1003, Some(18.0), Some(2.0), Some(0.1), None, None, gd);
+        assert!(res.searched);
+        assert!(res.pre_break_boosted, "break_left=1 <= 3 must boost Pre-Break window!");
+
+        // Dedicated Break-Boundary Alignment test: horizon=2 with break_left=2 ensures branches reach
+        // `target_turns` inside `advance_branch_in_place` with `break_left in 1..=2`, firing alignment!
+        let mut st_ba = st.clone();
+        st_ba.break_pos = T::BREAK_TRACK_2P - 2; // break_left == 2
+        let cfg_ba = MacroConfig {
+            num_worlds: 4,
+            horizon_turns: 2,
+            max_cands: 3,
+            use_public_info_v2: true,
+            v5_aux_root_gating: false, // keep exact H=2 without dynamic clamping to 10!
+            v5_break_align_thresh: 2,
+            v5_break_align_max_extra_steps: 3,
+            ..MacroConfig::default()
+        };
+        let res_ba = run_single(&st_ba, Some(&pks[actor as usize]), cfg_ba, 1005, None, None, None, None, None, gd);
+        assert!(res_ba.searched);
+        assert!(
+            res_ba.break_align_extensions > 0,
+            "Break-Boundary Alignment in advance_branch_in_place MUST fire when horizon leaf has break_left <= 2!"
+        );
+
+        // Exercise E2b `ActBuild` root path directly
+        let (mut st_b, _) = advance_to_midgame(20269906, MapId::Map0, 2, gd);
+        let opts = engine::legal_options(&st_b, gd);
+        if let Some(bi) = opts.iter().position(|o| matches!(o, ActionKey::Act { action: ActionKind::Build, .. })) {
+            engine::step_trusted(&mut st_b, &opts[bi], gd);
+            if matches!(st_b.stack.last(), Some(Frame::ActBuild { .. })) {
+                let cfg_b = MacroConfig {
+                    num_worlds: 4,
+                    horizon_turns: 2,
+                    max_cands: 4,
+                    v5_build_top2_strat: true,
+                    v5_build_exact_dedup: true,
+                    ..MacroConfig::default()
+                };
+                let rb = run_single(&st_b, None, cfg_b, 1004, None, None, None, None, None, gd);
+                assert!(rb.searched);
+                assert!(rb.cand_scores.iter().all(|x| x.is_finite()));
+            }
+        }
+    }
+
+    #[test]
+    fn v5_h2h_runner_smoke_with_v5_telemetry() {
+        let gd = game_data();
+        let spec_a = UnifiedAgentSpec::Macro(MacroConfig {
+            num_worlds: 2,
+            opening_worlds: 2,
+            endgame_worlds: 2,
+            horizon_turns: 2,
+            opening_horizon_turns: 2,
+            endgame_horizon_turns: 4,
+            max_cands: 2,
+            opening_max_cands: 2,
+            skip_p1_thresh: 0.50,
+            use_public_info_v2: true,
+            v5_aux_root_gating: true,
+            v5_root_probe_worlds: 2,
+            v5_exact_post_crossing: true,
+            v5_post_crossing_worlds: 2,
+            v5_post_crossing_max_cands: 3,
+            v5_build_top2_strat: true,
+            v5_build_exact_dedup: true,
+            ..MacroConfig::default()
+        });
+        let spec_b = UnifiedAgentSpec::Greedy {
+            v18_housing: true,
+            max_seats: 2,
+        };
+        let mut runner = MacroH2HRunner::new(
+            &[(20269910, 0)],
+            &[MapId::Plan9],
+            spec_a,
+            spec_b,
+            20261205,
+            2,
+            256,
+            false,
+            gd,
+        );
+        let mut step_rng = GameRng::fast(20269999);
+        while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+            let bs = batch.counts.len();
+            let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+            let logits: Vec<f32> = if kind == MacroBatchKind::ValueOnly {
+                Vec::new()
+            } else {
+                // Mildly varied pseudo-random logits so mock players actually finish a full Ark Nova game!
+                (0..tot)
+                    .map(|_| ((step_rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.4)
+                    .collect()
+            };
+            let vals = vec![0.1f32; if kind == MacroBatchKind::PolicyOnly { 0 } else { bs }];
+            let rt = if kind == MacroBatchKind::PolicyOnly { None } else { Some(vec![15.0f32; bs]) };
+            let rb = if kind == MacroBatchKind::PolicyOnly { None } else { Some(vec![2.0f32; bs]) };
+            let pr = if kind == MacroBatchKind::PolicyOnly { None } else { Some(vec![0.1f32; bs]) };
+            runner
+                .submit_evals_with_aux(&logits, &vals, rt.as_deref(), rb.as_deref(), pr.as_deref(), gd)
+                .unwrap();
+        }
+        assert!(runner.is_done(), "MacroH2HRunner must finish cleanly without stalling on NeedRootProbe!");
+        let res = runner.results(gd);
+        assert_eq!(res.len(), 1);
+        assert!(!res[0].truncated, "Game must finish cleanly with truncated=false!");
+        let tel = runner.telemetry();
+        assert!(tel.decisions_a > 0);
+        assert!(tel.root_probes > 0, "E1 NeedRootProbe must actually execute and increment root_probes!");
+        let _ = mock_public_eval; // keep helper used
+    }
+    #[test]
+    fn v5_root_belief_zero_leak_and_s2_adaptive_worlds_scaling() {
+        let gd = game_data();
+        let mut st = engine::new_game_with_map(20265511, MapId::Map0, gd, false);
+        let mut trackers = [
+            PublicKnowledgeTracker::new(0),
+            PublicKnowledgeTracker::new(1),
+        ];
+        // Advance past opening into mid-game Turn
+        for _ in 0..16 {
+            let opts = engine::legal_options(&st, gd);
+            if opts.is_empty() || st.over {
+                break;
+            }
+            let evs = capture_public_events(|| {
+                engine::step_trusted(&mut st, &opts[0], gd);
+            });
+            for tk in &mut trackers {
+                tk.observe_all(&evs);
+            }
+        }
+        let actor = engine::to_move(&st);
+        let opp = 1 - actor as usize;
+        st.players[opp].turns_taken = 12;
+        st.final_card_discarded = true;
+        if let Some(t1) = st.deck.pop() {
+            st.players[opp].tucked.push(t1);
+        }
+        if let Some(fd) = st.final_deck.pop() {
+            st.final_discard.push(fd);
+            let ev = arknova_core::public_events::PublicEvent::FinalDiscardToPile {
+                player: actor,
+                cards: vec![fd],
+            };
+            trackers[actor as usize].observe(&ev);
+        }
+
+        // Scramble all 6 hidden zones while keeping public state + actor private hand/finals identical
+        let mut scram = st.clone();
+        scram.deck.reverse();
+        scram.players[opp].hand.reverse();
+        scram.players[opp].final_cards.reverse();
+        scram.final_deck.reverse();
+        let _ = scram.rng.randrange(1 << 20);
+
+        let run_one = |s: &GameState, use_belief: bool, use_s2: bool, s2_gap_val: f32| -> (MacroResult, usize) {
+            let cfg = MacroConfig {
+                num_worlds: 12,
+                horizon_turns: 4,
+                max_cands: 3,
+                skip_p1_thresh: 0.999,
+                turn_skip_p1_thresh: 0.999,
+                use_public_info_v2: true,
+                use_learned_belief: use_belief,
+                belief_final_temp: if use_belief { 0.8 } else { 0.0 },
+                belief_final_min_turn: 6,
+                belief_hand_beta: if use_belief { 0.4 } else { 0.0 },
+                s2_adaptive_worlds: use_s2,
+                s2_gap_lo: 0.08,
+                s2_gap_hi: 0.22,
+                s2_lo_mult: 0.70,
+                s2_hi_mult: 1.50,
+                ..MacroConfig::default()
+            };
+            let mut runner = SingleMacroRunner::new_with_knowledge(
+                s,
+                Some(&trackers[actor as usize]),
+                cfg,
+                20265599,
+                1,
+                256,
+                gd,
+            )
+            .unwrap();
+            let mut belief_batches = 0usize;
+            while let Some((peek_kind, peek_priv)) = runner.peek_next_batch() {
+                if peek_kind == MacroBatchKind::RootBelief {
+                    assert!(!peek_priv, "SingleMacroRunner RootBelief peek must report privileged=false!");
+                }
+                let (kind, batch) = runner.next_batch(gd).unwrap();
+                assert_eq!(kind, peek_kind);
+                let bs = batch.counts.len();
+                match kind {
+                    MacroBatchKind::PolicyOnly => {
+                        let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                        let mut logits = vec![0.0f32; tot];
+                        let mut off = 0usize;
+                        for (bi, &cnt_i) in batch.counts.iter().enumerate() {
+                            let cnt = cnt_i as usize;
+                            for oi in 0..cnt {
+                                logits[off + oi] = -0.05 * (oi as f32) + 0.01 * ((bi % 5) as f32);
+                            }
+                            off += cnt;
+                        }
+                        runner.submit_evals_full(&logits, &[], None, None, None, None, None, None, None, gd).unwrap();
+                    }
+                    MacroBatchKind::ValueOnly => {
+                        let vals: Vec<f32> = (0..bs)
+                            .map(|bi| {
+                                let sc_w = batch.scalars.len() / bs.max(1);
+                                let mut h = 0x9E37_79B9_7F4A_7C15u64;
+                                for &x in &batch.scalars[bi * sc_w..(bi + 1) * sc_w] {
+                                    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ (x.to_bits() as u64);
+                                }
+                                ((h & 0xFFFF) as f32 / 32768.0) - 1.0
+                            })
+                            .collect();
+                        runner.submit_evals_full(&[], &vals, None, None, None, None, None, None, None, gd).unwrap();
+                    }
+                    MacroBatchKind::RootBelief => {
+                        belief_batches += 1;
+                        // RootBelief MUST NEVER populate privileged tensors!
+                        assert!(
+                            batch.priv_sets.iter().all(|&x| x == 0)
+                                && batch.priv_positions.iter().all(|&x| x == 0.0)
+                                && batch.priv_scalars.iter().all(|&x| x == 0.0),
+                            "RootBelief batch must be strictly public-only (all priv tensors zero)!"
+                        );
+                        let mut bf = Vec::with_capacity(bs * 17);
+                        let mut bh = Vec::with_capacity(bs * 16);
+                        let sg = vec![s2_gap_val; bs];
+                        for _ in 0..bs {
+                            for j in 0..17 {
+                                bf.push(((j as f32) - 8.0) * 0.25);
+                            }
+                            for j in 0..16 {
+                                bh.push(if j % 2 == 0 { 0.4 } else { -0.2 });
+                            }
+                        }
+                        runner
+                            .submit_evals_full(&[], &[], None, None, None, Some(&bf), Some(&bh), Some(&sg), None, gd)
+                            .unwrap();
+                    }
+                    MacroBatchKind::PolicyAndValue => unreachable!(),
+                }
+            }
+            (runner.take_result_bundle(gd).unwrap().0, belief_batches)
+        };
+
+        // 1. Flags OFF: zero RootBelief batches!
+        let (r_off, nb_off) = run_one(&st, false, false, 0.15);
+        assert_eq!(nb_off, 0);
+        assert!(!r_off.root_belief_queried);
+        assert_eq!(r_off.belief_final_weighted_worlds, 0);
+        assert_eq!(r_off.belief_hand_weighted_worlds, 0);
+
+        // 2. Flags ON + 6-Zone Zero-Leak: real vs scrambled MUST be bit-identical!
+        let (r_lo, nb_lo) = run_one(&st, true, true, 0.02);
+        let (r_lo_scram, _) = run_one(&scram, true, true, 0.02);
+        assert_eq!(nb_lo, 1);
+        assert!(r_lo.root_belief_queried);
+        assert!(r_lo.belief_final_weighted_worlds > 0);
+        assert!(r_lo.belief_hand_weighted_worlds > 0);
+        assert_eq!(r_lo.chosen_idx, r_lo_scram.chosen_idx);
+        assert_eq!(r_lo.cand_scores, r_lo_scram.cand_scores);
+        assert_eq!(r_lo.s2_worlds_chosen, r_lo_scram.s2_worlds_chosen);
+
+        // 3. S2 Adaptive Worlds: high gap (0.30) MUST allocate strictly more worlds than low gap (0.02)!
+        let (r_hi, nb_hi) = run_one(&st, true, true, 0.30);
+        assert_eq!(nb_hi, 1);
+        assert!(
+            r_hi.s2_worlds_chosen > r_lo.s2_worlds_chosen,
+            "S2 high gap ({}) must allocate more worlds than low gap ({})",
+            r_hi.s2_worlds_chosen,
+            r_lo.s2_worlds_chosen
+        );
+    }
+
+    #[test]
+    fn v5_h2h_runner_e2e_with_root_belief_and_s2_adaptive_worlds() {
+        let gd = game_data();
+        let cfg_a = MacroConfig {
+            num_worlds: 8,
+            opening_worlds: 8,
+            endgame_worlds: 8,
+            horizon_turns: 2,
+            max_cands: 2,
+            skip_p1_thresh: 0.99,
+            turn_skip_p1_thresh: 0.99,
+            use_public_info_v2: true,
+            use_learned_belief: true,
+            belief_final_temp: 0.7,
+            belief_final_min_turn: 4,
+            belief_hand_beta: 0.3,
+            s2_adaptive_worlds: true,
+            s2_gap_lo: 0.08,
+            s2_gap_hi: 0.22,
+            s2_lo_mult: 0.75,
+            s2_hi_mult: 1.50,
+            ..MacroConfig::default()
+        };
+        let mut runner = MacroH2HRunner::new(
+            &[(20265588, 0)],
+            &[MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg_a),
+            UnifiedAgentSpec::Greedy {
+                v18_housing: true,
+                max_seats: 2,
+            },
+            20265588,
+            2,
+            256,
+            false,
+            gd,
+        );
+        let mut step_rng = GameRng::fast(20265588);
+        let mut root_belief_batches = 0usize;
+        while let Some((_pm, pk, ppriv)) = runner.peek_next_batch() {
+            if pk == MacroBatchKind::RootBelief {
+                assert!(!ppriv, "MacroH2HRunner RootBelief peek must report privileged=false!");
+            }
+            let (_mid, kind, batch) = runner.next_batch(gd).unwrap();
+            assert_eq!(kind, pk);
+            let bs = batch.counts.len();
+            match kind {
+                MacroBatchKind::RootBelief => {
+                    root_belief_batches += 1;
+                    assert!(
+                        batch.priv_sets.iter().all(|&x| x == 0)
+                            && batch.priv_positions.iter().all(|&x| x == 0.0)
+                            && batch.priv_scalars.iter().all(|&x| x == 0.0),
+                        "H2H RootBelief must be strictly public-only (all priv tensors zero)!"
+                    );
+                    let bf = vec![0.25f32; bs * 17];
+                    let bh = vec![0.15f32; bs * 16];
+                    let sg = vec![0.18f32; bs];
+                    runner
+                        .submit_evals_full(&[], &[], None, None, None, Some(&bf), Some(&bh), Some(&sg), None, gd)
+                        .unwrap();
+                }
+                MacroBatchKind::ValueOnly => {
+                    let vals = vec![0.05f32; bs];
+                    runner
+                        .submit_evals_full(&[], &vals, None, None, None, None, None, None, None, gd)
+                        .unwrap();
+                }
+                MacroBatchKind::PolicyOnly => {
+                    let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                    let logits: Vec<f32> = (0..tot)
+                        .map(|_| ((step_rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.4)
+                        .collect();
+                    runner
+                        .submit_evals_full(&logits, &[], None, None, None, None, None, None, None, gd)
+                        .unwrap();
+                }
+                MacroBatchKind::PolicyAndValue => unreachable!(),
+            }
+        }
+        assert!(runner.is_done(), "MacroH2HRunner must finish cleanly without stalling on NeedRootBelief!");
+        let res = runner.results(gd);
+        assert_eq!(res.len(), 1);
+        assert!(!res[0].truncated, "H2H game with RootBelief must complete with truncated=false!");
+        let tel = runner.telemetry();
+        assert!(root_belief_batches > 0);
+        assert!(tel.root_belief_queries > 0);
+        assert!(tel.belief_final_weighted_worlds > 0);
+        assert!(tel.belief_hand_weighted_worlds > 0);
+        assert!(tel.s2_worlds_sum > 0);
+    }
+    #[test]
+    fn v6_h2h_runner_e2e_with_pub_history_and_opp_intent_bias() {
+        let gd = game_data();
+        let cfg_a = MacroConfig {
+            num_worlds: 8,
+            opening_worlds: 8,
+            endgame_worlds: 8,
+            horizon_turns: 4,
+            max_cands: 2,
+            opp_reply_cands: 2,
+            opp_reply_p_thresh: 0.99,
+            skip_p1_thresh: 0.99,
+            turn_skip_p1_thresh: 0.99,
+            use_public_info_v2: true,
+            use_learned_belief: true,
+            belief_final_temp: 0.7,
+            belief_final_min_turn: 4,
+            belief_hand_beta: 0.3,
+            opp_intent_beta: 0.35,
+            ..MacroConfig::default()
+        };
+        let mut runner = MacroH2HRunner::new(
+            &[(20266301, 0)],
+            &[MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg_a),
+            UnifiedAgentSpec::Greedy {
+                v18_housing: true,
+                max_seats: 2,
+            },
+            20266301,
+            2,
+            256,
+            false,
+            gd,
+        );
+        let mut step_rng = GameRng::fast(20266301);
+        let mut saw_nonzero_pub_hist = false;
+        while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+            let bs = batch.counts.len();
+            match kind {
+                MacroBatchKind::RootBelief => {
+                    let ph = runner.last_root_belief_history();
+                    assert_eq!(ph.len(), bs * PUB_HISTORY_DIM);
+                    assert!(ph.iter().all(|x| x.is_finite()));
+                    if ph.iter().any(|&x| x != 0.0) {
+                        saw_nonzero_pub_hist = true;
+                    }
+                    let bf = vec![0.2f32; bs * 17];
+                    let bh = vec![0.1f32; bs * 16];
+                    let mut oi = Vec::with_capacity(bs * 5);
+                    for _ in 0..bs {
+                        oi.extend_from_slice(&[0.8, -0.4, 0.2, 0.5, -0.3]);
+                    }
+                    runner
+                        .submit_evals_full(
+                            &[],
+                            &[],
+                            None,
+                            None,
+                            None,
+                            Some(&bf),
+                            Some(&bh),
+                            None,
+                            Some(&oi),
+                            gd,
+                        )
+                        .unwrap();
+                }
+                MacroBatchKind::ValueOnly => {
+                    let vals = vec![0.05f32; bs];
+                    runner
+                        .submit_evals_full(&[], &vals, None, None, None, None, None, None, None, gd)
+                        .unwrap();
+                }
+                MacroBatchKind::PolicyOnly => {
+                    let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                    let logits: Vec<f32> = (0..tot)
+                        .map(|_| ((step_rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.25)
+                        .collect();
+                    runner
+                        .submit_evals_full(
+                            &logits,
+                            &[],
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            gd,
+                        )
+                        .unwrap();
+                }
+                MacroBatchKind::PolicyAndValue => unreachable!(),
+            }
+        }
+        assert!(runner.is_done());
+        let res = runner.results(gd);
+        assert_eq!(res.len(), 1);
+        assert!(!res[0].truncated, "Plan 1 H2H game must finish without truncation!");
+        let tel = runner.telemetry();
+        assert!(saw_nonzero_pub_hist, "MacroH2HRunner must populate non-zero pub_history during game");
+        assert!(tel.root_belief_queries > 0);
+        assert!(
+            tel.opp_intent_biased_replies > 0,
+            "expected opp_intent_beta=0.35 to bias ply-2 opponent Turn replies, got 0"
+        );
+    }
+    #[test]
+    fn v6_plan2_plan3_default_off_bit_exact_parity() {
+        let gd = game_data();
+        let cfg_a = MacroConfig {
+            num_worlds: 4,
+            opening_worlds: 4,
+            endgame_worlds: 4,
+            horizon_turns: 4,
+            max_cands: 3,
+            frame_scope: 0,
+            opp_reply_cands: 0,
+            skip_p1_thresh: 0.90,
+            turn_skip_p1_thresh: 0.90,
+            use_public_info_v2: true,
+            ..MacroConfig::default()
+        };
+        let run_one = |export_cfg: MacroExportConfig| {
+            let mut runner = MacroH2HRunner::new_with_maps_and_export(
+                &[(20267001, 0)],
+                &[MapId::Map0],
+                &[],
+                UnifiedAgentSpec::Macro(cfg_a),
+                UnifiedAgentSpec::Greedy {
+                    v18_housing: true,
+                    max_seats: 2,
+                },
+                20267001,
+                2,
+                256,
+                false,
+                export_cfg,
+                gd,
+            );
+            let mut rng = GameRng::fast(20267001);
+            while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+                let bs = batch.counts.len();
+                match kind {
+                    MacroBatchKind::ValueOnly => {
+                        let vals: Vec<f32> = (0..bs)
+                            .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.4)
+                            .collect();
+                        runner
+                            .submit_evals_full(&[], &vals, None, None, None, None, None, None, None, gd)
+                            .unwrap();
+                    }
+                    MacroBatchKind::PolicyOnly => {
+                        let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                        let logits: Vec<f32> = (0..tot)
+                            .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 1.2)
+                            .collect();
+                        runner
+                            .submit_evals_full(
+                                &logits, &[], None, None, None, None, None, None, None, gd,
+                            )
+                            .unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            assert_eq!(runner.exit_sample_count(), 0);
+            assert_eq!(runner.sibling_pair_count(), 0);
+            let res = runner.results(gd);
+            let tel = runner.telemetry();
+            (res[0].scores.clone(), res[0].decisions, tel.searches_a, tel.overrides_a)
+        };
+        let r_def = run_one(MacroExportConfig::default());
+        let r_off = run_one(MacroExportConfig {
+            record_exit: false,
+            record_sibling_leaves: false,
+            ..MacroExportConfig::default()
+        });
+        assert_eq!(r_def, r_off);
+    }
+
+    #[test]
+    fn v6_plan2_exit_exporter_strategic_only_confirmation_and_outcomes() {
+        let gd = game_data();
+        // Low skip threshold on some frames (to guarantee both searched=1 and confirmation searched=0!)
+        let cfg_m0b = MacroConfig {
+            num_worlds: 4,
+            opening_worlds: 4,
+            endgame_worlds: 4,
+            horizon_turns: 4,
+            max_cands: 3,
+            frame_scope: 1, // searches non-strategic frames too, proving exporter STILL filters strictly strategic!
+            opp_reply_cands: 0,
+            skip_p1_thresh: 0.45,
+            turn_skip_p1_thresh: 0.45,
+            use_public_info_v2: true,
+            ..MacroConfig::default()
+        };
+        let export_cfg = MacroExportConfig {
+            record_exit: true,
+            exit_seat_mask: 0b11,
+            exit_max_samples: 65536,
+            record_sibling_leaves: false,
+            ..MacroExportConfig::default()
+        };
+        let mut runner = MacroH2HRunner::new_with_maps_and_export(
+            &[(20267002, 0), (20267003, 1)],
+            &[MapId::Map0],
+            &[],
+            UnifiedAgentSpec::Macro(cfg_m0b),
+            UnifiedAgentSpec::Macro(cfg_m0b),
+            20267002,
+            2,
+            256,
+            false,
+            export_cfg,
+            gd,
+        );
+        let mut rng = GameRng::fast(20267002);
+        let mut step_ctr = 0usize;
+        while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+            step_ctr += 1;
+            let bs = batch.counts.len();
+            match kind {
+                MacroBatchKind::ValueOnly => {
+                    let vals: Vec<f32> = (0..bs)
+                        .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.5)
+                        .collect();
+                    runner
+                        .submit_evals_full(&[], &vals, None, None, None, None, None, None, None, gd)
+                        .unwrap();
+                }
+                MacroBatchKind::PolicyOnly => {
+                    let mut logits = Vec::new();
+                    for &c in &batch.counts {
+                        let cu = c as usize;
+                        // Alternate confident (triggers confirmation skip!) and flat (triggers search!)
+                        if step_ctr.is_multiple_of(3) && cu >= 2 {
+                            logits.push(4.0f32);
+                            logits.extend(std::iter::repeat_n(0.0f32, cu - 1));
+                        } else {
+                            for _ in 0..cu {
+                                logits.push(((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.3);
+                            }
+                        }
+                    }
+                    runner
+                        .submit_evals_full(
+                            &logits, &[], None, None, None, None, None, None, None, gd,
+                        )
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert!(runner.is_done());
+        let res = runner.results(gd);
+        assert!(res.iter().all(|r| !r.truncated));
+        let cnt = runner.exit_sample_count();
+        assert!(cnt > 30, "expected >30 ExIt samples across 2 both-sided games, got {cnt}");
+
+        let drained = runner.drain_exit_batch(None, gd);
+        assert_eq!(runner.exit_sample_count(), 0);
+        assert_eq!(drained.batch_size, cnt);
+        assert!(!drained.enc_cfg.privileged, "ExIt batch MUST be strictly public (privileged=false)!");
+        assert!(drained.scalars.iter().all(|x| x.is_finite()));
+        assert!(drained.frame_kind.iter().all(|&f| f <= 4));
+        let n_searched = drained.was_searched.iter().filter(|&&w| w == 1).count();
+        let n_confirm = drained.was_searched.iter().filter(|&&w| w == 0).count();
+        assert!(n_searched > 5, "expected searched samples, got {n_searched}");
+        assert!(n_confirm > 5, "expected confirmation (was_searched=0) samples, got {n_confirm}");
+
+        // Validate flat cand_mask / cand_q / prior_prob alignment & backfilled outcomes
+        let mut off = 0usize;
+        for i in 0..drained.batch_size {
+            let c = drained.counts[i] as usize;
+            assert!(c > 1);
+            let p_sum: f32 = drained.prior_prob[off..off + c].iter().sum();
+            assert!((p_sum - 1.0).abs() < 1e-3, "prior_prob must sum to 1, got {p_sum}");
+            let m_sum: usize = drained.cand_mask[off..off + c]
+                .iter()
+                .map(|&m| m as usize)
+                .sum();
+            if drained.was_searched[i] == 1 {
+                assert!(m_sum >= 2, "searched frame must have >=2 cand_mask entries");
+                for j in off..off + c {
+                    if drained.cand_mask[j] == 1 {
+                        assert!(drained.cand_q[j].is_finite());
+                    } else {
+                        assert!(drained.cand_q[j].is_nan());
+                    }
+                }
+            } else {
+                assert_eq!(m_sum, 0, "confirmation frame must have 0 cand_mask entries");
+                assert_eq!(drained.was_override[i], 0);
+                assert_eq!(drained.chosen_idx[i], drained.greedy_idx[i]);
+                assert!(drained.cand_q[off..off + c].iter().all(|x| x.is_nan()));
+            }
+            assert!(drained.outcome_win[i].is_finite());
+            assert!(drained.outcome_mgn[i].is_finite());
+            assert!(drained.game_id[i] == 0 || drained.game_id[i] == 1);
+            off += c;
+        }
+        assert_eq!(off, drained.total_options);
+    }
+
+    #[test]
+    fn v6_plan3_sibling_leaves_paired_crn_sign_and_privileged_tensors() {
+        let gd = game_data();
+        let cfg_fast = MacroConfig {
+            num_worlds: 6,
+            opening_worlds: 6,
+            endgame_worlds: 6,
+            horizon_turns: 8,
+            traj_val_turn: 4,
+            traj_val_weight: 0.35,
+            max_cands: 4,
+            opp_reply_cands: 2,
+            opp_reply_p_thresh: 0.99,
+            skip_p1_thresh: 0.99,
+            turn_skip_p1_thresh: 0.99,
+            use_public_info_v2: true,
+            ..MacroConfig::default()
+        };
+        let export_cfg = MacroExportConfig {
+            record_exit: false,
+            record_sibling_leaves: true,
+            sibling_seat_mask: 0b01,
+            sibling_max_pairs_per_search: 2,
+            sibling_max_worlds_per_pair: 2,
+            sibling_max_pairs: 200, // also exercises hard memory cap!
+            ..MacroExportConfig::default()
+        };
+        let mut runner = MacroH2HRunner::new_with_maps_and_export(
+            &[(20267004, 0)],
+            &[MapId::Map0],
+            &[],
+            UnifiedAgentSpec::Macro(cfg_fast),
+            UnifiedAgentSpec::Greedy {
+                v18_housing: true,
+                max_seats: 2,
+            },
+            20267004,
+            2,
+            256,
+            false,
+            export_cfg,
+            gd,
+        );
+        let mut rng = GameRng::fast(20267004);
+        while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+            let bs = batch.counts.len();
+            match kind {
+                MacroBatchKind::ValueOnly => {
+                    // Use non-constant leaf values so distinct candidates get |q_a - q_b| >= 0.015
+                    let vals: Vec<f32> = (0..bs)
+                        .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.6)
+                        .collect();
+                    runner
+                        .submit_evals_full(&[], &vals, None, None, None, None, None, None, None, gd)
+                        .unwrap();
+                }
+                MacroBatchKind::PolicyOnly => {
+                    let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                    let logits: Vec<f32> = (0..tot)
+                        .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.25)
+                        .collect();
+                    runner
+                        .submit_evals_full(
+                            &logits, &[], None, None, None, None, None, None, None, gd,
+                        )
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert!(runner.is_done());
+        let p_cnt = runner.sibling_pair_count();
+        assert!(p_cnt > 10 && p_cnt <= 200, "expected 10 < pairs <= 200 cap, got {p_cnt}");
+
+        let drained = runner.drain_sibling_pairs(None, gd);
+        assert_eq!(runner.sibling_pair_count(), 0);
+        assert_eq!(drained.num_pairs, p_cnt);
+        assert!(drained.enc_cfg.privileged, "sibling leaves MUST be encoded privileged=true!");
+        assert_eq!(drained.leaf_a_packed_card_ids.len(), p_cnt * drained.pack_len);
+        assert_eq!(drained.leaf_b_packed_card_ids.len(), p_cnt * drained.pack_len);
+        assert_eq!(drained.leaf_a_priv_sets.len(), p_cnt * EV::PRIV_SLOTS);
+        assert_eq!(drained.leaf_b_priv_sets.len(), p_cnt * EV::PRIV_SLOTS);
+        assert!(drained.leaf_a_scalars.iter().all(|x| x.is_finite()));
+        assert!(drained.leaf_b_scalars.iter().all(|x| x.is_finite()));
+        assert!(drained.leaf_a_priv_scalars.iter().all(|x| x.is_finite()));
+        assert!(drained.leaf_b_priv_scalars.iter().all(|x| x.is_finite()));
+        for i in 0..p_cnt {
+            assert!(
+                drained.q_a[i] - drained.q_b[i] >= 0.015 - 1e-6,
+                "pair {i}: expected q_a - q_b >= 0.015, got {} - {}",
+                drained.q_a[i],
+                drained.q_b[i]
+            );
+            assert!(drained.v_base_a[i].is_finite() && drained.v_base_b[i].is_finite());
+            assert!(drained.sign_a[i] == 1.0 || drained.sign_a[i] == -1.0);
+            assert!(drained.sign_b[i] == 1.0 || drained.sign_b[i] == -1.0);
+            assert!(drained.world_id[i] < 4);
+            assert!(drained.n_common_worlds[i] >= 1);
+            assert_eq!(drained.game_id[i], 0);
+            assert_eq!(drained.deal_seed[i], 20267004);
+        }
+    }
+    #[test]
+    fn v6_m11_m12_m13_m2_default_off_exact_parity() {
+        let gd = game_data();
+        let cfg = MacroConfig {
+            num_worlds: 4,
+            opening_worlds: 4,
+            endgame_worlds: 4,
+            horizon_turns: 4,
+            max_cands: 3,
+            frame_scope: 0,
+            opp_reply_cands: 0,
+            skip_p1_thresh: 0.90,
+            turn_skip_p1_thresh: 0.90,
+            use_public_info_v2: true,
+            ..MacroConfig::default()
+        };
+        let mut runner = MacroH2HRunner::new(
+            &[(20268001, 0)],
+            &[MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg),
+            UnifiedAgentSpec::Greedy {
+                v18_housing: true,
+                max_seats: 2,
+            },
+            20268001,
+            2,
+            256,
+            false,
+            gd,
+        );
+        let mut rng = GameRng::fast(20268001);
+        while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+            let bs = batch.counts.len();
+            match kind {
+                MacroBatchKind::ValueOnly => {
+                    let vals: Vec<f32> = (0..bs)
+                        .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.4)
+                        .collect();
+                    runner
+                        .submit_evals_full(&[], &vals, None, None, None, None, None, None, None, gd)
+                        .unwrap();
+                }
+                MacroBatchKind::PolicyOnly => {
+                    let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                    let logits: Vec<f32> = (0..tot)
+                        .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.8)
+                        .collect();
+                    runner
+                        .submit_evals_full(
+                            &logits, &[], None, None, None, None, None, None, None, gd,
+                        )
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert!(runner.is_done());
+        let tel = runner.telemetry();
+        assert_eq!(tel.v6_setup_funnels, 0);
+        assert_eq!(tel.v6_action_draft_full_expansions, 0);
+        assert_eq!(tel.v6_endgame_beam_decisions, 0);
+        assert_eq!(tel.v6_endgame_beam_nodes, 0);
+        assert_eq!(tel.v6_endgame_beam_terminals, 0);
+        assert_eq!(tel.v6_cond_deepen_triggers, 0);
+        assert_eq!(runner.vsearch_sample_count(), 0);
+    }
+
+    #[test]
+    fn v6_m11_m12_m13_h2h_triggers_and_zero_truncation() {
+        let gd = game_data();
+        let cfg_v6 = MacroConfig {
+            num_worlds: 4,
+            opening_worlds: 4,
+            endgame_worlds: 4,
+            horizon_turns: 4,
+            max_cands: 3,
+            frame_scope: 1,
+            opp_reply_cands: 2,
+            opp_reply_p_thresh: 0.99,
+            skip_p1_thresh: 0.99,
+            turn_skip_p1_thresh: 0.99,
+            use_public_info_v2: true,
+            v6_setup_funnel: true,
+            v6_setup_stage1_cands: 8,
+            v6_setup_stage1_worlds: 2,
+            v6_setup_stage1_horizon: 4,
+            v6_setup_stage2_cands: 3,
+            v6_setup_stage2_horizon: 6,
+            v6_expand_all_action_draft: true,
+            v6_endgame_beam: true,
+            v6_endgame_vp_trigger: -24,
+            v6_endgame_beam_depth: 3,
+            v6_endgame_beam_width: 2,
+            v6_endgame_worlds: 4,
+            v6_endgame_max_nodes: 64,
+            v6_cond_deepen: true,
+            v6_cond_deepen_margin: 0.50,
+            v6_cond_deepen_t_thresh: 2.5,
+            v6_cond_deepen_top_k: 2,
+            v6_cond_deepen_worlds: 2,
+            v6_cond_deepen_opp_sub_fork: true,
+            v6_cond_deepen_me_next: 2,
+            v6_cond_deepen_me_sub_fork: true,
+            ..MacroConfig::default()
+        };
+        let mut runner = MacroH2HRunner::new(
+            &[(20268002, 0)],
+            &[MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg_v6),
+            UnifiedAgentSpec::Greedy {
+                v18_housing: true,
+                max_seats: 2,
+            },
+            20268002,
+            2,
+            256,
+            false,
+            gd,
+        );
+        let mut rng = GameRng::fast(20268002);
+        while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+            let bs = batch.counts.len();
+            match kind {
+                MacroBatchKind::ValueOnly => {
+                    let vals: Vec<f32> = (0..bs)
+                        .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.4)
+                        .collect();
+                    runner
+                        .submit_evals_full(&[], &vals, None, None, None, None, None, None, None, gd)
+                        .unwrap();
+                }
+                MacroBatchKind::PolicyOnly => {
+                    let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                    let logits: Vec<f32> = (0..tot)
+                        .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.25)
+                        .collect();
+                    runner
+                        .submit_evals_full(
+                            &logits, &[], None, None, None, None, None, None, None, gd,
+                        )
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert!(runner.is_done());
+        let res = runner.results(gd);
+        assert!(!res[0].truncated, "M1 v6 combined game must finish cleanly without truncation");
+        let tel = runner.telemetry();
+        assert!(tel.v6_setup_funnels > 0, "expected M1.1 setup funnel triggers");
+        assert!(
+            tel.v6_action_draft_full_expansions > 0,
+            "expected M1.1 action_draft full expansion triggers"
+        );
+        assert!(tel.v6_endgame_beam_decisions > 0, "expected M1.2 endgame beam decisions");
+        assert!(tel.v6_endgame_beam_nodes > 0, "expected M1.2 endgame beam nodes");
+        assert!(tel.v6_cond_deepen_triggers > 0, "expected M1.3 cond_deepen triggers");
+    }
+
+    #[test]
+    fn v6_m12_endgame_beam_zero_leak_all_6_hidden_zones() {
+        let gd = game_data();
+        let mut st = engine::new_game(20268003, gd, false);
+        for _ in 0..80 {
+            if st.over {
+                break;
+            }
+            let opts = engine::legal_options(&st, gd);
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) && opts.len() >= 2 {
+                break;
+            }
+            engine::step_trusted(&mut st, &opts[0], gd);
+        }
+        assert!(matches!(st.stack.last(), Some(Frame::Turn { .. })));
+        // Push both players near crossing (cons=15 -> target=78, appeal=72 -> vp=-6 >= -20)
+        st.players[0].conservation = 15;
+        st.players[0].appeal = 72;
+        st.players[1].conservation = 15;
+        st.players[1].appeal = 70;
+        let actor = engine::to_move(&st);
+        let mut scrambled = scramble_opp_hidden(&st, actor);
+        // Also rotate remaining final_deck & deck tail for full 6-zone adversarial scramble
+        if scrambled.deck.len() >= 4 {
+            scrambled.deck.rotate_left(2);
+        }
+        if scrambled.final_deck.len() >= 2 {
+            scrambled.final_deck.rotate_left(1);
+        }
+
+        let cfg = MacroConfig {
+            num_worlds: 4,
+            max_cands: 3,
+            skip_p1_thresh: 0.99,
+            endgame_skip_p1_thresh: 0.99,
+            use_public_info_v2: false,
+            v6_endgame_beam: true,
+            v6_endgame_vp_trigger: -20,
+            v6_endgame_beam_depth: 3,
+            v6_endgame_beam_width: 2,
+            v6_endgame_worlds: 4,
+            v6_endgame_max_nodes: 48,
+            ..MacroConfig::default()
+        };
+        let run_beam = |state: &GameState| {
+            let mut r = SingleMacroRunner::new(state, cfg, 77777, 1, 256, gd).unwrap();
+            while let Some((kind, batch)) = r.next_batch(gd) {
+                let bs = batch.counts.len();
+                match kind {
+                    MacroBatchKind::PolicyOnly => {
+                        let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                        let mut logits = Vec::with_capacity(tot);
+                        for i in 0..tot {
+                            logits.push(((i % 7) as f32 - 3.0) * 0.12);
+                        }
+                        r.submit_evals_full(
+                            &logits, &[], None, None, None, None, None, None, None, gd,
+                        )
+                        .unwrap();
+                    }
+                    MacroBatchKind::ValueOnly => {
+                        let mut vals = Vec::with_capacity(bs);
+                        for i in 0..bs {
+                            let h: f32 = batch.priv_scalars[i * EV::PRIV_SCALARS]
+                                + batch.scalars[i * batch.config.total_scalars()];
+                            vals.push((h * 0.05).tanh());
+                        }
+                        r.submit_evals_full(
+                            &[], &vals, None, None, None, None, None, None, None, gd,
+                        )
+                        .unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            r.take_result_bundle(gd).unwrap().0
+        };
+        let r1 = run_beam(&st);
+        let r2 = run_beam(&scrambled);
+        assert_eq!(r1.v6_endgame_beam_decisions, 1);
+        assert!(r1.v6_endgame_beam_nodes > 0);
+        assert_eq!(r1.chosen_idx, r2.chosen_idx, "M1.2 beam leaked hidden zones!");
+        assert_eq!(r1.cand_scores, r2.cand_scores, "M1.2 beam cand_scores leaked!");
+        assert_eq!(r1.v6_endgame_beam_nodes, r2.v6_endgame_beam_nodes);
+        assert_eq!(r1.v6_endgame_beam_terminals, r2.v6_endgame_beam_terminals);
+    }
+
+    #[test]
+    fn v6_m2_vsearch_traj_exporter_exact_outcomes_and_cap() {
+        let gd = game_data();
+        let cfg_a = MacroConfig {
+            num_worlds: 4,
+            opening_worlds: 4,
+            endgame_worlds: 4,
+            horizon_turns: 4,
+            max_cands: 2,
+            frame_scope: 0,
+            opp_reply_cands: 0,
+            skip_p1_thresh: 0.90,
+            turn_skip_p1_thresh: 0.90,
+            use_public_info_v2: true,
+            ..MacroConfig::default()
+        };
+        let export_cfg = MacroExportConfig {
+            record_vsearch_traj: true,
+            vsearch_seat_mask: 0b11, // both Macro Seat A AND Greedy Seat B!
+            vsearch_max_samples: 65536,
+            vsearch_sample_stride: 1,
+            ..MacroExportConfig::default()
+        };
+        let mut runner = MacroH2HRunner::new_with_maps_and_export(
+            &[(20268004, 0), (20268005, 1)],
+            &[MapId::Map0],
+            &[],
+            UnifiedAgentSpec::Macro(cfg_a),
+            UnifiedAgentSpec::Greedy {
+                v18_housing: true,
+                max_seats: 2,
+            },
+            20268004,
+            2,
+            256,
+            false,
+            export_cfg,
+            gd,
+        );
+        let mut rng = GameRng::fast(20268004);
+        while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+            let bs = batch.counts.len();
+            match kind {
+                MacroBatchKind::ValueOnly => {
+                    let vals: Vec<f32> = (0..bs)
+                        .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.5)
+                        .collect();
+                    runner
+                        .submit_evals_full(&[], &vals, None, None, None, None, None, None, None, gd)
+                        .unwrap();
+                }
+                MacroBatchKind::PolicyOnly => {
+                    let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                    let logits: Vec<f32> = (0..tot)
+                        .map(|_| ((rng.randrange(1000) as f32) / 500.0 - 1.0) * 0.4)
+                        .collect();
+                    runner
+                        .submit_evals_full(
+                            &logits, &[], None, None, None, None, None, None, None, gd,
+                        )
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert!(runner.is_done());
+        let res = runner.results(gd);
+        assert!(res.iter().all(|r| !r.truncated));
+        let cnt = runner.vsearch_sample_count();
+        assert!(cnt > 30, "expected >30 M2 vsearch samples, got {cnt}");
+
+        let drained = runner.drain_vsearch_batch(None, gd);
+        assert_eq!(runner.vsearch_sample_count(), 0);
+        assert_eq!(drained.batch_size, cnt);
+        assert!(drained.enc_cfg.privileged);
+        assert!(drained.scalars.iter().all(|x| x.is_finite()));
+        assert!(drained.priv_scalars.iter().all(|x| x.is_finite()));
+
+        let mut saw_m0 = false;
+        let mut saw_m1 = false;
+        for i in 0..cnt {
+            let gid = drained.game_id[i] as usize;
+            let seat = drained.seat[i] as usize;
+            assert_eq!(drained.z_win[i], res[gid].outcomes[seat]);
+            assert_eq!(drained.z_margin[i], res[gid].margins[seat]);
+            assert!(drained.rem_turns[i] >= 0.0 && drained.rem_turns[i].is_finite());
+            assert!(drained.rem_breaks[i] >= 0.0 && drained.rem_breaks[i].is_finite());
+            assert!(drained.dq_search[i].is_finite());
+            if drained.model_id[i] == 0 {
+                saw_m0 = true;
+            } else {
+                saw_m1 = true;
+            }
+        }
+        assert!(saw_m0 && saw_m1, "expected samples from both Macro(0) and Greedy(1) seats");
+    }
+}

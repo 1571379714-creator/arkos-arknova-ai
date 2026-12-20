@@ -27,6 +27,7 @@ runs/
 **/runs/
 experiments/
 **/experiments/
+py_ext/
 py_pkg/
 pylibs/
 .backups/
@@ -35,7 +36,7 @@ pylibs/
 .coop_locks/
 
 # Local Web UI build artifacts & downloaded models
-models/
+/models/
 web-18793/bin/
 web-18793/web_build/
 web-18793/saves/

@@ -1422,6 +1422,15 @@ pub fn expedition_apply(state: &mut GameState, option: &ActionKey, data: &GameDa
             let pouched = pl.pop_pouch_cards(cid);
             state.discard.extend_from_slice(&pouched);
             pl.remove_card_token(cid);
+            if !pouched.is_empty() {
+                crate::public_events::emit_if(state.probing_venom, || {
+                    crate::public_events::PublicEvent::PouchRelease {
+                        player: p,
+                        source: cid,
+                        cards: pouched.to_vec(),
+                    }
+                });
+            }
             E::gain(
                 state,
                 p,
@@ -1661,6 +1670,13 @@ pub fn ab_pouch_apply(state: &mut GameState, option: &ActionKey, data: &GameData
         let pos = hand.iter().position(|&c| c == cid).unwrap();
         hand.remove(pos);
         state.players[p as usize].tucked.push(cid);
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::PouchTuck {
+                player: p,
+                source: None,
+                count: 1,
+            }
+        });
         E::gain(
             state,
             p,
