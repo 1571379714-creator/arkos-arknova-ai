@@ -4,8 +4,6 @@
 
 来源：[Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)，作者与维护者 Ender-Wiggin2019，前身参考 Simeon Simeonov 的卡牌站。固定版本 `6f67a11b9a038d75bb327cd1abfe20165d6c0055`。
 
-授权依据：2026-10-11，项目用户明确告知“我们的这个项目已经获准复用了”。本项目按此确认接入；这不表示上游全部素材被重新许可为公共领域或任意开源用途。游戏美术及商标权利归各自权利人。
-
 引入 297 个卡面素材文件，逐文件原路径、Git blob 校验值及 SHA-256 记录于 `third-party/ender/asset-manifest.json`。图片原字节保留；运行时按卡号选取、裁切图集、缩放，并叠加现有中文摘要与实时数值。没有导入上游的 BGA 页面逻辑、私有源码或账号服务。默认自绘；用户可在顶栏选择参考站卡面。素材随本程序本地提供，游玩时不请求上游网站。
 
 2026-10-12另整理109个文件，涵盖地图、组件、奖励、字体、中英文描述和只读数据参考。清单见 `third-party/ender/material-manifest.json`，保留原字节的文件位于 `web/static/reference-materials/`。本项目生成的 `catalog.html`、`catalog.json`、`descriptions.zh-CN.json`与上游文件分开记录，不冒充上游原作。语言规范化差异见 `description-normalization.json`；没有根据上游说明重新定义结算规则。
