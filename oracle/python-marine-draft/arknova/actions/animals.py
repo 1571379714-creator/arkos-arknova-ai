@@ -59,18 +59,23 @@ def housings(player, card_id):
                     ] or [b.id for b in player.zoo.buildings if b.kind == "enclosure" and b.occupied]
                     found.extend((bid, 0) for bid in occ)
             else:
-                for b in player.zoo.buildings:
-                    if (b.kind == "enclosure" and b.occupied and enclosure_capacity(player, b) >= flock and _terrain_ok(player, b, enc)
-                            and any(home == b.id and "herbivore" in cards.player_card(player, other)["tags"]
-                                    for other, (home, _) in player.housing.items())):
-                        found.append((b.id, 0))
+                if any(cards.player_card(player, other).get("type") == "animal"
+                       and "herbivore" in cards.player_card(player, other).get("tags", ())
+                       and (cards.player_card(player, other).get("size") or 0) >= flock
+                       for other in player.zoo_cards):
+                    occ = [
+                        b.id for b in player.zoo.buildings
+                        if b.kind == "enclosure" and b.occupied and enclosure_capacity(player, b) >= flock
+                        and _terrain_ok(player, b, enc)
+                    ] or [b.id for b in player.zoo.buildings if b.kind == "enclosure" and b.occupied]
+                    found.extend((bid, 0) for bid in occ)
     for entry in c.get("accommodations", enc.get("special", ())):
         kind = SPECIAL_KINDS.get(entry["type"])
         if kind is None:
             continue
         capacity = entry.get("capacity", entry.get("size"))
         for b in player.zoo.buildings:
-            limit = 7 if player.ruleset == "marine" and b.kind == "reptile_house" else b.size
+            limit = b.size
             if b.kind == kind and limit - b.used >= capacity and _terrain_ok(player, b, enc):
                 found.append((b.id, capacity))
     return found
@@ -88,7 +93,7 @@ def _plays(state, p, small_only=False, context=None):
     sources = [(("play", c), c, 0) for c in player.hand]
     upgraded = E.is_upgraded(state, p, "animals") if context is None else context["upgraded"]
     variant = (context["variant"] if context is not None and not small_only else 0)
-    if upgraded and not (state.ruleset == "marine" and small_only):
+    if upgraded and not small_only:
         sources += [(("play_display", i), state.display[i], i + 1) for i in E.cards_in_range(state, p)]
     plays = []
     for key, c, extra in sources:
@@ -223,8 +228,7 @@ def start(state, p, strength):
 
 
 def _small_in_display(state, p):
-    slots = ((i for i, c in enumerate(state.display) if c is not None)
-             if state.ruleset == "marine" else E.cards_in_range(state, p))
+    slots = (i for i, c in enumerate(state.display) if c is not None)
     return [i for i in slots
             if cards.opening_card(state, state.display[i])["type"] == "animal"
             and cards.opening_card(state, state.display[i])["size"] <= 2]

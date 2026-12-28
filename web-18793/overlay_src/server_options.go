@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 )
 
 func (s *Server) setupPreview(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +93,21 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		sendError(w, 400, err)
 		return
+	}
+	if pol == "go-u180" && (s.u180Eligible == nil || s.u180Advisor == nil) {
+		sendError(w, 400, errors.New("当前后端未安装 go-u180 适配器，请改用 go-h 或 Python 引擎"))
+		return
+	}
+	if in.BotBudget != nil && strings.TrimSpace(*in.BotBudget) != "" && !isValidBotBudget(*in.BotBudget) {
+		sendError(w, 400, errors.New("无效的 AI 思考深度 botBudget 参数"))
+		return
+	}
+	if in.BotCompute != nil {
+		compRaw := strings.ToLower(strings.TrimSpace(*in.BotCompute))
+		if compRaw != "" && compRaw != "gpu" && compRaw != "cpu" {
+			sendError(w, 400, errors.New("AI 算力模式仅支持 gpu 或 cpu"))
+			return
+		}
 	}
 	o, err := game.NormalizeOptions(in.Options, capacity)
 	if err != nil {
@@ -182,6 +198,13 @@ func (s *Server) pickMap(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		sendError(w, 400, err)
 		return
+	}
+	// RT-31: Also validate Python engine constraints on pickMap.
+	if normalizedRoomEngine(room.Engine) == "python" {
+		if err = validatePythonOptions(o, room.Capacity); err != nil {
+			sendError(w, 400, err)
+			return
+		}
 	}
 	old := room.Options
 	room.Options = o

@@ -2,6 +2,7 @@
  import BuildingChoice from './BuildingChoice.svelte';
  import type {Hex,Player} from './types';
  import {label} from './types';
+ import {locale,t} from './i18n';
  type Tile=Player['enclosures'][number];
  export let enclosures:Tile[]=[];
  export let busy=false;
@@ -30,17 +31,17 @@
  function reset(){chosen=[];placing=false;moves=[];active=0;origin=null;hoverOrigin=null}
 </script>
 
-<div class="reconstruction-choice" aria-label="重建建筑搬迁">
+<div class="reconstruction-choice" aria-label={t($locale,'重建建筑搬迁','Reconstruction Relocation')}>
  {#if !placing}
-  <p>选择至多3栋建筑，也可直接点地图上的建筑。</p>
-  <div class="tiles">{#each enclosures as b}<BuildingChoice kind={b.kind} cells={b.cells} caption={`${b.id}号 · ${b.cells.length}格`} active={chosen.includes(b.id)} disabled={busy||!chosen.includes(b.id)&&chosen.length===3} onclick={()=>pickBuilding(b.id)}/>{/each}</div>
-  <div class="buttons"><button class="primary" disabled={busy||!chosen.length} on:click={start}>开始摆放 · {chosen.length}/3</button><button disabled={busy} on:click={()=>onsubmit({kind:'choice',choice:'skip'})}>跳过搬迁</button></div>
+  <p>{t($locale,'选择至多3栋建筑，也可直接点地图上的建筑。','Select up to 3 buildings (or click them directly on the map).')}</p>
+  <div class="tiles">{#each enclosures as b}<BuildingChoice kind={b.kind} cells={b.cells} caption={t($locale,`${b.id}号 · ${b.cells.length}格`,`#${b.id} · ${b.cells.length} hex`)} active={chosen.includes(b.id)} disabled={busy||!chosen.includes(b.id)&&chosen.length===3} onclick={()=>pickBuilding(b.id)}/>{/each}</div>
+  <div class="buttons"><button class="primary" disabled={busy||!chosen.length} on:click={start}>{t($locale,`开始摆放 · ${chosen.length}/3`,`Start Placing · ${chosen.length}/3`)}</button><button disabled={busy} on:click={()=>onsubmit({kind:'choice',choice:'skip'})}>{t($locale,'跳过搬迁','Skip')}</button></div>
  {:else}
-  <p>已拿起 {chosen.length} 栋。移到地图上预览，点击固定位置后放好；全部摆好后统一确认。</p>
-  <div class="tiles">{#each chosen as id}{@const b=enclosures.find(e=>e.id===id)!}<BuildingChoice kind={b.kind} cells={b.cells} caption={`${id}号 · ${moves.some(m=>m.building===id)?'已摆放':'待摆放'}`} active={active===id} disabled={busy} onclick={()=>edit(id)}/>{/each}</div>
-  {#if tile}<div class="buttons"><button disabled={busy} on:click={()=>rotation=(rotation+5)%6}>左转</button><button disabled={busy} on:click={()=>rotation=(rotation+1)%6}>右转</button><button disabled={busy||tile.kind.startsWith('sponsor:')||tile.kind==='tunnel'} on:click={()=>flip=!flip}>翻面</button><button class="primary" disabled={busy||!origin} on:click={put}>放好 {active} 号</button></div>{/if}
-  <p class="placement-order">摆放顺序：{moves.map(m=>m.building+'号').join(' → ')||'请点地图选择位置'}</p>
-  <div class="buttons"><button class="primary" disabled={busy||moves.length!==chosen.length} on:click={()=>onsubmit({kind:'choice',choice:'relocate',relocations:moves})}>确认全部搬迁</button><button disabled={busy} on:click={reset}>重选建筑</button><button disabled={busy} on:click={()=>onsubmit({kind:'choice',choice:'skip'})}>跳过搬迁</button></div>
+  <p>{t($locale,`已拿起 ${chosen.length} 栋。移到地图上预览，点击固定位置后放好；全部摆好后统一确认。`,`Picked up ${chosen.length} building(s). Hover on map to preview, click to place each, then confirm all.`)}</p>
+  <div class="tiles">{#each chosen as id}{@const b=enclosures.find(e=>e.id===id)!}<BuildingChoice kind={b.kind} cells={b.cells} caption={t($locale,`${id}号 · ${moves.some(m=>m.building===id)?'已摆放':'待摆放'}`,`#${id} · ${moves.some(m=>m.building===id)?'Placed':'Pending'}`)} active={active===id} disabled={busy} onclick={()=>edit(id)}/>{/each}</div>
+  {#if tile}<div class="buttons"><button disabled={busy} on:click={()=>rotation=(rotation+5)%6}>{t($locale,'左转','Rotate L')}</button><button disabled={busy} on:click={()=>rotation=(rotation+1)%6}>{t($locale,'右转','Rotate R')}</button><button disabled={busy||tile.kind.startsWith('sponsor:')||tile.kind==='tunnel'} on:click={()=>flip=!flip}>{t($locale,'翻面','Flip')}</button><button class="primary" disabled={busy||!origin} on:click={put}>{t($locale,`放好 ${active} 号`,`Place #${active}`)}</button></div>{/if}
+  <p class="placement-order">{t($locale,'摆放顺序：','Order: ')}{moves.map(m=>t($locale,m.building+'号','#'+m.building)).join(' → ')||t($locale,'请点地图选择位置','Click map to choose space')}</p>
+  <div class="buttons"><button class="primary" disabled={busy||moves.length!==chosen.length} on:click={()=>onsubmit({kind:'choice',choice:'relocate',relocations:moves})}>{t($locale,'确认全部搬迁','Confirm Relocation')}</button><button disabled={busy} on:click={reset}>{t($locale,'重选建筑','Reselect')}</button><button disabled={busy} on:click={()=>onsubmit({kind:'choice',choice:'skip'})}>{t($locale,'跳过搬迁','Skip')}</button></div>
  {/if}
 </div>
 <style>

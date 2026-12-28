@@ -97,15 +97,8 @@ def venom(state, p, card_id, value):
         if q == p or victim.appeal <= me.appeal or not effects.affected(state, q):
             continue
         left = value or 1
-        if state.ruleset == "marine":
-            for action in victim.slots[:left]:
-                effects.add_action_token(state, q, action, "venom")
-            continue
-        for action in list(victim.slots):  # slot 1 upward
-            if left <= 0:
-                break
-            if effects.add_action_token(state, q, action, "venom"):
-                left -= 1
+        for action in victim.slots[:left]:
+            effects.add_action_token(state, q, action, "venom")
 
 
 @ability("CONSTRICTION")
@@ -115,34 +108,19 @@ def constriction(state, p, card_id, value):
         if q == p or not effects.affected(state, q):
             continue
         left = (victim.appeal > me.appeal) + (victim.conservation > me.conservation)
-        if state.ruleset == "marine":
-            if left:
-                for action in victim.slots[-left:]:
-                    effects.add_action_token(state, q, action, "constriction")
-            continue
-        for action in reversed(victim.slots):  # slot 5 downward
-            if left <= 0:
-                break
-            if effects.add_action_token(state, q, action, "constriction"):
-                left -= 1
+        if left:
+            for action in victim.slots[-left:]:
+                effects.add_action_token(state, q, action, "constriction")
 
 
 # ---- Pilfering and Hypnosis -------------------------------------------------------
 
 def _targets(state, p, stat, minimum=0):
-    """Players that the ability of player p can hit on this track: the leading players other
-    than p, if the lead is at least `minimum` and p is not the sole leader, restricted to those
-    who are `effects.affected` (hitting a protected player is never useful, so the choice among
-    tied players only offers the others)."""
-    if state.ruleset == "marine":
-        eligible = {q.idx: getattr(q, stat) for q in state.players if "225" not in q.zoo_cards}
-        top = max(eligible.values(), default=-1)
-        return [q for q, value in eligible.items() if value == top and top >= minimum]
-    values = [getattr(q, stat) for q in state.players]
-    top = max(values)
-    if top < minimum:
-        return []
-    return [q for q, v in enumerate(values) if v == top and q != p and effects.affected(state, q)]
+    """Players that the ability of player p can hit on this track: highest among players not
+    protected by Quarantine Lab (#225), at least `minimum`."""
+    eligible = {q.idx: getattr(q, stat) for q in state.players if "225" not in q.zoo_cards}
+    top = max(eligible.values(), default=-1)
+    return [q for q, value in eligible.items() if value == top and top >= minimum]
 
 
 def _pilfer(state, p, stat, minimum=0):
@@ -178,16 +156,15 @@ def _pilfer_pick_apply(state, frame, option):
 
 
 def _offer_pilfer(state, thief, target):
-    if state.ruleset == "marine":
-        if thief == target or not effects.affected(state, target):
-            return
-        victim = state.players[target]
-        if not victim.hand:
-            _pilfer_transfer(state, thief, target, "money")
-            return
-        if victim.money < 5:
-            _pilfer_transfer(state, thief, target, "card")
-            return
+    if thief == target or not effects.affected(state, target):
+        return
+    victim = state.players[target]
+    if not victim.hand:
+        _pilfer_transfer(state, thief, target, "money")
+        return
+    if victim.money < 5:
+        _pilfer_transfer(state, thief, target, "card")
+        return
     push(state, "ab_pilfer", target, thief=thief)
 
 

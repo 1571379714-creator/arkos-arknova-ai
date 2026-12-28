@@ -5,7 +5,7 @@
 //! - `HeadToHeadRunner` (`N=100` symmetric paired deals + full behavioral health audit)
 
 use crate::ppo_bindings::{
-    extract_opt_bufs, extract_state_bufs, map_ppo_err, verify_disjoint,
+    extract_opt_bufs, extract_opt_rw, extract_state_bufs, map_ppo_err, verify_disjoint,
 };
 use crate::{encoded_batch_to_pydict, ParityEnv};
 use arknova_core::data::game_data;
@@ -15,7 +15,7 @@ use arknova_core::ids::N_PLAYERS;
 use arknova_core::public_history::PUB_HISTORY_DIM;
 use arknova_core::rng::GameRng;
 use arknova_core::state::{ActionKey, GameState};
-use arknova_encode::v17::{encode_batch, EncodeConfig};
+use arknova_encode::v17::{encode_batch, EncodeConfig, EncodedBatchV20};
 use arknova_encode::vocab as EV;
 use arknova_search::{
     AgentSpec, BatchKind, EndgameConfig, EndgameMatchRunner as RustEndgameRunner, ExitDrainBatch,
@@ -507,6 +507,113 @@ impl PyReplayBuffer {
     }
 }
 
+pub(crate) fn encoded_batch_v20_to_pydict<'py>(
+    py: Python<'py>,
+    bv20: EncodedBatchV20,
+    pub_history: Option<Vec<f32>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let enc_v20 = bv20.enc_v20;
+    let v20_global = bv20.v20_global;
+    let batch = bv20.base;
+    let b = batch.batch_size;
+    let m = batch.total_options;
+    let cfg = batch.config;
+    let n_sc = cfg.total_scalars();
+    let n_sets = cfg.n_set_slots();
+    let ms = cfg.max_seats;
+    let se_stride = cfg.set_extra_stride_v20(enc_v20);
+    let cell_stride = cfg.cell_feature_stride_v20(enc_v20);
+    let opt_num_stride = cfg.option_numbers_stride_v20(enc_v20);
+    let d = PyDict::new(py);
+
+    d.set_item(
+        "scalars",
+        PyArray1::from_vec(py, batch.scalars).reshape([b, n_sc])?,
+    )?;
+    d.set_item(
+        "context",
+        PyArray1::from_vec(py, batch.context).reshape([b, 2])?,
+    )?;
+    d.set_item(
+        "sets",
+        PyArray1::from_vec(py, batch.sets).reshape([b, n_sets])?,
+    )?;
+    d.set_item(
+        "set_extras",
+        PyArray1::from_vec(py, batch.set_extras).reshape([b, n_sets, se_stride])?,
+    )?;
+    d.set_item(
+        "maps_dyn",
+        PyArray1::from_vec(py, batch.maps_dyn).reshape([b, ms, EV::N_CELLS, cell_stride])?,
+    )?;
+    d.set_item(
+        "maps_bid",
+        PyArray1::from_vec(py, batch.maps_bid).reshape([b, ms])?,
+    )?;
+    d.set_item(
+        "priv_sets",
+        PyArray1::from_vec(py, batch.priv_sets).reshape([b, EV::PRIV_SLOTS])?,
+    )?;
+    d.set_item(
+        "priv_positions",
+        PyArray1::from_vec(py, batch.priv_positions).reshape([b, EV::PRIV_SLOTS, 1])?,
+    )?;
+    d.set_item(
+        "priv_scalars",
+        PyArray1::from_vec(py, batch.priv_scalars).reshape([b, EV::PRIV_SCALARS])?,
+    )?;
+    d.set_item(
+        "option_words",
+        PyArray1::from_vec(py, batch.option_words).reshape([m, 3])?,
+    )?;
+    d.set_item(
+        "option_cards",
+        PyArray1::from_vec(py, batch.option_cards).reshape([m, 5])?,
+    )?;
+    d.set_item(
+        "option_numbers",
+        PyArray1::from_vec(py, batch.option_numbers).reshape([m, opt_num_stride])?,
+    )?;
+    if cfg.compact_option_cells {
+        d.set_item(
+            "option_cell_ids",
+            PyArray1::from_vec(py, batch.option_cells).reshape([m, EV::MAX_OPTION_CELLS])?,
+        )?;
+    } else {
+        d.set_item(
+            "option_cells",
+            PyArray1::from_vec(py, batch.option_cells).reshape([m, EV::N_CELLS])?,
+        )?;
+    }
+    d.set_item(
+        "option_slots",
+        PyArray1::from_vec(py, batch.option_slots).reshape([m, 5])?,
+    )?;
+    if !cfg.omit_option_effects {
+        d.set_item(
+            "option_effects",
+            PyArray1::from_vec(py, vec![0.0f32; m * EV::LOOKAHEAD_FEATURES])
+                .reshape([m, EV::LOOKAHEAD_FEATURES])?,
+        )?;
+    }
+    d.set_item("counts", PyArray1::from_vec(py, batch.counts))?;
+    d.set_item("owner", PyArray1::from_vec(py, batch.owner))?;
+    d.set_item("pack_len", batch.pack_len)?;
+    if enc_v20 {
+        d.set_item(
+            "v20_global",
+            PyArray1::from_vec(py, v20_global).reshape([b, EV::V20_GLOBAL_DIM])?,
+        )?;
+    }
+    if let Some(ph) = pub_history {
+        d.set_item(
+            "pub_history",
+            PyArray1::from_vec(py, ph).reshape([b, PUB_HISTORY_DIM])?,
+        )?;
+    }
+    Ok(d)
+}
+
 #[pyclass(name = "HeadToHeadRunner")]
 pub struct PyHeadToHeadRunner {
     inner: RustH2HRunner,
@@ -537,7 +644,11 @@ impl PyHeadToHeadRunner {
         num_threads=12,
         use_py_rng=false,
         map_pool=None,
-        b_map_pool=None
+        b_map_pool=None,
+        a_enc_v20=false,
+        b_enc_v20=false,
+        a_collect_history=false,
+        b_collect_history=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -564,6 +675,10 @@ impl PyHeadToHeadRunner {
         use_py_rng: bool,
         map_pool: Option<Vec<String>>,
         b_map_pool: Option<Vec<String>>,
+        a_enc_v20: bool,
+        b_enc_v20: bool,
+        a_collect_history: bool,
+        b_collect_history: bool,
     ) -> PyResult<Self> {
         let parsed_maps = crate::parse_map_pool(map_pool)?;
         let parsed_b_maps = if let Some(bm) = b_map_pool {
@@ -577,7 +692,9 @@ impl PyHeadToHeadRunner {
         };
         let spec_a = if a_sims == 0 {
             AgentSpec::Greedy {
-                v18_housing: a_v18_housing,
+                v18_housing: a_v18_housing || a_enc_v20,
+                enc_v20: a_enc_v20,
+                collect_history: a_collect_history,
             }
         } else {
             AgentSpec::Gumbel {
@@ -588,12 +705,16 @@ impl PyHeadToHeadRunner {
                 c_scale: a_c_scale,
                 q_rescale_floor: a_q_floor,
                 privileged_value: a_privileged,
-                v18_housing: a_v18_housing,
+                v18_housing: a_v18_housing || a_enc_v20,
+                enc_v20: a_enc_v20,
+                collect_history: a_collect_history,
             }
         };
         let spec_b = if b_sims == 0 {
             AgentSpec::Greedy {
-                v18_housing: b_v18_housing,
+                v18_housing: b_v18_housing || b_enc_v20,
+                enc_v20: b_enc_v20,
+                collect_history: b_collect_history,
             }
         } else {
             AgentSpec::Gumbel {
@@ -604,7 +725,9 @@ impl PyHeadToHeadRunner {
                 c_scale: b_c_scale,
                 q_rescale_floor: b_q_floor,
                 privileged_value: b_privileged,
-                v18_housing: b_v18_housing,
+                v18_housing: b_v18_housing || b_enc_v20,
+                enc_v20: b_enc_v20,
+                collect_history: b_collect_history,
             }
         };
         let gd = game_data();
@@ -633,8 +756,8 @@ impl PyHeadToHeadRunner {
         let res = py.detach(|| self.inner.next_batch(gd));
         match res {
             None => Ok(None),
-            Some((mid, batch)) => {
-                let d = encoded_batch_to_pydict(py, batch)?;
+            Some((mid, batch, pub_hist)) => {
+                let d = encoded_batch_v20_to_pydict(py, batch, pub_hist)?;
                 Ok(Some((mid, d)))
             }
         }
@@ -934,9 +1057,9 @@ fn vsearch_drain_to_pydict<'py>(
     let pl = vb.pack_len;
     let cfg = vb.enc_cfg;
     let n_sc = cfg.total_scalars();
-    let se = cfg.set_extra_stride();
+    let se = cfg.set_extra_stride_v20(vb.enc_v20);
     let ms = cfg.max_seats;
-    let cf = cfg.cell_feature_stride();
+    let cf = cfg.cell_feature_stride_v20(vb.enc_v20);
     let d = PyDict::new(py);
     d.set_item("batch_size", b)?;
     d.set_item("pack_len", pl)?;
@@ -986,6 +1109,18 @@ fn vsearch_drain_to_pydict<'py>(
     d.set_item("was_override", PyArray1::from_vec(py, vb.was_override))?;
     d.set_item("dq_search", PyArray1::from_vec(py, vb.dq_search))?;
     d.set_item("chosen_idx", PyArray1::from_vec(py, vb.chosen_idx))?;
+    if vb.enc_v20 {
+        d.set_item(
+            "v20_global",
+            PyArray1::from_vec(py, vb.v20_global).reshape([b, EV::V20_GLOBAL_DIM])?,
+        )?;
+    }
+    if !vb.pub_history.is_empty() {
+        d.set_item(
+            "pub_history",
+            PyArray1::from_vec(py, vb.pub_history).reshape([b, arknova_core::public_history::PUB_HISTORY_DIM])?,
+        )?;
+    }
     Ok(d)
 }
 
@@ -1025,11 +1160,22 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
         .map(|v| v.extract())
         .transpose()?
         .unwrap_or_else(|| "greedy".to_string());
+    let enc_v20: bool = d
+        .get_item("enc_v20")?
+        .map(|v| v.extract())
+        .transpose()?
+        .unwrap_or(false);
+    let collect_history: bool = d
+        .get_item("collect_history")?
+        .map(|v| v.extract())
+        .transpose()?
+        .unwrap_or(false);
     let v18: bool = d
         .get_item("v18_housing")?
         .map(|v| v.extract())
         .transpose()?
-        .unwrap_or(true);
+        .unwrap_or(true)
+        || enc_v20;
     let max_seats: usize = d
         .get_item("max_seats")?
         .map(|v| v.extract())
@@ -1044,6 +1190,8 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
         "greedy" => Ok(UnifiedAgentSpec::Greedy {
             v18_housing: v18,
             max_seats,
+            enc_v20,
+            collect_history,
         }),
         "gumbel" => {
             let get_u32 = |k: &str, def: u32| -> PyResult<u32> {
@@ -1080,6 +1228,8 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                 privileged_value: get_bool("privileged", true)?,
                 v18_housing: v18,
                 max_seats,
+                enc_v20,
+                collect_history,
             })
         }
         "macro" => {
@@ -1156,6 +1306,20 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                     "upgrade_prior_weight must be finite (got {upgrade_prior_weight})"
                 )));
             }
+            let belief_hand_mode = match d.get_item("belief_hand_mode")? {
+                Some(v) => {
+                    let s: String = v.extract()?;
+                    determinize::BeliefHandMode::parse_str(&s).map_err(PyValueError::new_err)?
+                }
+                None => def.belief_hand_mode,
+            };
+            let me_next_cands = get_usize("me_next_cands", def.me_next_cands)?;
+            if me_next_cands == 1 {
+                eprintln!(
+                    "[WARN arknova-search] me_next_cands=1 degenerates to 2-ply (3-ply follow-up requires me_next_cands >= 2); use 0 for 2-ply or >= 2 for 3-ply."
+                );
+            }
+            let build_per_bucket = get_usize("build_per_bucket", def.build_per_bucket)?.max(1);
             Ok(UnifiedAgentSpec::Macro(MacroConfig {
                 num_worlds: get_usize("num_worlds", def.num_worlds)?,
                 horizon_turns: get_i32("horizon_turns", def.horizon_turns)?,
@@ -1179,6 +1343,7 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                     def.endgame_skip_p1_thresh,
                 )?,
                 min_cand_prob: get_f32("min_cand_prob", def.min_cand_prob)?,
+                build_per_bucket,
                 frame_scope: get_u8("frame_scope", def.frame_scope)?,
                 prior_weight: get_f32("prior_weight", def.prior_weight)?,
                 use_privileged_value: get_bool("privileged", def.use_privileged_value)?,
@@ -1198,7 +1363,7 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                 opp_minimax_w: get_f32("opp_minimax_w", def.opp_minimax_w)?,
                 traj_val_turn: get_i32("traj_val_turn", def.traj_val_turn)?,
                 traj_val_weight: get_f32("traj_val_weight", def.traj_val_weight)?,
-                me_next_cands: get_usize("me_next_cands", def.me_next_cands)?,
+                me_next_cands,
                 me_next_p_thresh: get_f32("me_next_p_thresh", def.me_next_p_thresh)?,
                 me_max_w: get_f32("me_max_w", def.me_max_w)?,
                 verify_extra_worlds: get_usize("verify_extra_worlds", def.verify_extra_worlds)?,
@@ -1229,6 +1394,10 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                     def.dynamic_score_center,
                 )?,
                 score_center_scale,
+                legacy_nonterm_score_center_zero: get_bool(
+                    "legacy_nonterm_score_center_zero",
+                    def.legacy_nonterm_score_center_zero,
+                )?,
                 top_two_racing: get_bool("top_two_racing", def.top_two_racing)?,
                 race_batch_worlds: get_u16("race_batch_worlds", def.race_batch_worlds)?,
                 race_t_stop,
@@ -1329,6 +1498,7 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                     def.belief_final_min_turn,
                 )?,
                 belief_hand_beta: get_f32("belief_hand_beta", def.belief_hand_beta)?,
+                belief_hand_mode,
                 s2_adaptive_worlds: get_bool("s2_adaptive_worlds", def.s2_adaptive_worlds)?,
                 s2_gap_lo: get_f32("s2_gap_lo", def.s2_gap_lo)?,
                 s2_gap_hi: get_f32("s2_gap_hi", def.s2_gap_hi)?,
@@ -1365,6 +1535,8 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                     "v6_cond_deepen_me_sub_fork",
                     def.v6_cond_deepen_me_sub_fork,
                 )?,
+                enc_v20,
+                collect_history,
             }))
         }
         other => Err(PyValueError::new_err(format!("unknown agent kind: {other}"))),
@@ -1438,7 +1610,9 @@ fn macro_results_to_pylist<'py>(
     max_seats=2,
     privileged=true,
     belief_final_beta=0.0,
-    use_public_info_v2=true
+    use_public_info_v2=true,
+    enc_v20=false,
+    collect_history=false
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_root_determinizations<'py>(
@@ -1451,6 +1625,8 @@ pub(crate) fn encode_root_determinizations<'py>(
     privileged: bool,
     belief_final_beta: f32,
     use_public_info_v2: bool,
+    enc_v20: bool,
+    collect_history: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     if env.state.over {
         return Err(PyRuntimeError::new_err("game is over"));
@@ -1496,10 +1672,26 @@ pub(crate) fn encode_root_determinizations<'py>(
         privileged,
         compact_option_cells: true,
         omit_option_effects: true,
-        v18_housing,
+        v18_housing: v18_housing || enc_v20,
     };
-    let batch = encode_batch(&items, cfg, gd);
-    encoded_batch_to_pydict(py, batch)
+    if enc_v20 || collect_history {
+        let bv20 = arknova_encode::encode_batch_v20(&items, cfg, enc_v20, gd);
+        let ph = if collect_history {
+            let mut h = [0.0f32; PUB_HISTORY_DIM];
+            env.history.encode_for_actor(actor, &env.state, &mut h);
+            let mut ph_vec = Vec::with_capacity(k * PUB_HISTORY_DIM);
+            for _ in 0..k {
+                ph_vec.extend_from_slice(&h);
+            }
+            Some(ph_vec)
+        } else {
+            None
+        };
+        encoded_batch_v20_to_pydict(py, bv20, ph)
+    } else {
+        let batch = encode_batch(&items, cfg, gd);
+        encoded_batch_to_pydict(py, batch)
+    }
 }
 
 #[pyclass(name = "MacroH2HRunner")]
@@ -1636,15 +1828,23 @@ impl PyMacroH2HRunner {
         py: Python<'py>,
     ) -> PyResult<Option<(u8, &'static str, Bound<'py, PyDict>)>> {
         let gd = game_data();
-        let res = py.detach(|| self.inner.next_batch(gd));
+        let res = py.detach(|| self.inner.next_batch_v20(gd));
         match res {
             None => Ok(None),
-            Some((model_id, kind, batch)) => {
-                let d = encoded_batch_to_pydict(py, batch)?;
-                if kind == MacroBatchKind::RootBelief {
+            Some((model_id, kind, bv20)) => {
+                let hist_slice = self.inner.last_batch_pub_history();
+                let ph = if !hist_slice.is_empty() {
+                    Some(hist_slice.to_vec())
+                } else if kind == MacroBatchKind::RootBelief {
+                    Some(self.inner.last_root_belief_history().to_vec())
+                } else {
+                    None
+                };
+                let d = encoded_batch_v20_to_pydict(py, bv20, ph)?;
+                if kind == MacroBatchKind::ValueOnly {
                     d.set_item(
-                        "pub_history",
-                        hist_to_pyarray2(py, self.inner.last_root_belief_history())?,
+                        "score_center",
+                        PyArray1::from_slice(py, self.inner.last_value_score_centers()),
                     )?;
                 }
                 Ok(Some((model_id, macro_batch_kind_str(kind), d)))
@@ -1667,6 +1867,8 @@ impl PyMacroH2HRunner {
         } else {
             buf_b.unwrap_or(buf_a)
         };
+        let need_v20 = self.inner.model_enc_v20(model_id);
+        let need_hist = self.inner.model_collect_history(model_id);
         let (_state_guards, mut state_ptrs) = extract_state_bufs(target_buf, need_priv)?;
         let need_opts = !matches!(kind, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
         let (_opt_guards, mut opt_ptrs) = if need_opts {
@@ -1675,10 +1877,29 @@ impl PyMacroH2HRunner {
         } else {
             (None, None)
         };
-        let mut ranges = Vec::with_capacity(18);
+        let (_vg_guard, mut vg_ptr) = match extract_opt_rw::<f32>(target_buf, "v20_global")? {
+            Some((g, p)) => (Some(g), Some(p)),
+            None => {
+                if need_v20 {
+                    return Err(PyValueError::new_err(
+                        "enc_v20=true requires writable 'v20_global' buffer in target_buf",
+                    ));
+                }
+                (None, None)
+            }
+        };
+        if need_hist && target_buf.get_item("pub_history")?.is_none() {
+            return Err(PyValueError::new_err(
+                "collect_history=true requires writable 'pub_history' buffer in target_buf",
+            ));
+        }
+        let mut ranges = Vec::with_capacity(20);
         state_ptrs.push_ranges(&mut ranges);
         if let Some(ref op) = opt_ptrs {
             op.push_ranges(&mut ranges);
+        }
+        if let Some(ref vp) = vg_ptr {
+            ranges.push(vp.byte_range());
         }
         verify_disjoint(&mut ranges)?;
 
@@ -1687,12 +1908,14 @@ impl PyMacroH2HRunner {
             .detach(|| {
                 let mut sb = unsafe { state_ptrs.as_packed() };
                 let mut ob = opt_ptrs.as_mut().map(|p| unsafe { p.as_packed() });
-                self.inner.next_batch_into(&mut sb, ob.as_mut(), gd)
+                let vg = vg_ptr.as_mut().map(|p| unsafe { p.as_mut_slice() });
+                self.inner.next_batch_into_v20(&mut sb, ob.as_mut(), vg, gd)
             })
             .map_err(map_ppo_err)?;
-        if let Some(ref m) = meta_opt {
-            if m.kind == MacroBatchKind::RootBelief {
-                write_opt_pub_history_buf(target_buf, self.inner.last_root_belief_history())?;
+        if meta_opt.is_some() {
+            let hist = self.inner.last_batch_pub_history();
+            if !hist.is_empty() {
+                write_opt_pub_history_buf(target_buf, hist)?;
             }
         }
         Ok(meta_opt.map(|m| {
@@ -1709,6 +1932,14 @@ impl PyMacroH2HRunner {
 
     fn last_root_belief_history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
         hist_to_pyarray2(py, self.inner.last_root_belief_history())
+    }
+
+    fn last_batch_pub_history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        hist_to_pyarray2(py, self.inner.last_batch_pub_history())
+    }
+
+    fn last_value_score_centers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<f32>>> {
+        Ok(PyArray1::from_slice(py, self.inner.last_value_score_centers()))
     }
 
     #[pyo3(signature = (
@@ -1771,6 +2002,55 @@ impl PyMacroH2HRunner {
 
     fn telemetry<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let t = self.inner.telemetry();
+        let side_to_dict =
+            |st: &arknova_search::macro_search::MacroSideTelemetry| -> PyResult<Bound<'py, PyDict>> {
+                let sd = PyDict::new(py);
+                sd.set_item("decisions", st.decisions)?;
+                sd.set_item("searches", st.searches)?;
+                sd.set_item("verified", st.verified)?;
+                sd.set_item("overrides", st.overrides)?;
+                sd.set_item("terminal_leaves", st.terminal_leaves)?;
+                sd.set_item("total_leaves", st.total_leaves)?;
+                sd.set_item("rollout_steps", st.rollout_steps)?;
+                let bf = PyDict::new(py);
+                for (&k, &(tot, srch, ov)) in &st.by_frame {
+                    bf.set_item(k, (tot, srch, ov))?;
+                }
+                sd.set_item("by_frame", bf)?;
+                sd.set_item("upgrade_switch_counts", st.upgrade_switch_counts.to_vec())?;
+                sd.set_item("root_probes", st.root_probes)?;
+                sd.set_item("dynamic_endgame_triggers", st.dynamic_endgame_triggers)?;
+                sd.set_item(
+                    "exact_post_crossing_decisions",
+                    st.exact_post_crossing_decisions,
+                )?;
+                sd.set_item("break_align_extensions", st.break_align_extensions)?;
+                sd.set_item("decided_fast_cuts", st.decided_fast_cuts)?;
+                sd.set_item("pre_break_boosts", st.pre_break_boosts)?;
+                sd.set_item("build_dedup_removed", st.build_dedup_removed)?;
+                sd.set_item("timed_out_decisions", st.timed_out_decisions)?;
+                sd.set_item("root_belief_queries", st.root_belief_queries)?;
+                sd.set_item(
+                    "belief_final_weighted_worlds",
+                    st.belief_final_weighted_worlds,
+                )?;
+                sd.set_item(
+                    "belief_hand_weighted_worlds",
+                    st.belief_hand_weighted_worlds,
+                )?;
+                sd.set_item("s2_worlds_sum", st.s2_worlds_sum)?;
+                sd.set_item("opp_intent_biased_replies", st.opp_intent_biased_replies)?;
+                sd.set_item("v6_setup_funnels", st.v6_setup_funnels)?;
+                sd.set_item(
+                    "v6_action_draft_full_expansions",
+                    st.v6_action_draft_full_expansions,
+                )?;
+                sd.set_item("v6_endgame_beam_decisions", st.v6_endgame_beam_decisions)?;
+                sd.set_item("v6_endgame_beam_nodes", st.v6_endgame_beam_nodes)?;
+                sd.set_item("v6_endgame_beam_terminals", st.v6_endgame_beam_terminals)?;
+                sd.set_item("v6_cond_deepen_triggers", st.v6_cond_deepen_triggers)?;
+                Ok(sd)
+            };
         let d = PyDict::new(py);
         d.set_item("decisions_a", t.decisions_a)?;
         d.set_item("decisions_b", t.decisions_b)?;
@@ -1786,7 +2066,22 @@ impl PyMacroH2HRunner {
         }
         d.set_item("by_frame_a", by_f)?;
         d.set_item("upgrade_switch_counts", t.upgrade_switch_counts.to_vec())?;
-        // MacroSearch v5.0 telemetry counters
+        // Symmetric Side B mirrors (RT-71)
+        d.set_item("searches_b", t.searches_b)?;
+        d.set_item("verified_b", t.verified_b)?;
+        d.set_item("overrides_b", t.overrides_b)?;
+        d.set_item("terminal_leaves_b", t.terminal_leaves_b)?;
+        d.set_item("total_leaves_b", t.total_leaves_b)?;
+        d.set_item("rollout_steps_b", t.rollout_steps_b)?;
+        let by_fb = PyDict::new(py);
+        for (k, (tot, srch, ov)) in t.by_frame_b {
+            by_fb.set_item(k, (tot, srch, ov))?;
+        }
+        d.set_item("by_frame_b", by_fb)?;
+        d.set_item("upgrade_switch_counts_b", t.upgrade_switch_counts_b.to_vec())?;
+        d.set_item("side_a", side_to_dict(&t.side_a)?)?;
+        d.set_item("side_b", side_to_dict(&t.side_b)?)?;
+        // MacroSearch v5.0 telemetry counters (Seat A flat compat)
         d.set_item("root_probes", t.root_probes)?;
         d.set_item("dynamic_endgame_triggers", t.dynamic_endgame_triggers)?;
         d.set_item("exact_post_crossing_decisions", t.exact_post_crossing_decisions)?;
@@ -1866,7 +2161,8 @@ pub struct PyMacroSearcher {
 #[pymethods]
 impl PyMacroSearcher {
     #[new]
-    #[pyo3(signature = (env, spec, det_seed=20261205, num_threads=8, max_batch_size=2048, pub_history=None))]
+    #[pyo3(signature = (env, spec, det_seed=20261205, num_threads=8, max_batch_size=2048, pub_history=None, opp_pub_history=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         env: &ParityEnv,
@@ -1875,6 +2171,7 @@ impl PyMacroSearcher {
         num_threads: usize,
         max_batch_size: usize,
         pub_history: Option<PyReadonlyArray1<'_, f32>>,
+        opp_pub_history: Option<PyReadonlyArray1<'_, f32>>,
     ) -> PyResult<Self> {
         let parsed = parse_unified_spec(spec)?;
         let cfg = match parsed {
@@ -1893,7 +2190,27 @@ impl PyMacroSearcher {
         } else {
             None
         };
+        if cfg.collect_history && (pub_history.is_some() != opp_pub_history.is_some()) {
+            return Err(PyValueError::new_err(
+                "MacroSearcher with collect_history=True requires BOTH pub_history and opp_pub_history when overriding history explicitly (or pass neither to use live env.history); refusing silent zero opp_pub_history on opponent nodes (RT-39)!"
+            ));
+        }
         let mut root_hist = [0.0f32; PUB_HISTORY_DIM];
+        let mut opp_hist = [0.0f32; PUB_HISTORY_DIM];
+        let has_explicit_root = pub_history.is_some();
+        if let Some(oh_arr) = opp_pub_history {
+            let v = copy_1d_f32(oh_arr);
+            if v.len() != PUB_HISTORY_DIM {
+                return Err(PyValueError::new_err(format!(
+                    "opp_pub_history must have length {PUB_HISTORY_DIM}, got {}",
+                    v.len()
+                )));
+            }
+            opp_hist.copy_from_slice(&v);
+        } else if !st.over && st.n_players() >= 2 {
+            let opp_seat = ((actor + 1) % st.n_players()) as u8;
+            env.history.encode_for_actor(opp_seat, &st, &mut opp_hist);
+        }
         if let Some(ph_arr) = pub_history {
             let v = copy_1d_f32(ph_arr);
             if v.len() != PUB_HISTORY_DIM {
@@ -1907,12 +2224,20 @@ impl PyMacroSearcher {
             env.history
                 .encode_for_actor(actor as u8, &st, &mut root_hist);
         }
-        let inner = py
+        // RT-68: Always keep live `env.history` tracker active when `collect_history=true` so in-tree
+        // rollouts dynamically evolve (`roll_ph != root_ph`), even if root `pub_history` is overridden!
+        let tracker_opt = if cfg.collect_history {
+            Some(env.history.clone())
+        } else {
+            None
+        };
+        let mut inner = py
             .detach(|| {
-                RustSingleMacroRunner::new_with_knowledge_and_history(
+                RustSingleMacroRunner::new_with_knowledge_and_tracker(
                     &st,
                     pk_opt.as_ref(),
                     root_hist,
+                    tracker_opt.as_ref(),
                     cfg,
                     det_seed,
                     num_threads,
@@ -1921,6 +2246,10 @@ impl PyMacroSearcher {
                 )
             })
             .map_err(PyValueError::new_err)?;
+        if has_explicit_root {
+            inner.set_override_root_pub_history(true);
+        }
+        inner.set_opp_root_pub_history(opp_hist);
         Ok(Self { inner })
     }
 
@@ -1944,15 +2273,23 @@ impl PyMacroSearcher {
         py: Python<'py>,
     ) -> PyResult<Option<(&'static str, Bound<'py, PyDict>)>> {
         let gd = game_data();
-        let res = py.detach(|| self.inner.next_batch(gd));
+        let res = py.detach(|| self.inner.next_batch_v20(gd));
         match res {
             None => Ok(None),
-            Some((kind, batch)) => {
-                let d = encoded_batch_to_pydict(py, batch)?;
-                if kind == MacroBatchKind::RootBelief {
+            Some((kind, bv20)) => {
+                let hist_slice = self.inner.last_batch_pub_history();
+                let ph = if !hist_slice.is_empty() {
+                    Some(hist_slice.to_vec())
+                } else if kind == MacroBatchKind::RootBelief {
+                    Some(self.inner.last_root_belief_history().to_vec())
+                } else {
+                    None
+                };
+                let d = encoded_batch_v20_to_pydict(py, bv20, ph)?;
+                if kind == MacroBatchKind::ValueOnly {
                     d.set_item(
-                        "pub_history",
-                        hist_to_pyarray2(py, self.inner.last_root_belief_history())?,
+                        "score_center",
+                        PyArray1::from_slice(py, self.inner.last_value_score_centers()),
                     )?;
                 }
                 Ok(Some((macro_batch_kind_str(kind), d)))
@@ -1968,6 +2305,8 @@ impl PyMacroSearcher {
         let Some((kind, need_priv)) = self.inner.peek_next_batch() else {
             return Ok(None);
         };
+        let need_v20 = self.inner.enc_v20();
+        let need_hist = self.inner.collect_history();
         let (_state_guards, mut state_ptrs) = extract_state_bufs(buf, need_priv)?;
         let need_opts = !matches!(kind, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
         let (_opt_guards, mut opt_ptrs) = if need_opts {
@@ -1976,10 +2315,29 @@ impl PyMacroSearcher {
         } else {
             (None, None)
         };
-        let mut ranges = Vec::with_capacity(18);
+        let (_vg_guard, mut vg_ptr) = match extract_opt_rw::<f32>(buf, "v20_global")? {
+            Some((g, p)) => (Some(g), Some(p)),
+            None => {
+                if need_v20 {
+                    return Err(PyValueError::new_err(
+                        "enc_v20=true requires writable 'v20_global' buffer in MacroSearcher buf",
+                    ));
+                }
+                (None, None)
+            }
+        };
+        if need_hist && buf.get_item("pub_history")?.is_none() {
+            return Err(PyValueError::new_err(
+                "collect_history=true requires writable 'pub_history' buffer in MacroSearcher buf",
+            ));
+        }
+        let mut ranges = Vec::with_capacity(20);
         state_ptrs.push_ranges(&mut ranges);
         if let Some(ref op) = opt_ptrs {
             op.push_ranges(&mut ranges);
+        }
+        if let Some(ref vp) = vg_ptr {
+            ranges.push(vp.byte_range());
         }
         verify_disjoint(&mut ranges)?;
 
@@ -1988,12 +2346,14 @@ impl PyMacroSearcher {
             .detach(|| {
                 let mut sb = unsafe { state_ptrs.as_packed() };
                 let mut ob = opt_ptrs.as_mut().map(|p| unsafe { p.as_packed() });
-                self.inner.next_batch_into(&mut sb, ob.as_mut(), gd)
+                let vg = vg_ptr.as_mut().map(|p| unsafe { p.as_mut_slice() });
+                self.inner.next_batch_into_v20(&mut sb, ob.as_mut(), vg, gd)
             })
             .map_err(map_ppo_err)?;
-        if let Some(ref m) = meta_opt {
-            if m.kind == MacroBatchKind::RootBelief {
-                write_opt_pub_history_buf(buf, self.inner.last_root_belief_history())?;
+        if meta_opt.is_some() {
+            let hist = self.inner.last_batch_pub_history();
+            if !hist.is_empty() {
+                write_opt_pub_history_buf(buf, hist)?;
             }
         }
         Ok(meta_opt.map(|m| {
@@ -2009,6 +2369,14 @@ impl PyMacroSearcher {
 
     fn last_root_belief_history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
         hist_to_pyarray2(py, self.inner.last_root_belief_history())
+    }
+
+    fn last_batch_pub_history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        hist_to_pyarray2(py, self.inner.last_batch_pub_history())
+    }
+
+    fn last_value_score_centers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<f32>>> {
+        Ok(PyArray1::from_slice(py, self.inner.last_value_score_centers()))
     }
 
     #[pyo3(signature = (

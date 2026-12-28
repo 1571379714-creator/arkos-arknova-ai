@@ -37,11 +37,12 @@
   4. **零泄漏多头与学习型信念网络（`Learned BeliefNet V1`）**：在不改动任何策略权重的前提下，独立校准了公共观测价值头 `V_obs` 与信念推断头，让搜索器能够根据公开场面与对手行为直接推断对方终局计分卡与暗手牌倾向，不再依赖纯均匀随机补牌。
 - **收口上线**：补齐 Rust 引擎与 Web 规则引擎的最后几处一致性细节后，`Arkos 2.0` 正式取代 `Arkos 1.8` 成为双人海洋轮抽全 25 图旗舰。
 
-### 5. 开源本地化与持续演进（`Arkos 2.1+`）
+### 5. 开源本地化、全规则审计与双语卡面升级（`Arkos 2.0+`）
 我们希望 Arkos 既是一份可复现的研究记录，也是一个普通玩家和 AI 爱好者拿来就能玩的工具：
-- 本地 Web UI 已彻底移除远程联机逻辑，仅在 `127.0.0.1` 运行，并改为跨平台原生支持 Linux / macOS / Windows（GPU 与纯 CPU 均可）；
-- 同步开放了语言无关的 **`arkos_bot_api`**，方便其他《方舟动物园》AI 开发者直接与 Arkos 进行公平的配对镜像赛；
-- 后续研发正围绕更精细的架构条件调制、历史感知信念建模以及搜索-训练更紧密的闭环继续探索。
+- **本地安全与跨平台**：本地 Web UI 已彻底移除远程联机与换设备转移逻辑，仅在 `127.0.0.1` 运行（经反代/Host 伪造与 CORS 安全加固），原生支持 Linux / macOS / Windows（GPU 与纯 CPU 均可）；
+- **全游戏规则与数据权威审计**：对照实体卡面、官方规则书/术语表与 BGA 裁定，跨 Python / Rust 2P / Rust 4P / Go / Web 五端同步修复 Issue #2（`129`、`279`、`482`、`Map 2a`）、Issue #3（基础大学声望与地图格奖励同时排序）、爬行馆容量 `7→5`、推广卡 `#282`、海底隧道水域地形、同时奖励排序与基础版 16 张赞助商即时效果，并锁定经实证验证的 `C*_Uniform` 搜索默认配置（`Learned BeliefNet V1` 保留为可选研究头）；
+- **双语 AI 原生 Web UI 与完整卡面图片模式**：支持顶栏 `zh-CN` / `en-US` 实时切换，内置实时 AI 教练、胜率曲线与赛后 K 线复盘，并接入完整双语 **「新版图片 / Card Art」** 卡面模式（707 张 WebP 覆盖全部 299 张中英文卡含海洋项目 `133–139`、水豚 `561` 及行动卡），同时保留 **「原版样式 / Classic」** 与 **「自绘 / Vector」** 可选；
+- 同步开放了语言无关的 **`arkos_bot_api`**，方便其他《方舟动物园》AI 开发者直接与 Arkos 进行公平的配对镜像赛。
 
 ---
 
@@ -49,8 +50,8 @@
 
 | 模型家族 | 适用范围 | 核心定位 |
 | :--- | :--- | :--- |
-| **[`Arkos 2.0`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-2.0)** | **2P 海洋世界动作轮抽 · 全 25 图**（对称/异图、含推广包） | 主力旗舰：统一 Dense 底座 + `MacroSearch` + `Learned BeliefNet V1` + 零泄漏 `V_obs` |
-| **[`Arkos 1.9 Universal`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-1.9-universal)** | **2P / 3P / 4P · 基础版 & 海洋世界（轮抽/非轮抽/和平）· 全 25 图** | 全能搭档：承接多人局与基础/非轮抽/和平房间，配套 `MacroSearch v4.3-MP` |
+| **[`Arkos 2.0`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-2.0)** | **2P 海洋世界动作轮抽 · 全 25 图**（对称/异图、含推广包） | 主力旗舰：统一 Dense 底座 + `MacroSearch v4.3 (C*_Uniform)` + 零泄漏 `V_obs`（可选 `Learned BeliefNet V1`） |
+| **[`Arkos 1.9 Universal`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-1.9-universal)** | **2P / 3P / 4P · 基础版 & 海洋世界（轮抽/非轮抽/和平）· 全 25 图** | 全能搭档：承接多人局与基础/非轮抽/和平房间，配套 `MacroSearch v4.3`（2P）/ `v4.3-MP`（3P/4P 1-ply） |
 
 贯穿整个项目的三条工程原则：
 - **规则位级一致**：Rust 引擎与冻结 Python 规则基准严格对齐，确保训练、搜索与人机对局遵循同一套规则真值；
@@ -98,4 +99,4 @@ python -m arkos_bot_api.server --stdio --model 2.0 --preset high
 ---
 
 ## 致谢与素材署名
-- 静态网页版及本地 UI 的参考卡面、游戏图标与组件素材源自 [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN)（开源仓库 [Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)），完整清单与许可声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [third-party/](third-party/)。
+- 静态网页版及本地 UI 的参考卡面、双语整卡图片包、游戏图标与组件素材源自 [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN)（[Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)）与 [ark-nova-replay-analysis](https://github.com/th1rt3en/ark-nova-replay-analysis)，完整清单与许可声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [third-party/](third-party/)。

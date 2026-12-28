@@ -1286,6 +1286,7 @@ impl PpoVecEnv {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: self.cfg.v18_housing,
+            euclid_rel_seat: false,
         }
     }
 
@@ -1297,6 +1298,7 @@ impl PpoVecEnv {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: self.cfg.v18_housing,
+            euclid_rel_seat: false,
         }
     }
 
@@ -2561,7 +2563,7 @@ mod tests {
             base_seed: 20269901,
             num_threads: 4,
             v18_housing: true,
-            privileged: true,
+            privileged: false,
             pool_fraction: 0.25,
             max_decisions: 2500,
             use_py_rng: false,

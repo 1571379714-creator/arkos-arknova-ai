@@ -14,6 +14,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -30,46 +31,25 @@ def _default_oracle_root() -> Path:
     bundled = REPO_ROOT / "oracle" / "python-marine-draft"
     if bundled.is_dir():
         return bundled
-    if len(ROOT.parents) > 2:
-        legacy = ROOT.parents[2] / "research" / "python-marine-draft-20261114"
-        if legacy.is_dir():
-            return legacy
-    return bundled
+    return ROOT
 
 
 RESEARCH_ROOT = _default_oracle_root()
-# Prefer web-18793/runtime (Parity-patched arknova) ahead of frozen oracle fallback
 for _p in (str(RESEARCH_ROOT), str(ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 from arknova import cards, draft, engine, maps, state as S, tables as T  # noqa: E402
 
-# The Python heuristic and bridged Go H are distinct policies.
 RESEARCH_EXPERIMENTS_DIR = RESEARCH_ROOT / "experiments"
-_LEGACY_ROCM_SH = (
-    ROOT.parents[2] / "research" / "ppo-v1" / "rocm-env.sh"
-    if len(ROOT.parents) > 2
-    else REPO_ROOT / "rocm-env.sh"
-)
-ROCM_ENV_SH = Path(os.environ.get("ARKNOVA_ROCM_ENV_SH", str(_LEGACY_ROCM_SH)))
+ROCM_ENV_SH = Path(os.environ.get("ARKNOVA_ROCM_ENV_SH", str(REPO_ROOT / "rocm-env.sh")))
 
-# Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC, arkos_2.0_4.5b_multihead.pt, encode_version=18, max_seats=2, v19_map_features=True)
-# + MacroSearch v4.3 + Learned BeliefNet V1 (17-way BeliefFinal T=0.80 min_turn=10 + 16-way BeliefHand beta=0.35, s2=False) + Zero-Leak V_obs:
-# scoped to 2-player Marine Worlds Action Draft across ALL 25 maps (symmetric & asymmetric matchups, with or without promo packs).
-ARKOS_20_DIR = Path(
-    os.environ.get("ARKNOVA_ARKOS20_DIR", str(REPO_ROOT / "models" / "arkos-2.0"))
-)
-ARKOS_20_CHECKPOINT = Path(
-    os.environ.get(
-        "ARKNOVA_ARKOS20_CKPT",
-        str(ARKOS_20_DIR / "arkos_2.0_4.5b_multihead.pt"),
-    )
-)
-ARKOS_20_WSL_CHECKPOINT = os.environ.get(
-    "ARKNOVA_ARKOS20_WSL_CKPT",
-    str(ARKOS_20_CHECKPOINT),
-)
+# Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC, arkos_2.0_4.5b_multihead.pt, encode_version=18, max_seats=2)
+# + MacroSearch v4.3 (C*_Uniform: tam=0, soft=2, dsc=True, belief=off by default) + Zero-Leak V_obs:
+# scoped to 2-player Marine Worlds Action Draft across ALL 25 maps (symmetric & asymmetric, with/without promos).
+ARKOS_20_DIR = Path(os.environ.get("ARKNOVA_ARKOS20_DIR", str(REPO_ROOT / "models" / "arkos-2.0")))
+ARKOS_20_CHECKPOINT = Path(os.environ.get("ARKNOVA_ARKOS20_CKPT", str(ARKOS_20_DIR / "arkos_2.0_4.5b_multihead.pt")))
+ARKOS_20_WSL_CHECKPOINT = os.environ.get("ARKNOVA_ARKOS20_WSL_CKPT", str(ARKOS_20_CHECKPOINT))
 ARKOS_20_SENTINEL_PATH = Path("__arkos20_45b_multihead__")
 WSL_ARKOS20_SCRIPT = Path(__file__).resolve().parent / "py_arkos20_wsl_worker.py"
 ARKOS_20_MAPS: frozenset[str] = frozenset({
@@ -79,13 +59,10 @@ ARKOS_20_MAPS: frozenset[str] = frozenset({
     "plant1", "plan9", "plan10", "plan11", "plan12", "plan13", "plan14",
 })
 
-# Arkos 1.9 Universal 600M (18.73M EMA, encode_version=18, max_seats=4, assume_full_seats=False, calibrated zero-leak V_obs)
-# + MacroSearch v4.3 (2P) / v4.3-MP (3P/4P):
-# universal AI across all non-Arkos-2.0 rooms (3P/4P all modes, plus 2P base / no-draft / peaceful).
-ARKOS_19_DIR = Path(
-    os.environ.get("ARKNOVA_ARKOS19_DIR", str(REPO_ROOT / "models" / "arkos-1.9"))
-)
-ARKOS_19_UNIVERSAL_600M = ARKOS_19_DIR / "arkos_1.9_universal_600m.pt"
+# Arkos 1.9 Universal 600M (encode_version=18, max_seats=4, calibrated zero-leak V_obs)
+# + MacroSearch v4.3 (2P) / v4.3-MP (3P/4P 1-ply):
+ARKOS_19_DIR = Path(os.environ.get("ARKNOVA_ARKOS19_DIR", str(REPO_ROOT / "models" / "arkos-1.9")))
+ARKOS_19_UNIVERSAL_600M = Path(os.environ.get("ARKNOVA_ARKOS19_CKPT", str(ARKOS_19_DIR / "arkos_1.9_universal_600m.pt")))
 WSL_U19_SCRIPT = Path(__file__).resolve().parent / "py_u19_wsl_worker.py"
 
 
@@ -125,35 +102,28 @@ def _default_rs_v19_roots() -> tuple[Path, Path]:
 
 RS_V20_REPO_ROOT, RS_V20_PKG_ROOT = _default_rs_v20_roots()
 RS_V19_REPO_ROOT, RS_V19_PKG_ROOT = _default_rs_v19_roots()
-
-# Legacy backward-compatible constants retained only so older references do not break imports
-PPO_289M_CHECKPOINT = RESEARCH_EXPERIMENTS_DIR / "py-20m-mix25-u24k-cont-fp32-20261125" / "ema_289M.pt"
+RS_REPO_ROOT = RS_V20_REPO_ROOT
+PPO_289M_CHECKPOINT = RESEARCH_EXPERIMENTS_DIR / "ema_289M.pt"
 ARKOS_16_UNIVERSAL_289M = PPO_289M_CHECKPOINT
-ARKOS_18_DIR = REPO_ROOT / "models" / "arkos-1.8"
+ARKOS_18_DIR = Path(os.environ.get("ARKNOVA_ARKOS18_DIR", str(REPO_ROOT / "models" / "arkos-1.8")))
 ARKOS_18_OMNI_3B = ARKOS_18_DIR / "arkos_1.8_omni_3b.pt"
 ARKOS_18_MAP0_3B = ARKOS_18_DIR / "arkos_1.8_map0_3b.pt"
 ARKOS_18_MAP0_PRO_1B = ARKOS_18_DIR / "arkos_1.8_map0_pro_1b.pt"
 ARKOS_18_MAPS: dict[str, tuple[str, str]] = {
-    "map0": ("map0", "Map0"),
-    "plana": ("mapa", "MapA"),
-    "plan1a": ("map1a", "Map1A"),
-    "plan2a": ("map2a", "Map2A"),
-    "plan3a": ("map3a", "Map3A"),
-    "plan4a": ("map4a", "Map4A"),
-    "plan5a": ("map5a", "Map5A"),
-    "plan6a": ("map6a", "Map6A"),
-    "plan7a": ("map7a", "Map7A"),
-    "plan8a": ("map8a", "Map8A"),
+    "map0": ("map0", "Map0"), "plana": ("mapa", "MapA"),
+    "plan1a": ("map1a", "Map1A"), "plan2a": ("map2a", "Map2A"),
+    "plan3a": ("map3a", "Map3A"), "plan4a": ("map4a", "Map4A"),
+    "plan5a": ("map5a", "Map5A"), "plan6a": ("map6a", "Map6A"),
+    "plan7a": ("map7a", "Map7A"), "plan8a": ("map8a", "Map8A"),
 }
-PPO_3000M_CHECKPOINT = ARKOS_20_CHECKPOINT
-PPO_2000M_CHECKPOINT = ARKOS_20_CHECKPOINT
-PPO_1400M_CHECKPOINT = ARKOS_20_CHECKPOINT
-RS_REPO_ROOT = RS_V20_REPO_ROOT
+PPO_3000M_CHECKPOINT = ARKOS_18_MAP0_3B if ARKOS_18_MAP0_3B.is_file() else ARKOS_18_OMNI_3B
+PPO_2000M_CHECKPOINT = PPO_3000M_CHECKPOINT
+PPO_1400M_CHECKPOINT = PPO_3000M_CHECKPOINT
 WSL_GEN4TITAN_SCRIPT = WSL_ARKOS20_SCRIPT
-PPO_286M_CHECKPOINT = RESEARCH_EXPERIMENTS_DIR / "cloud_phase0_v17_20261203" / "ema_286M.pt"
+PPO_286M_CHECKPOINT = RESEARCH_EXPERIMENTS_DIR / "ema_286M.pt"
 ARKOS_17_MAP0_286M = PPO_286M_CHECKPOINT
 WSL_U286M_SCRIPT = WSL_U19_SCRIPT
-WSL_PY_BIN = os.environ.get("ARKNOVA_WSL_PY_BIN", "/root/arknova-ppo/venv/bin/python")
+WSL_PY_BIN = os.environ.get("ARKNOVA_WSL_PY_BIN", sys.executable)
 U286M_IDLE_TIMEOUT_SECONDS = 150.0
 
 PPO_CHECKPOINTS = {
@@ -242,6 +212,7 @@ def _project_cube_label_zh(cid_cube: str) -> str:
 def _project_cube_bonuses_by_map() -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for cand in (
+        ROOT.parent / "go-backend" / "internal" / "game" / "data" / "maps.json",
         ROOT.parents[2] / "internal" / "game" / "data" / "maps.json",
         ROOT.parent / "data" / "maps.json",
     ):
@@ -482,6 +453,13 @@ def _describe_marine_item(st: S.State, idx_opt: int, item: dict[str, Any]) -> di
     source = str(item.get("card") or item.get("source") or "")
     if op == "gain":
         kind_s = str(item.get("kind") or "")
+        if kind_s == "upgrade":
+            return {
+                "id": str(idx_opt),
+                "source": source or "map",
+                "op": "upgrade_action",
+                "amount": 0,
+            }
         return {
             "id": str(idx_opt),
             "source": source,
@@ -1470,6 +1448,12 @@ def _advance_turn_num(prev_turn: int, prev_st: S.State, next_st: S.State) -> int
     return prev_turn
 
 
+def _advance_round_num(prev_round: int, prev_st: S.State, next_st: S.State) -> int:
+    if prev_st.break_pos > 0 and next_st.break_pos == 0 and not next_st.over:
+        return int(prev_round) + 1
+    return int(prev_round)
+
+
 def _projected_final_left(st: S.State) -> int:
     """Return remaining final turns (including the current active turn), matching Go `State.FinalLeft`."""
     if st.end_by is None or st.final_turns is None:
@@ -1489,6 +1473,7 @@ def synthesize_go_state(
     *,
     redact_for: int | None = None,
     turn_num: int = 0,
+    round_num: int = 1,
 ) -> dict[str, Any]:
     phase, active, pending, resolution = _pending_and_resolution(st)
     if st.stack and st.stack[-1].kind in ("ab_resist", "map_store_card") and resolution and isinstance(resolution.get("input"), dict):
@@ -1618,9 +1603,9 @@ def synthesize_go_state(
             "supports": supports_out,
             "discardBoostUnlocked": bool(pp.discard_boost_unlocked),
             "discardBoostUsed": bool(st.turn_flags.get("discard_boost")) if i == st.current else False,
-            "harborUsed": bool(st.turn_flags.get("harbor_used")) if i == st.current else False,
+            "harborUsed": bool(st.turn_flags.get("harbor_used") or st.turn_flags.get("harbor")) if i == st.current else False,
             "income": int(T.appeal_income(pp.appeal)),
-            "discount": 0,
+            "discount": _player_flat_animal_discount(st, pp),
             "score": p_score,
             "turnsTaken": int(getattr(pp, "turns_taken", 0)),
             "objectives": [] if hide_private else list(pp.final_cards),
@@ -1666,8 +1651,11 @@ def synthesize_go_state(
         donations_arr = []
     break_limit = int(T.BREAK_TRACK.get(st.n, 9))
     final_left = _projected_final_left(st)
+    # RT-28: `ab_hunter` flips public cards; `ab_pick` (scavenging/perception) is PRIVATE to the actor
+    # and belongs strictly in `resolution.input.cards` (which Go `State.Project` strips for other viewers),
+    # NEVER in broadcast `revealed`.
     revealed_out: list[str] = []
-    if st.stack and st.stack[-1].kind in ("ab_hunter", "ab_pick"):
+    if st.stack and st.stack[-1].kind == "ab_hunter":
         if redact_for is None or st.stack[-1].player == redact_for:
             revealed_out = [str(c) for c in (st.stack[-1].data.get("cards") or ())]
 
@@ -1737,10 +1725,10 @@ def synthesize_go_state(
         "actionDraft": draft_out,
         "break": int(st.break_pos),
         "breakLimit": break_limit,
-        "round": 1,
+        "round": max(1, int(round_num)),
         "finalLeft": final_left,
         "finalTriggered": st.end_by is not None,
-        "inBreak": False,
+        "inBreak": bool(not st.over and any(f.kind == "break" for f in st.stack)),
         "projects": projects_out,
         "donations": donations_arr,
         "associationSupplies": association_supplies,
@@ -1848,6 +1836,7 @@ def legal_options_view(st: S.State, viewer: int) -> list[dict[str, Any]]:
             {
                 "index": i,
                 "key": ["project_cube", str(cid)],
+                "pyKey": json.dumps(["project_cube", str(cid)], separators=(",", ":"), ensure_ascii=False),
                 "label": f"移走左缘项目方块：{cid}",
             }
             for i, cid in enumerate(st.stack[-1].data.get("cubes") or ())
@@ -1867,6 +1856,7 @@ def legal_options_view(st: S.State, viewer: int) -> list[dict[str, Any]]:
         out.append({
             "index": i,
             "key": k,
+            "pyKey": json.dumps(k, separators=(",", ":"), ensure_ascii=False),
             "label": opt.label or " ".join(str(x) for x in k),
         })
     return out
@@ -3232,6 +3222,25 @@ def translate_and_step(st: S.State, seat: int, cmd: dict[str, Any], *, step=engi
     raise ValueError(f"命令 {ckind!r} 无法在当前 Python 窗口 {top.kind!r} 执行")
 
 
+def _player_flat_animal_discount(st: S.State, pp: S.Player) -> int:
+    """RT-84: Compute Go `Player.Discount` (unconditional flat discount subtracted from ALL animals in
+    `internal/game/card_values.go`). Standard Ark Nova discounts — Partner Zoos (-3 by continent),
+    Sponsors 229 (-3 small) / 230 (-4 large), Animals 3 I (-2), and Hollywood Hills (-1) — are already
+    dynamically projected by Go `projectCardValues()` from `partners`, `played`, `resolution`, and
+    `enclosures` (matching `runtime/arknova/actions/animals.py:_cost`). Putting conditional discounts
+    here would double-subtract them and corrupt wrong-size animal costs."""
+    _ = st
+    total = 0
+    for cid in getattr(pp, "zoo_cards", ()) or ():
+        card = cards.player_card(pp, cid)
+        if not card:
+            continue
+        flat = card.get("flat_animal_discount")
+        if isinstance(flat, int) and not isinstance(flat, bool) and flat > 0:
+            total += flat
+    return total
+
+
 def _win_to_wsl_path(p: Path) -> str:
     resolved = p.resolve()
     drive = resolved.drive.rstrip(":").lower()
@@ -3262,8 +3271,175 @@ def _resolve_worker_device(requested: str) -> str:
     return "cpu" if str(requested).lower() == "cpu" else "cuda"
 
 
+_GPU_LOCK_PROBE_PY = """
+import fcntl, json, os, sys
+d = sys.argv[1]
+lf = os.path.join(d, "gpu_heavy.lock")
+sf = os.path.join(d, "status.json")
+flock_exists = os.path.isfile(lf)
+flock_held = False
+if flock_exists:
+    fd = os.open(lf, os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except BlockingIOError:
+        flock_held = True
+    finally:
+        os.close(fd)
+st = None
+pid_alive = False
+if os.path.isfile(sf):
+    try:
+        with open(sf, "r", encoding="utf-8") as fh:
+            st = json.load(fh)
+        pid = int(st.get("pid") or 0)
+        if pid > 0 and os.path.isfile(f"/proc/{pid}/cmdline"):
+            with open(f"/proc/{pid}/cmdline", "rb") as ch:
+                pid_alive = bool(ch.read().strip())
+    except Exception:
+        st = None
+locked = flock_held if flock_exists else pid_alive
+print(json.dumps({"locked": bool(locked), "flockHeld": bool(flock_held), "pidAlive": bool(pid_alive), "status": st if locked else None}))
+""".strip()
+
+_GPU_LOCK_CACHE_LOCK = threading.Lock()
+_GPU_LOCK_CACHE_AT: float = 0.0
+_GPU_LOCK_CACHE_VAL: tuple[bool, dict[str, Any] | None] = (False, None)
+_GPU_LOCK_TTL_SECONDS: float = 2.0
+
+
+def _coop_locks_dir() -> Path:
+    override = os.environ.get("ARKNOVA_COOP_LOCK_DIR", "").strip()
+    if override:
+        return Path(override)
+    return ROOT.parents[2] / ".coop_locks"
+
+
+def _evict_gpu_wsl_clients() -> int:
+    """RT-75: Immediately unload all resident GPU WSL worker processes when training holds GPU lock,
+    releasing 1-2 GB VRAM instead of waiting for the 30-minute idle timer."""
+    evicted = 0
+    gpu_clients = (
+        _ARKOS20_GPU_CLIENT,
+        _U19_GPU_CLIENT,
+        _GEN4_GPU_CLIENT,
+        _U289M_CLIENT,
+        _U286M_CLIENT if (_U286M_CLIENT is not None and _U286M_CLIENT.device == "cuda") else None,
+    )
+    for client in gpu_clients:
+        if client is not None and client.is_running():
+            try:
+                client.close()
+                evicted += 1
+            except Exception:
+                pass
+    return evicted
+
+
+def _check_gpu_lock(*, force: bool = False) -> tuple[bool, dict[str, Any] | None]:
+    """RT-24 / RT-75: Probe real WSL2 `.coop_locks/gpu_heavy.lock` kernel flock + WSL `/proc/<pid>` liveness.
+    Fail-CLOSED (`gpuLocked=True`) on any probe timeout/error/non-zero exit when lock files exist, and
+    immediately evict resident GPU WSL workers whenever `gpuLocked=True`."""
+    global _GPU_LOCK_CACHE_AT, _GPU_LOCK_CACHE_VAL
+    now = time.monotonic()
+    with _GPU_LOCK_CACHE_LOCK:
+        if not force and (now - _GPU_LOCK_CACHE_AT) < _GPU_LOCK_TTL_SECONDS:
+            cached = _GPU_LOCK_CACHE_VAL
+            if cached[0]:
+                # Drop lock before evicting to avoid lock-ordering issues.
+                pass
+            else:
+                return cached
+        else:
+            cached = None
+
+    if cached is not None:
+        if cached[0]:
+            _evict_gpu_wsl_clients()
+        return cached
+
+    lock_dir = _coop_locks_dir()
+    lock_file = lock_dir / "gpu_heavy.lock"
+    status_file = lock_dir / "status.json"
+    if not lock_file.is_file() and not status_file.is_file():
+        res: tuple[bool, dict[str, Any] | None] = (False, None)
+    else:
+        fail_closed_info = {
+            "owner": "unknown",
+            "pid": 0,
+            "desc": "gpu_lock probe failed (fail-closed)",
+            "vramEstGb": 0.0,
+            "startedAt": "",
+            "failClosed": True,
+        }
+        res = (True, fail_closed_info)
+        try:
+            wsl_dir = _win_to_wsl_path(lock_dir)
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(
+                ["wsl", "--", "/usr/bin/python3", "-c", _GPU_LOCK_PROBE_PY, wsl_dir],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=4.0,
+                creationflags=creationflags,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                parsed_ok = False
+                for line in reversed(proc.stdout.splitlines()):
+                    s = line.strip()
+                    if s.startswith("{") and s.endswith("}"):
+                        data = json.loads(s)
+                        if "locked" in data:
+                            parsed_ok = True
+                            if bool(data.get("locked")):
+                                raw_st = data.get("status") if isinstance(data.get("status"), dict) else {}
+                                info = {
+                                    "owner": str(raw_st.get("owner") or "unknown"),
+                                    "pid": int(raw_st.get("pid") or 0),
+                                    "desc": str(raw_st.get("desc") or "gpu_heavy.lock held"),
+                                    "vramEstGb": float(raw_st.get("vram_est_gb") or 0.0),
+                                    "startedAt": str(raw_st.get("started_at") or ""),
+                                }
+                                res = (True, info)
+                            else:
+                                res = (False, None)
+                            break
+                if not parsed_ok:
+                    res = (True, {**fail_closed_info, "desc": "gpu_lock probe emitted no valid JSON (fail-closed)"})
+            else:
+                res = (True, {**fail_closed_info, "desc": f"gpu_lock probe rc={proc.returncode} (fail-closed)"})
+        except Exception as exc:
+            res = (True, {**fail_closed_info, "desc": f"gpu_lock probe error: {type(exc).__name__} (fail-closed)"})
+
+    with _GPU_LOCK_CACHE_LOCK:
+        _GPU_LOCK_CACHE_AT = time.monotonic()
+        _GPU_LOCK_CACHE_VAL = res
+    if res[0]:
+        _evict_gpu_wsl_clients()
+    return res
+
+
+def _resolve_effective_compute(requested: Any) -> tuple[str, str, bool, dict[str, Any] | None, str | None]:
+    req_norm = "cpu" if str(requested or "gpu").strip().lower() == "cpu" else "gpu"
+    gpu_locked, lock_info = _check_gpu_lock()
+    if req_norm == "gpu" and gpu_locked:
+        return req_norm, "cpu", True, lock_info, "gpu_locked_by_training"
+    return req_norm, req_norm, gpu_locked, lock_info, None
+
+
+def _live_hip_graph_status(gpu_locked: bool) -> bool:
+    if gpu_locked:
+        return False
+    if _ARKOS20_GPU_CLIENT is not None and _ARKOS20_GPU_CLIENT.is_running():
+        return bool(_ARKOS20_GPU_CLIENT.live_hip_graph())
+    return False
+
+
 class _U286MWSLClient:
-    """Lazy persistent inference client (native GPU/CPU or legacy WSL2) with idle auto-unload."""
+    """Lazy persistent WSL2 inference client (ROCm GPU or CPU) with idle auto-unload."""
 
     def __init__(
         self,
@@ -3291,6 +3467,14 @@ class _U286MWSLClient:
         self._proc: subprocess.Popen[str] | None = None
         self._idle_timer: threading.Timer | None = None
         self._timer_gen: int = 0
+        self.ready_info: dict[str, Any] = {}
+        self._last_hip_graph: bool = False
+
+    def live_hip_graph(self) -> bool:
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                return False
+            return bool(self._last_hip_graph)
 
     def _cancel_idle_timer_locked(self) -> None:
         self._timer_gen += 1
@@ -3335,6 +3519,7 @@ class _U286MWSLClient:
 
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         eff_device = _resolve_worker_device(self.device)
+        omp_threads = "6" if eff_device == "cpu" else "1"
         if _use_native_worker():
             ckpt_str = self.wsl_ckpt if self.wsl_ckpt else str(self.ckpt)
             if not Path(ckpt_str).is_file():
@@ -3351,12 +3536,12 @@ class _U286MWSLClient:
             if self.extra_cli_args:
                 cmd_list.extend(self.extra_cli_args)
             else:
-                cmd_list.extend(["--repo", str(RESEARCH_ROOT), "--workers", "8"])
+                cmd_list.extend(["--repo", str(ROOT), "--workers", "8"])
             child_env = dict(os.environ)
             child_env["ARKNOVA_FASTFORWARD"] = "0"
-            child_env["OMP_NUM_THREADS"] = "1"
-            child_env["MKL_NUM_THREADS"] = "1"
-            child_env["OPENBLAS_NUM_THREADS"] = "1"
+            child_env["OMP_NUM_THREADS"] = omp_threads
+            child_env["MKL_NUM_THREADS"] = omp_threads
+            child_env["OPENBLAS_NUM_THREADS"] = omp_threads
             if eff_device == "cpu":
                 child_env["HIP_VISIBLE_DEVICES"] = "-1"
                 child_env["CUDA_VISIBLE_DEVICES"] = ""
@@ -3364,7 +3549,7 @@ class _U286MWSLClient:
                 cur_pp = child_env.get("PYTHONPATH", "")
                 child_env["PYTHONPATH"] = self.custom_pythonpath + (os.pathsep + cur_pp if cur_pp else "")
             else:
-                extra_pp = [str(RESEARCH_ROOT), str(RS_V19_REPO_ROOT), str(RS_V19_PKG_ROOT)]
+                extra_pp = [str(ROOT), str(RESEARCH_ROOT), str(RS_V19_REPO_ROOT), str(RS_V19_PKG_ROOT)]
                 cur_pp = child_env.get("PYTHONPATH", "")
                 child_env["PYTHONPATH"] = os.pathsep.join(extra_pp + ([cur_pp] if cur_pp else []))
             proc = subprocess.Popen(
@@ -3380,11 +3565,11 @@ class _U286MWSLClient:
                 creationflags=creationflags,
             )
         else:
-            wsl_repo = _win_to_wsl_path(RESEARCH_ROOT)
+            wsl_repo = _win_to_wsl_path(ROOT)
             wsl_script = _win_to_wsl_path(self.script)
             wsl_ckpt = self.wsl_ckpt if self.wsl_ckpt else _win_to_wsl_path(self.ckpt)  # type: ignore[arg-type]
             wsl_rocm = _win_to_wsl_path(ROCM_ENV_SH)
-            prefix = f"source {shlex.quote(wsl_rocm)} && "
+            prefix = f"source {shlex.quote(wsl_rocm)} && " if ROCM_ENV_SH.is_file() else ""
             if eff_device == "cpu":
                 prefix += 'export HIP_VISIBLE_DEVICES=-1 CUDA_VISIBLE_DEVICES="" && '
             if self.extra_cli_args:
@@ -3394,7 +3579,7 @@ class _U286MWSLClient:
             py_path = self.custom_pythonpath if self.custom_pythonpath else wsl_repo
             cmd_str = (
                 f"{prefix}"
-                f"export ARKNOVA_FASTFORWARD=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 && "
+                f"export ARKNOVA_FASTFORWARD=0 OMP_NUM_THREADS={omp_threads} MKL_NUM_THREADS={omp_threads} OPENBLAS_NUM_THREADS={omp_threads} && "
                 f"export PYTHONPATH={shlex.quote(py_path)} && "
                 f"exec {shlex.quote(WSL_PY_BIN)} -u {shlex.quote(wsl_script)} "
                 f"--checkpoint {shlex.quote(wsl_ckpt)} --device {shlex.quote(eff_device)} {cli_tail}"
@@ -3428,6 +3613,7 @@ class _U286MWSLClient:
             err_thread.start()
         assert proc.stdout is not None
         ready = False
+        ready_msg: dict[str, Any] = {}
         for line in proc.stdout:
             raw = line.strip()
             if not raw:
@@ -3436,6 +3622,7 @@ class _U286MWSLClient:
                 msg = json.loads(raw)
                 if msg.get("ready"):
                     ready = True
+                    ready_msg = msg
                     break
             except json.JSONDecodeError:
                 continue
@@ -3451,6 +3638,8 @@ class _U286MWSLClient:
                 raise RuntimeError(f"{self.label} 启动失败（{detail}）")
             raise RuntimeError(f"{self.label} 启动失败（未能就绪）")
         self._proc = proc
+        self.ready_info = ready_msg
+        self._last_hip_graph = bool(ready_msg.get("hipGraph", False))
 
     def ask(self, payload: dict[str, Any]) -> dict[str, Any]:
         req_line = json.dumps(payload, ensure_ascii=False) + "\n"
@@ -3470,6 +3659,8 @@ class _U286MWSLClient:
                         resp = json.loads(resp_line)
                         if not resp.get("ok"):
                             raise RuntimeError(resp.get("error") or f"{self.label} 推理失败")
+                        if "hipGraph" in resp and (payload.get("op") in ("ping", "macro_choose") and (payload.get("op") == "ping" or resp.get("searched"))):
+                            self._last_hip_graph = bool(resp.get("hipGraph"))
                         return resp
                     except Exception as exc:
                         last_err = exc
@@ -3595,8 +3786,8 @@ def _canonical_rust_history(
     query_seat: int | None = None,
     n_players: int = 2,
 ) -> list[str]:
-    """Order simultaneous opening draft/setup steps into canonical (0 -> 1 -> ... -> n-1) Rust order."""
-    sim_tags = ("action_draft:", "setup_keep")
+    """Order simultaneous draft/setup/discard steps into canonical (0 -> 1 -> ... -> n-1) Rust order."""
+    sim_tags = ("action_draft:", "setup_keep", "discard_hand", "discard_final")
     ordered: list[str] = []
     i = 0
     n = len(raw_steps)
@@ -3640,6 +3831,7 @@ _GEN4_PRESET_MAP = {
     "ultra": "ultra",
     "gen4_titan": "ultra",
     "deep": "ultra",
+    "v43": "ultra",
 }
 
 
@@ -3686,8 +3878,8 @@ class _Gen4TitanWSLBotAdapter:
     ):
         import torch
 
-        raw_preset = str(preset or ("low" if float(getattr(self, "soft_budget", 5.0)) <= 2.0 else "ultra")).strip().lower()
-        norm_preset = _GEN4_PRESET_MAP.get(raw_preset, "ultra")
+        raw_preset = str(preset or ("low" if float(getattr(self, "soft_budget", 5.0)) <= 2.0 else "high")).strip().lower()
+        norm_preset = _GEN4_PRESET_MAP.get(raw_preset, "high")
         comp_mode = "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu"
 
         if (norm_preset == "low" and comp_mode == "cpu") or room is None or "rust_steps" not in room:
@@ -3750,17 +3942,21 @@ _ARKOS20_PRESET_MAP = {
     "deep": "ultra",
     "v43_titan": "ultra",
     "titan": "ultra",
+    "v43": "ultra",
 }
 
 
 class _Arkos20WSLBotAdapter:
-    """Adapter for Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC) + MacroSearch v4.3 + Learned BeliefNet V1 + V_obs + ROCm HIP Graph."""
+    """Adapter for Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC, C*_Uniform) + MacroSearch v4.3 + V_obs + ROCm HIP Graph."""
 
     def __init__(self, gpu_client: _U286MWSLClient, cpu_client: _U286MWSLClient):
         self.gpu_client = gpu_client
         self.cpu_client = cpu_client
         self.soft_budget = 5.0
         self.last_fallback_reason: str = ""
+        self.last_fallback_model: str = ""
+        self.last_eval_fallback_steps: int = 0
+        self.last_eval_fallback_model: str = ""
 
     def _client_for(self, compute: str) -> _U286MWSLClient:
         return self.cpu_client if str(compute or "gpu").strip().lower() == "cpu" else self.gpu_client
@@ -3787,6 +3983,7 @@ class _Arkos20WSLBotAdapter:
             u19_bot = _load_ppo_bot_from_path(ARKOS_19_UNIVERSAL_600M, compute=compute)
             probs, val = u19_bot.probabilities(state, options)
             if len(probs) == len(options):
+                self.last_fallback_model = "arkos-1.9-universal-600m"
                 return probs, float(val)
         except Exception as fb_exc:
             sys.stderr.write(f"[Arkos20 fallback] Arkos 1.9 fallback failed: {fb_exc} -> delegating to GreedyBot\n")
@@ -3794,6 +3991,7 @@ class _Arkos20WSLBotAdapter:
         # Tier-2 safety net: deterministic GreedyBot heuristic (NEVER blind uniform / pyopt:0).
         n = len(options)
         if n <= 1:
+            self.last_fallback_model = "forced-single"
             return torch.ones((n,), dtype=torch.float32), 0.0
         try:
             from arknova.bot import GreedyBot
@@ -3803,8 +4001,10 @@ class _Arkos20WSLBotAdapter:
             best_idx = next((i for i, o in enumerate(options) if o.key == choice.key), 0)
             arr = [0.05 / max(1, n - 1)] * n
             arr[best_idx] = 0.95
+            self.last_fallback_model = "python-heuristic-greedy"
             return torch.tensor(arr, dtype=torch.float32), 0.0
         except Exception:
+            self.last_fallback_model = "uniform-emergency"
             return torch.full((n,), 1.0 / max(1, n), dtype=torch.float32), 0.0
 
     def search_detailed(
@@ -3814,19 +4014,59 @@ class _Arkos20WSLBotAdapter:
         *,
         room_code: str = "",
         room: dict[str, Any] | None = None,
+        at_seq: int | None = None,
         preset: str | None = None,
         compute: str = "gpu",
     ) -> dict[str, Any] | None:
         self.last_fallback_reason = ""
+        self.last_fallback_model = ""
         if room is None or "rust_steps" not in room:
             self.last_fallback_reason = "missing room/rust_steps history"
             return None
-        raw_preset = str(preset or "ultra").strip().lower()
-        norm_preset = _ARKOS20_PRESET_MAP.get(raw_preset, "ultra")
+        rust_steps_list = room["rust_steps"]
+        seq_idx = (len(rust_steps_list) - 1) if at_seq is None else int(at_seq)
+        if seq_idx < 0 or seq_idx >= len(rust_steps_list):
+            self.last_fallback_reason = f"atSeq {seq_idx} out of range"
+            return None
+        raw_preset = str(preset or "high").strip().lower()
+        norm_preset = _ARKOS20_PRESET_MAP.get(raw_preset, "high")
         comp_mode = "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu"
         actor = int(state.stack[-1].player) if state.stack else 0
-        raw_steps = room["rust_steps"][-1]
-        history_steps = [[int(s), str(k)] for (_tag, s, k) in raw_steps]
+        # RT-88 (EXTRA-8): Short-circuit single-remaining Oracle auto-resolved UI confirmation frames
+        # (where Rust ParityEnv has already auto-advanced to the next frame) with deterministic 1.0
+        # confirmation prob and real V_obs evaluation, avoiding spurious caller_keys mismatch fallback.
+        if state.stack and _is_oracle_auto_resolved_frame(state, state.stack[-1]):
+            probs_auto, chosen_auto = _auto_resolved_confirm_probs(options)
+            ev_auto = self.eval_vobs_perspective(
+                state, actor, room_code=room_code, room=room, at_seq=seq_idx, compute=comp_mode, k_worlds=2
+            )
+            return {
+                "ok": True,
+                "fallback": False,
+                "preset": norm_preset,
+                "probs": probs_auto,
+                "chosen_idx": chosen_auto,
+                "val": float(ev_auto.get("val", 0.0)) if ev_auto else 0.0,
+                "v_obs": ev_auto.get("v_obs") if ev_auto else None,
+                "searched": False,
+                "verified": False,
+                "cands": [chosen_auto],
+                "cand_scores": [],
+                "belief_queried": False,
+                "belief_applied": False,
+                "belief_final_weighted_worlds": 0,
+                "belief_hand_weighted_worlds": 0,
+                "hipGraph": False,
+                "compute": comp_mode,
+                "model": "arkos-2.0-4.5b-multihead",
+                "autoResolvedFrame": str(state.stack[-1].kind),
+            }
+        raw_steps = rust_steps_list[seq_idx]
+        history_steps = [
+            [int(s), str(k), str(tag)]
+            for (tag, s, k) in raw_steps
+            if not str(tag).startswith("skip:")
+        ]
         caller_keys = [json.dumps(_json_safe(o.key), separators=(",", ":"), ensure_ascii=False) for o in options]
         raw_seed = int(room.get("seed") or 0)
         det_seed = (20261300 ^ ((raw_seed * 131 + len(history_steps)) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
@@ -3853,6 +4093,65 @@ class _Arkos20WSLBotAdapter:
         })
         if resp.get("fallback"):
             self.last_fallback_reason = str(resp.get("reason") or "ParityEnv fallback")
+            return None
+        resp["compute"] = comp_mode
+        resp["model"] = "arkos-2.0-4.5b-multihead"
+        return resp
+
+    def eval_vobs_perspective(
+        self,
+        state: S.State,
+        seat: int,
+        *,
+        room_code: str = "",
+        room: dict[str, Any] | None = None,
+        at_seq: int | None = None,
+        compute: str = "gpu",
+        k_worlds: int | None = None,
+    ) -> dict[str, Any] | None:
+        self.last_fallback_reason = ""
+        self.last_fallback_model = ""
+        if room is None or "rust_steps" not in room:
+            self.last_fallback_reason = "missing room/rust_steps history"
+            return None
+        rust_steps_list = room["rust_steps"]
+        idx = (len(rust_steps_list) - 1) if at_seq is None else int(at_seq)
+        if idx < 0 or idx >= len(rust_steps_list):
+            self.last_fallback_reason = f"atSeq {idx} out of range"
+            return None
+        comp_mode = "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu"
+        raw_steps = rust_steps_list[idx]
+        history_steps = [
+            [int(s), str(k), str(tag)]
+            for (tag, s, k) in raw_steps
+            if not str(tag).startswith("skip:")
+        ]
+        raw_seed = int(room.get("seed") or 0)
+        det_seed = (20261400 ^ ((raw_seed * 131 + len(history_steps) * 17 + int(seat)) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
+        seat_maps = [
+            state.map_name_for(0) if hasattr(state, "map_name_for") else "map0",
+            state.map_name_for(1) if hasattr(state, "map_name_for") else "map0",
+        ]
+        promo_packs = list(room.get("options", {}).get("promoPacks") or ())
+        merge_eff = bool(getattr(state, "merge_effect_choices", False))
+        client = self._client_for(comp_mode)
+        payload: dict[str, Any] = {
+            "op": "eval_vobs_perspective",
+            "code": str(room_code or ""),
+            "seed": raw_seed,
+            "map_name": seat_maps[0],
+            "seat_maps": seat_maps,
+            "promo_packs": promo_packs,
+            "merge_effect_choices": merge_eff,
+            "history_steps": history_steps,
+            "seat": int(seat),
+            "det_seed": det_seed,
+        }
+        if k_worlds is not None:
+            payload["k_worlds"] = int(k_worlds)
+        resp = client.ask(payload)
+        if resp.get("fallback"):
+            self.last_fallback_reason = str(resp.get("reason") or "ParityEnv eval fallback")
             return None
         resp["compute"] = comp_mode
         resp["model"] = "arkos-2.0-4.5b-multihead"
@@ -3923,30 +4222,54 @@ class _Arkos20WSLBotAdapter:
             st0.map_name_for(1) if hasattr(st0, "map_name_for") else "map0",
         ]
         wire_items = []
-        for x in pending_evals:
+        wire_orig_indices: list[int] = []
+        auto_results: dict[int, tuple[list[float], float]] = {}
+        for orig_i, x in enumerate(pending_evals):
             s_idx = int(x["state_idx"])
             eval_st = x["eval_st"]
             opts = x["opts"]
             actor = int(eval_st.stack[-1].player) if eval_st.stack else 0
+            if eval_st.stack and _is_oracle_auto_resolved_frame(eval_st, eval_st.stack[-1]):
+                probs_auto, _ = _auto_resolved_confirm_probs(opts)
+                ev_auto = self.eval_vobs_perspective(
+                    eval_st, actor, room=room, at_seq=s_idx, compute=compute, k_worlds=2
+                )
+                auto_results[orig_i] = (probs_auto, float(ev_auto.get("val", 0.0)) if ev_auto else 0.0)
+                continue
             steps_at = rust_steps[s_idx] if s_idx < len(rust_steps) else []
-            hsteps = [[int(s), str(k)] for (_tag, s, k) in steps_at]
+            hsteps = [
+                [int(s), str(k), str(tag)]
+                for (tag, s, k) in steps_at
+                if not str(tag).startswith("skip:")
+            ]
             ckeys = [json.dumps(_json_safe(o.key), separators=(",", ":"), ensure_ascii=False) for o in opts]
             wire_items.append({"history_steps": hsteps, "actor": actor, "caller_keys": ckeys})
+            wire_orig_indices.append(orig_i)
         promo_packs = list(room.get("options", {}).get("promoPacks") or ())
         merge_eff = bool(getattr(st0, "merge_effect_choices", False))
-        client = self._client_for(compute)
-        resp = client.ask({
-            "op": "batch_eval_history",
-            "seed": raw_seed,
-            "map_name": seat_maps[0],
-            "seat_maps": seat_maps,
-            "promo_packs": promo_packs,
-            "merge_effect_choices": merge_eff,
-            "items": wire_items,
-        })
+        batched_by_orig: dict[int, dict[str, Any]] = {}
+        if wire_items:
+            client = self._client_for(compute)
+            resp = client.ask({
+                "op": "batch_eval_history",
+                "seed": raw_seed,
+                "map_name": seat_maps[0],
+                "seat_maps": seat_maps,
+                "promo_packs": promo_packs,
+                "merge_effect_choices": merge_eff,
+                "items": wire_items,
+            })
+            for orig_i, item in zip(wire_orig_indices, resp.get("results") or []):
+                batched_by_orig[orig_i] = item
         out: list[tuple[list[float], float]] = []
         fallback_u19 = None
-        for x, item in zip(pending_evals, resp.get("results") or []):
+        self.last_eval_fallback_steps = 0
+        self.last_eval_fallback_model = ""
+        for orig_i, x in enumerate(pending_evals):
+            if orig_i in auto_results:
+                out.append(auto_results[orig_i])
+                continue
+            item = batched_by_orig.get(orig_i) or {}
             probs = [float(p) for p in (item.get("probs") or [])]
             if len(probs) == len(x["opts"]):
                 out.append((probs, float(item.get("val", 0.0))))
@@ -3955,6 +4278,8 @@ class _Arkos20WSLBotAdapter:
                     fallback_u19 = _load_ppo_bot_from_path(ARKOS_19_UNIVERSAL_600M, compute=compute)
                 fp, fv = fallback_u19.probabilities(x["eval_st"], x["opts"])
                 out.append(([float(p) for p in fp.tolist()], float(fv)))
+                self.last_eval_fallback_steps += 1
+                self.last_eval_fallback_model = "arkos-1.9-universal-600m"
         return out
 
 
@@ -3985,6 +4310,11 @@ _U19_PRESET_MAP = {
 class _U19WSLBotAdapter(_U286MWSLBotAdapter):
     """Adapter for Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP on WSL2 GPU/CPU with ParityEnv sync."""
 
+    def __init__(self, client: _U286MWSLClient):
+        super().__init__(client)
+        self.last_fallback_reason: str = ""
+        self.last_fallback_model: str = ""
+
     def search_detailed(
         self,
         state: S.State,
@@ -3992,26 +4322,76 @@ class _U19WSLBotAdapter(_U286MWSLBotAdapter):
         *,
         room_code: str = "",
         room: dict[str, Any] | None = None,
+        at_seq: int | None = None,
         preset: str | None = None,
         compute: str = "gpu",
     ) -> dict[str, Any] | None:
-        raw_preset = str(preset or ("low" if float(getattr(self, "soft_budget", 5.0)) <= 2.0 else "ultra")).strip().lower()
-        norm_preset = _U19_PRESET_MAP.get(raw_preset, "ultra")
+        self.last_fallback_reason = ""
+        self.last_fallback_model = ""
+        raw_preset = str(preset or ("low" if float(getattr(self, "soft_budget", 5.0)) <= 2.0 else "high")).strip().lower()
+        norm_preset = _U19_PRESET_MAP.get(raw_preset, "high")
 
-        if norm_preset == "low" or room is None or "rust_steps" not in room:
+        if norm_preset == "low":
+            return None
+        if room is None or "rust_steps" not in room:
+            self.last_fallback_reason = "missing room/rust_steps history"
+            self.last_fallback_model = "arkos-1.9-universal-600m-0sim"
+            return None
+        rust_steps_list = room["rust_steps"]
+        seq_idx = (len(rust_steps_list) - 1) if at_seq is None else int(at_seq)
+        if seq_idx < 0 or seq_idx >= len(rust_steps_list):
+            self.last_fallback_reason = f"atSeq {seq_idx} out of range"
+            self.last_fallback_model = "arkos-1.9-universal-600m-0sim"
             return None
 
         actor = int(state.stack[-1].player) if state.stack else 0
         n_players = int(state.n)
-        history_keys = _canonical_rust_history(room["rust_steps"][-1], query_seat=actor, n_players=n_players)
+        # RT-88 (EXTRA-8): Short-circuit single-remaining Oracle auto-resolved UI confirmation frames
+        # with deterministic 1.0 confirmation probability and real zero-leak V_obs evaluation.
+        if state.stack and _is_oracle_auto_resolved_frame(state, state.stack[-1]):
+            probs_auto, chosen_auto = _auto_resolved_confirm_probs(options)
+            ev_auto: dict[str, Any] | None = None
+            try:
+                ev_auto = self.eval_vobs_perspective(state, actor, k_worlds=2)
+            except Exception:
+                ev_auto = None
+            val_auto = float(ev_auto.get("val", 0.0)) if ev_auto else 0.0
+            return {
+                "ok": True,
+                "fallback": False,
+                "preset": norm_preset,
+                "probs": probs_auto,
+                "chosen_idx": chosen_auto,
+                "val": val_auto,
+                "v_obs_val": val_auto,
+                "v_obs": ev_auto.get("v_obs") if ev_auto else None,
+                "raw_bias": 0.0,
+                "searched": False,
+                "verified": False,
+                "cands": [chosen_auto],
+                "cand_scores": [],
+                "compute": "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu",
+                "model": "arkos-1.9-universal-600m",
+                "autoResolvedFrame": str(state.stack[-1].kind),
+            }
+        raw_steps = rust_steps_list[seq_idx]
+        filtered_raw_steps = [item for item in raw_steps if not str(item[0]).startswith("skip:")]
+        history_steps = [[int(s), str(k), str(tag)] for (tag, s, k) in filtered_raw_steps]
+        history_keys = _canonical_rust_history(filtered_raw_steps, query_seat=actor, n_players=n_players)
         caller_keys = [json.dumps(_json_safe(o.key), separators=(",", ":"), ensure_ascii=False) for o in options]
         raw_seed = int(room.get("seed") or 0)
-        det_seed = (20261216 ^ ((raw_seed * 131 + len(history_keys)) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
+        det_seed = (20261216 ^ ((raw_seed * 131 + len(history_steps)) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
         seat_maps = [
             state.map_name_for(i) if hasattr(state, "map_name_for") else "map0"
             for i in range(n_players)
         ]
         marine_draft = bool(getattr(state, "draft_enabled", False) or state.action_draft is not None)
+        merge_eff = bool(getattr(state, "merge_effect_choices", False))
+        st_wire = S.clone(state)
+        st_wire.log = None
+        st_wire.ledger = None
+        st_wire.cached_options = None
+        st_wire._cached_legal = None
         resp = self.client.ask({
             "op": "macro_choose",
             "code": str(room_code or ""),
@@ -4023,17 +4403,49 @@ class _U19WSLBotAdapter(_U286MWSLBotAdapter):
             "map_name": seat_maps[0],
             "seat_maps": seat_maps,
             "promo_packs": list(room.get("options", {}).get("promoPacks") or ()),
+            "merge_effect_choices": merge_eff,
+            "history_steps": history_steps,
             "history_keys": history_keys,
             "caller_keys": caller_keys,
+            "state_b64": base64.b64encode(pickle.dumps(st_wire)).decode("ascii"),
             "actor": actor,
             "preset": norm_preset,
             "det_seed": det_seed,
         })
         if resp.get("fallback"):
+            self.last_fallback_reason = str(resp.get("reason") or "u19 ParityEnv fallback")
+            self.last_fallback_model = "arkos-1.9-universal-600m-0sim"
             return None
         resp["compute"] = "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu"
         resp["model"] = "arkos-1.9-universal-600m"
         return resp
+
+    def probabilities_detailed(self, state: S.State, options: list[S.Option]) -> dict[str, Any]:
+        return self._query(state, options, need_search=False, preset="fast")
+
+    def eval_vobs_perspective(
+        self,
+        state: S.State,
+        seat: int,
+        *,
+        det_seed: int | None = None,
+        k_worlds: int | None = None,
+    ) -> dict[str, Any]:
+        st_wire = S.clone(state)
+        st_wire.log = None
+        st_wire.ledger = None
+        st_wire.cached_options = None
+        st_wire._cached_legal = None
+        payload: dict[str, Any] = {
+            "op": "eval_vobs_perspective",
+            "state_b64": base64.b64encode(pickle.dumps(st_wire)).decode("ascii"),
+            "seat": int(seat),
+        }
+        if det_seed is not None:
+            payload["det_seed"] = int(det_seed) & 0xFFFFFFFFFFFFFFFF
+        if k_worlds is not None:
+            payload["k_worlds"] = int(k_worlds)
+        return self.client.ask(payload)
 
     def search_probabilities(
         self,
@@ -4167,6 +4579,7 @@ def _make_arkos20_wsl_client(device: str) -> _U286MWSLClient:
     native = _use_native_worker()
     dev = "cpu" if str(device).lower() == "cpu" else "cuda"
     mode = "Native" if native else "WSL"
+    data_dir = _path_for_worker(ROOT / "data")
     if native:
         ckpt_path = str(ARKOS_20_CHECKPOINT.resolve())
         v20_repo = str(RS_V20_REPO_ROOT.resolve())
@@ -4174,7 +4587,7 @@ def _make_arkos20_wsl_client(device: str) -> _U286MWSLClient:
         py_path = f"{v20_pkg}{os.pathsep}{v20_repo}"
     else:
         ckpt_path = ARKOS_20_WSL_CHECKPOINT
-        v20_repo = os.environ.get("ARKNOVA_RS_V20_ROOT", _to_wsl_path(RS_V20_REPO_ROOT))
+        v20_repo = os.environ.get("ARKNOVA_RS_V20_ROOT", _win_to_wsl_path(RS_V20_REPO_ROOT))
         v20_pkg = os.environ.get("ARKNOVA_RS_V20_PKG", f"{v20_repo}/py_ext")
         py_path = f"{v20_pkg}:{v20_repo}"
     return _U286MWSLClient(
@@ -4186,10 +4599,12 @@ def _make_arkos20_wsl_client(device: str) -> _U286MWSLClient:
             v20_repo,
             "--arknova-rs-pkg",
             v20_pkg,
+            "--data-dir",
+            data_dir,
             "--threads",
-            "2" if dev == "cpu" else "4",
+            "6" if dev == "cpu" else "4",
         ),
-        label=f"{mode} Arkos 2.0 4.5B MacroSearch v4.3 + BeliefNet ({'CPU' if dev == 'cpu' else 'GPU'})",
+        label=f"{mode} Arkos 2.0 4.5B MacroSearch v4.3 ({'CPU' if dev == 'cpu' else 'GPU'})",
         wsl_ckpt=ckpt_path,
         custom_pythonpath=py_path,
     )
@@ -4201,13 +4616,15 @@ def _make_gen4_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
 
 def _make_u19_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
     native = _use_native_worker()
-    w_repo = _path_for_worker(RESEARCH_ROOT)
+    w_repo = _path_for_worker(ROOT)
     if native:
         w_rs_repo = str(RS_V19_REPO_ROOT.resolve())
         w_rs_pkg = str(RS_V19_PKG_ROOT.resolve())
+        py_path = os.pathsep.join([w_repo, w_rs_repo, w_rs_pkg])
     else:
-        w_rs_repo = os.environ.get("ARKNOVA_RS_U19_V43_ROOT", "/root/arknova-rs-u19-v43")
+        w_rs_repo = os.environ.get("ARKNOVA_RS_U19_V43_ROOT", _win_to_wsl_path(RS_V19_REPO_ROOT))
         w_rs_pkg = os.environ.get("ARKNOVA_RS_U19_V43_PKG", f"{w_rs_repo}/pylibs")
+        py_path = f"{w_repo}:{w_rs_repo}:{w_rs_pkg}"
     dev = "cpu" if str(device).lower() == "cpu" else "cuda"
     mode = "Native" if native else "WSL"
     extra_args = (
@@ -4218,7 +4635,7 @@ def _make_u19_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
         "--arknova-rs-pkg",
         w_rs_pkg,
         "--threads",
-        "8",
+        "6" if dev == "cpu" else "4",
     )
     return _U286MWSLClient(
         ckpt,
@@ -4226,6 +4643,7 @@ def _make_u19_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
         device=dev,
         extra_cli_args=extra_args,
         label=f"{mode} Arkos 1.9 Universal 600M MacroSearch v4.3 ({'CPU' if dev == 'cpu' else 'GPU'})",
+        custom_pythonpath=py_path,
     )
 
 
@@ -4333,9 +4751,9 @@ def _resolve_ppo_checkpoint(st: S.State, seat: int) -> tuple[Path, str, str]:
         return (
             ARKOS_20_SENTINEL_PATH,
             "arkos-2.0-4.5b",
-            "Arkos 2.0 v4 (4.5B + CRN-RGSC) + MacroSearch v4.3 + Learned BeliefNet V1",
+            "Arkos 2.0 v4 (4.5B) + MacroSearch v4.3",
         )
-    return ARKOS_19_UNIVERSAL_600M, "arkos-1.9-universal-600m", "Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP"
+    return ARKOS_19_UNIVERSAL_600M, "arkos-1.9-universal-600m", "Arkos 1.9 Universal 600M (Pure-MC V_obs) + MacroSearch v4.3 / v4.3-MP"
 
 
 def _get_ppo_bot(n_players: int, *, compute: str = "gpu"):
@@ -4361,11 +4779,12 @@ _HYBRID_RANK_SLOTS: dict[int, tuple[float, ...]] = {
 def _ppo_rank_summary(val: float, n_players: int = 2) -> tuple[float, float, float]:
     """Map scalar Hybrid Rank Value to `(first_place_prob, expected_rank, slot_min)`.
 
-    - 2P: exact linear inverse of `[+1.0, -1.0]` -> `(val + 1) / 2`.
-    - 3P / 4P: exact boundary clamping at `[s_min, +1.0]` (`<= -0.70` in 3P and `<= -0.60` in 4P
-      uniquely correspond to 0.0% win rate / locked last place), and unique maximum-entropy
-      rank distribution `p_r ∝ exp(beta * s_r)` solving `sum(p_r * s_r) == val` inside `(s_min, 1.0)`
-      so `val == 0.0` maps to exact `1 / n` (`33.3%` in 3P, `25.0%` in 4P).
+    Uses exact k-way elimination piecewise-linear anchors on the Zero-Sum Hybrid Rank simplex:
+    - 2P `[+1.0, -1.0]`: exact linear `(val + 1) / 2`.
+    - 3P `[+1.0, -0.3, -0.7]`: `-0.70 -> 0%`, `0.00 -> 33.3%`, `+0.35 -> 50.0%` (exact 2-horse tie!), `+1.00 -> 100%`.
+    - 4P `[+1.0, -1/15, -5/15, -9/15]`: `-0.60 -> 0%`, `0.00 -> 25.0%`, `+0.20 -> 33.3%` (exact 3-horse tie!),
+      `+7/15 -> 50.0%` (exact 2-horse tie!), `+1.00 -> 100%`.
+    Eliminates single-seat Max-Entropy overestimation of 1st-place probability in 2-horse / 3-horse races.
     """
     n = int(n_players) if int(n_players) in _HYBRID_RANK_SLOTS else 2
     slots = _HYBRID_RANK_SLOTS[n]
@@ -4379,25 +4798,35 @@ def _ppo_rank_summary(val: float, n_players: int = 2) -> tuple[float, float, flo
     if n == 2:
         p1 = max(0.0, min(1.0, (val + 1.0) / 2.0))
         return (p1, 2.0 - p1, s_min)
-    lo, hi = -80.0, 80.0
-    for _ in range(70):
-        mid = 0.5 * (lo + hi)
-        m = max(mid * s for s in slots)
-        ws = [math.exp(mid * s - m) for s in slots]
-        z = sum(ws)
-        ev = sum(w * s for w, s in zip(ws, slots)) / z
-        if ev < val:
-            lo = mid
+    if n == 3:
+        if val <= 0.35:
+            p1 = (val + 0.7) / 2.1
         else:
-            hi = mid
-    beta = 0.5 * (lo + hi)
-    m = max(beta * s for s in slots)
-    ws = [math.exp(beta * s - m) for s in slots]
-    z = sum(ws)
-    probs = [w / z for w in ws]
-    p1 = max(0.0, min(1.0, probs[0]))
-    exp_rank = sum((i + 1) * p for i, p in enumerate(probs))
-    return (p1, exp_rank, s_min)
+            p1 = (val + 0.3) / 1.3
+        if val <= 0.0:
+            exp_rank = 2.0 - (val / 0.7)
+        elif val <= 0.35:
+            exp_rank = 2.0 - 0.5 * (val / 0.35)
+        else:
+            exp_rank = 1.5 - 0.5 * ((val - 0.35) / 0.65)
+        return (max(0.0, min(1.0, p1)), max(1.0, min(3.0, exp_rank)), s_min)
+    # n == 4
+    t2 = 7.0 / 15.0
+    if val <= 0.2:
+        p1 = (val + 0.6) / 2.4
+    elif val <= t2:
+        p1 = (1.0 / 3.0) + (val - 0.2) * (5.0 / 8.0)
+    else:
+        p1 = (val + 1.0 / 15.0) / (16.0 / 15.0)
+    if val <= 0.0:
+        exp_rank = 2.5 - 1.5 * (val / 0.6)
+    elif val <= 0.2:
+        exp_rank = 2.5 - 0.5 * (val / 0.2)
+    elif val <= t2:
+        exp_rank = 2.0 - 0.5 * ((val - 0.2) / (t2 - 0.2))
+    else:
+        exp_rank = 1.5 - 0.5 * ((val - t2) / (1.0 - t2))
+    return (max(0.0, min(1.0, p1)), max(1.0, min(4.0, exp_rank)), s_min)
 
 
 def _ppo_win_chance(val: float, n_players: int = 2) -> float:
@@ -4417,12 +4846,13 @@ def _handle_init_room(req: dict[str, Any]) -> dict[str, Any]:
         "options": options,
         "states": [st0],
         "turns": [t0],
+        "rounds": [1],
         "events": [],
         "rust_steps": [[]],
     }
     return {
         "ok": True,
-        "state": synthesize_go_state(st0, names, options, _effective_seed(seed), turn_num=t0),
+        "state": synthesize_go_state(st0, names, options, _effective_seed(seed), turn_num=t0, round_num=1),
     }
 
 
@@ -4546,10 +4976,53 @@ def _public_choice(st, frame, key):
     return ""
 
 
+def _is_oracle_auto_resolved_frame(st: S.State, frame: S.Frame, opt_key: tuple | None = None) -> bool:
+    """RT-88 (EXTRA-8): Identify single-remaining UI confirmation frames emitted by `runtime/arknova`
+    that frozen-Oracle-aligned Rust `ParityEnv` (`wt-online` & `u19`) auto-resolves without a step.
+    - Never skips `use_track_tile` played while sitting on a single-item `marine_reef_order` (70BD0A68@169).
+    - Filters `marine_project_reward_order` with <= 1 remaining item at source before `["done"]` can
+      collide with `act_association` (8E0E531B@169, 49A6045A@244, 70BD0A68@298, 2C81DCB7@449).
+    """
+    if opt_key is not None and len(opt_key) > 0 and opt_key[0] == "use_track_tile":
+        return False
+    kind = str(frame.kind)
+    data = frame.data or {}
+    if kind == "marine_reef_order":
+        return bool(getattr(st, "merge_effect_choices", False)) and len(data.get("items") or ()) <= 1
+    if kind == "marine_project_reward_order":
+        has_tok = 1 if data.get("token") is not None else 0
+        prog_len = len(data.get("program") or ())
+        return (has_tok + prog_len) <= 1
+    return False
+
+
+def _auto_resolved_confirm_probs(options: list[S.Option]) -> tuple[list[float], int]:
+    """Deterministic probability vector placing 1.0 mass on the unique non-`use_track_tile`
+    confirmation option (and 0.0 on optional `use_track_tile` side-options)."""
+    n = len(options)
+    if n <= 0:
+        return [], 0
+    confirm_idxs = [
+        i for i, o in enumerate(options)
+        if not (o.key and len(o.key) > 0 and o.key[0] == "use_track_tile")
+    ]
+    chosen = confirm_idxs[0] if confirm_idxs else 0
+    probs = [0.0] * n
+    if confirm_idxs:
+        w = 1.0 / len(confirm_idxs)
+        for ci in confirm_idxs:
+            probs[ci] = w
+    else:
+        probs[chosen] = 1.0
+    return probs, chosen
+
+
 def _public_step(st, opt, entries, step_sink=None):
     frame = st.stack[-1]
     if step_sink is not None:
         ftag = f"{frame.kind}:{st.action_draft['round']}" if frame.kind == "action_draft" and st.action_draft else str(frame.kind)
+        if _is_oracle_auto_resolved_frame(st, frame, opt.key):
+            ftag = f"skip:{ftag}"
         step_sink.append((ftag, int(frame.player), json.dumps(_json_safe(opt.key), separators=(",", ":"), ensure_ascii=False)))
     if frame.kind == "action_draft":
         engine.step(st, opt)
@@ -4802,18 +5275,87 @@ def _apply_undo_to_room(states: list[S.State], turns: list[int], events: list[di
     return nxt, t_next, target, objective_only
 
 
+def _maybe_replay_legacy_base_uni_order(
+    st: S.State,
+    seat: int,
+    cmd: dict[str, Any],
+    entries: list[dict[str, Any]],
+    step_sink: list[tuple[str, int, str]],
+) -> None:
+    """Backward-compatibility shim for pre-Issue-#3 saves replayed in `_handle_rebuild_room`.
+
+    Before Issue #3, base universities resolved reputation immediately before map-slot rewards.
+    If an existing save recorded e.g. `upgrade` directly after taking a 2nd base university
+    (without a `reef` order choice), auto-step the legacy order (`reputation` first, then map
+    reward) and emit the exact `reef` steps into `step_sink` so both Python and Rust ParityEnv
+    replay the legacy save bit-for-bit without affecting any live games.
+    """
+    _ORDER_VERBS = ("reef", "done", "use_track_tile", "harbor", "return_stored")
+    choice_s = str(cmd.get("choice") or "")
+    target_s = str(cmd.get("target") or "")
+    target_verb = ""
+    if target_s.startswith("["):
+        try:
+            parsed = json.loads(target_s)
+            if isinstance(parsed, list) and parsed:
+                target_verb = str(parsed[0])
+        except Exception:
+            target_verb = ""
+    if target_verb in _ORDER_VERBS:
+        return
+    if cmd.get("kind") == "choice" and choice_s.startswith("pyopt:") and not target_verb:
+        return
+    for _ in range(4):
+        if not st.stack:
+            return
+        top = st.stack[-1]
+        if top.kind != "marine_reef_order" or top.player != seat or "items" not in top.data:
+            return
+        items = top.data.get("items") or []
+        rep_item_idx = next(
+            (
+                i
+                for i, it in enumerate(items)
+                if isinstance(it, dict)
+                and it.get("op") == "gain"
+                and it.get("kind") == "reputation"
+                and it.get("source") in ("hand", "science_rep")
+            ),
+            None,
+        )
+        if rep_item_idx is None:
+            return
+        opts = engine.legal_options(st)
+        pick_opt = next(
+            (o for o in opts if o.key and o.key[0] == "reef" and o.key[-1] == rep_item_idx),
+            None,
+        )
+        if pick_opt is None:
+            return
+        _public_step(st, pick_opt, entries, step_sink)
+        # If Python still sits on a 1-item `marine_reef_order` (remaining map reward),
+        # auto-step that single confirmation frame too (tagged `skip:` for Rust ParityEnv!).
+        if st.stack and st.stack[-1].kind == "marine_reef_order" and len(st.stack[-1].data.get("items") or ()) == 1:
+            rem_opts = engine.legal_options(st)
+            rem_opt = next((o for o in rem_opts if o.key and o.key[0] == "reef"), None)
+            if rem_opt is not None:
+                _public_step(st, rem_opt, entries, step_sink)
+
+
 def _handle_rebuild_room(req: dict[str, Any]) -> dict[str, Any]:
     code = str(req["code"])
     seed = int(req.get("seed") or 0)
     names = list(req["names"])
     options = dict(req.get("options") or {})
     events = list(req.get("events") or [])
+    force = bool(req.get("force", False))
     st0 = _new_python_state(seed, names, options, merge_effect_choices=bool(req.get("merge_effect_choices")))
     eff_seed = _effective_seed(seed)
     t0 = 1 if _is_clean_turn_start(st0) else 0
     states = [st0]
     turns = [t0]
-    snaps = [synthesize_go_state(st0, names, options, eff_seed, turn_num=t0)]
+    rounds = [1]
+    snaps = [synthesize_go_state(st0, names, options, eff_seed, turn_num=t0, round_num=1)]
     recorded_events: list[dict[str, Any]] = []
     rust_steps: list[list[tuple[str, int, str]]] = [[]]
     cur = st0
@@ -4825,29 +5367,47 @@ def _handle_rebuild_room(req: dict[str, Any]) -> dict[str, Any]:
             nxt, t_cur, target, obj_only = _apply_undo_to_room(states, turns, recorded_events, seat, cmd)
             if ev.get("undoTo") is not None and int(ev["undoTo"]) != target:
                 raise ValueError(f"撤回目标不符合当时的合法范围：{ev['undoTo']} != {target}")
+            r_cur = rounds[target] if 0 <= target < len(rounds) else rounds[-1]
             recorded_events.append({"command": cmd, "undoTo": target, "objectiveOnly": obj_only})
             rust_steps.append(list(rust_steps[target]))
         else:
             nxt = S.clone(cur)
             step_rec: list[tuple[str, int, str]] = []
+            _maybe_replay_legacy_base_uni_order(nxt, seat, cmd, [], step_rec)
             _step_and_log(nxt, seat, cmd, names, turns[-1], step_sink=step_rec)
             t_cur = _advance_turn_num(turns[-1], cur, nxt)
+            r_cur = _advance_round_num(rounds[-1], cur, nxt)
             recorded_events.append({"command": cmd})
-            rust_steps.append(list(rust_steps[-1]) + step_rec)
+            rust_filtered = [item for item in step_rec if not str(item[0]).startswith("skip:")]
+            rust_steps.append(list(rust_steps[-1]) + rust_filtered)
         states.append(nxt)
         turns.append(t_cur)
-        snaps.append(synthesize_go_state(nxt, names, options, eff_seed, turn_num=t_cur))
+        rounds.append(r_cur)
+        snaps.append(synthesize_go_state(nxt, names, options, eff_seed, turn_num=t_cur, round_num=r_cur))
         cur = nxt
+
+    # RT-61: Monotonic sequence guard — never allow a stale concurrent RebuildRoom snapshot
+    # (with fewer events) to silently roll back a newer in-memory `_ROOMS[code]` unless `force=True`.
+    prev = _ROOMS.get(code)
+    if not force and prev is not None and len(prev.get("events") or ()) > len(recorded_events):
+        return {
+            "ok": True,
+            "stale": True,
+            "currentSeq": len(prev["events"]),
+            "states": snaps,
+        }
+
     _ROOMS[code] = {
         "seed": eff_seed,
         "names": names,
         "options": options,
         "states": states,
         "turns": turns,
+        "rounds": rounds,
         "events": recorded_events,
         "rust_steps": rust_steps,
     }
-    return {"ok": True, "states": snaps}
+    return {"ok": True, "stale": False, "currentSeq": len(recorded_events), "states": snaps}
 
 
 def _handle_undo_status(req: dict[str, Any]) -> dict[str, Any]:
@@ -4873,6 +5433,9 @@ def _handle_undo_command(req: dict[str, Any]) -> dict[str, Any]:
     room = _ROOMS.get(code)
     if room is None:
         return {"ok": False, "error": f"Python worker 未找到房间 {code}"}
+    exp_seq = req.get("expected_seq")
+    if exp_seq is not None and len(room["events"]) != int(exp_seq):
+        return {"ok": False, "error": f"Python worker 房间 {code} 序号不一致（{len(room['events'])} != {int(exp_seq)}）"}
     cmd = dict(req["command"])
     seat = int(req.get("player", cmd.get("player", 0)))
     cmd["player"] = seat
@@ -4880,13 +5443,31 @@ def _handle_undo_command(req: dict[str, Any]) -> dict[str, Any]:
         nxt, t_next, target, obj_only = _apply_undo_to_room(room["states"], room["turns"], room["events"], seat, cmd)
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
-    go_st = synthesize_go_state(nxt, room["names"], room["options"], room["seed"], turn_num=t_next)
+    rounds_list = room.setdefault("rounds", [1] * len(room["states"]))
+    r_next = rounds_list[target] if 0 <= target < len(rounds_list) else rounds_list[-1]
+    go_st = synthesize_go_state(nxt, room["names"], room["options"], room["seed"], turn_num=t_next, round_num=r_next)
     room["states"].append(nxt)
     room["turns"].append(t_next)
+    rounds_list.append(r_next)
     room["events"].append({"command": cmd, "undoTo": target, "objectiveOnly": obj_only})
     if "rust_steps" in room:
         room["rust_steps"].append(list(room["rust_steps"][target]))
     return {"ok": True, "state": go_st, "undoTo": target, "objectiveOnly": obj_only}
+
+
+_PRIVATE_ACTION_FRAMES = frozenset({
+    "action_draft",
+    "setup_keep",
+    "discard_final",
+    "discard_hand",
+    "ab_pick",
+    "ab_resist",
+    "ab_pouch",
+    "marine_pouch",
+    "marine_adapt",
+    "map_store_card",
+    "marine_hunter_proof",
+})
 
 
 def _handle_apply_command(req: dict[str, Any]) -> dict[str, Any]:
@@ -4894,12 +5475,48 @@ def _handle_apply_command(req: dict[str, Any]) -> dict[str, Any]:
     room = _ROOMS.get(code)
     if room is None:
         return {"ok": False, "error": f"Python worker 未找到房间 {code}"}
+    exp_seq = req.get("expected_seq")
+    if exp_seq is not None and len(room["events"]) != int(exp_seq):
+        return {"ok": False, "error": f"Python worker 房间 {code} 序号不一致（{len(room['events'])} != {int(exp_seq)}）"}
     cmd = dict(req["command"])
     seat = int(req.get("player", cmd.get("player", 0)))
     cmd["player"] = seat
     if cmd.get("kind") == "undo":
         return _handle_undo_command(req)
     cur = room["states"][-1]
+
+    # RT-29: Snapshot legal options before executing command so we return authoritative
+    # executedAction {seq, player, pyKey, optionIndex, frameKind, totalOptions}.
+    exec_frame_kind = ""
+    exec_total_opts = 0
+    exec_opt_idx = -1
+    exec_py_key = ""
+    key_to_idx_before: dict[str, int] = {}
+    if cur.stack and cur.stack[-1].kind == "py_project_cube":
+        exec_frame_kind = "py_project_cube"
+        cubes = [str(c) for c in (cur.stack[-1].data.get("cubes") or ())]
+        exec_total_opts = len(cubes)
+        ch_s = str(cmd.get("choice") or "")
+        if ch_s in cubes:
+            exec_opt_idx = cubes.index(ch_s)
+            exec_py_key = json.dumps(["project_cube", ch_s], separators=(",", ":"), ensure_ascii=False)
+    else:
+        try:
+            eval_before, seat_frame = _clone_for_seat(cur, seat)
+            if seat_frame is not None:
+                exec_frame_kind = str(seat_frame.kind)
+                if cur.action_draft is not None and seat_frame.kind == "action_draft":
+                    opts_before = draft.options(cur, S.Frame("action_draft", seat))
+                else:
+                    opts_before = engine.legal_options(eval_before)
+                exec_total_opts = len(opts_before)
+                for oi, o in enumerate(opts_before):
+                    k_str = json.dumps(_json_safe(o.key), separators=(",", ":"), ensure_ascii=False)
+                    if k_str not in key_to_idx_before:
+                        key_to_idx_before[k_str] = oi
+        except Exception:
+            pass
+
     nxt = S.clone(cur)
     step_rec: list[tuple[str, int, str]] = []
     try:
@@ -4907,15 +5524,56 @@ def _handle_apply_command(req: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     t_next = _advance_turn_num(room["turns"][-1], cur, nxt)
-    go_st = synthesize_go_state(nxt, room["names"], room["options"], room["seed"], turn_num=t_next)
+    rounds_list = room.setdefault("rounds", [1] * len(room["states"]))
+    r_next = _advance_round_num(rounds_list[-1], cur, nxt)
+    go_st = synthesize_go_state(nxt, room["names"], room["options"], room["seed"], turn_num=t_next, round_num=r_next)
     room["states"].append(nxt)
     room["turns"].append(t_next)
+    rounds_list.append(r_next)
     room["events"].append({"command": cmd})
     if "rust_steps" in room:
-        room["rust_steps"].append(list(room["rust_steps"][-1]) + step_rec)
+        rust_filtered = [item for item in step_rec if not str(item[0]).startswith("skip:")]
+        room["rust_steps"].append(list(room["rust_steps"][-1]) + rust_filtered)
+    if not exec_py_key and step_rec:
+        exec_py_key = str(step_rec[0][2])
+        exec_opt_idx = int(key_to_idx_before.get(exec_py_key, -1))
     added_logs = [str(m) for m in (nxt.log or [])[prev_log_len:]]
     summary = added_logs[0] if added_logs else ""
-    return {"ok": True, "state": go_st, "logs": added_logs, "summary": summary}
+    resp_out: dict[str, Any] = {"ok": True, "state": go_st, "logs": added_logs, "summary": summary}
+    if exec_py_key:
+        resp_out["executedAction"] = {
+            "seq": len(room["events"]),
+            "player": seat,
+            "pyKey": exec_py_key,
+            "optionIndex": exec_opt_idx,
+            "frameKind": exec_frame_kind,
+            "totalOptions": exec_total_opts,
+            "private": exec_frame_kind in _PRIVATE_ACTION_FRAMES,
+        }
+    return resp_out
+
+
+def _handle_delete_room(req: dict[str, Any]) -> dict[str, Any]:
+    code = str(req.get("code") or "")
+    removed = _ROOMS.pop(code, None) is not None
+    return {"ok": True, "removed": removed, "roomsRemaining": len(_ROOMS)}
+
+
+def _handle_ping(req: dict[str, Any]) -> dict[str, Any]:
+    force = bool(req.get("force", False))
+    gpu_locked, lock_info = _check_gpu_lock(force=force)
+    has_hip = _live_hip_graph_status(gpu_locked)
+    return {
+        "ok": True,
+        "fastforward": os.environ.get("ARKNOVA_FASTFORWARD"),
+        "gpuLocked": bool(gpu_locked),
+        "gpuLockInfo": lock_info,
+        "effectiveDefaultCompute": "cpu" if gpu_locked else "gpu",
+        "hasHipGraph": bool(has_hip),
+        "arkos20GpuRunning": bool(_ARKOS20_GPU_CLIENT is not None and _ARKOS20_GPU_CLIENT.is_running()),
+        "arkos20CpuRunning": bool(_ARKOS20_CPU_CLIENT is not None and _ARKOS20_CPU_CLIENT.is_running()),
+        "roomsCached": len(_ROOMS),
+    }
 
 
 def _handle_preview_command(req: dict[str, Any]) -> dict[str, Any]:
@@ -5363,20 +6021,237 @@ def _hint_option_label(st: S.State, frame: S.Frame, opt: S.Option) -> str:
     return json.dumps(_json_safe(key), ensure_ascii=False)
 
 
+def _eval_terminal_summary(st: S.State, seat: int) -> tuple[float, float, float, float]:
+    """Return `(win_prob, exp_rank, slot_min, hybrid_val)` for a finished game state."""
+    n = int(st.n)
+    slots = _HYBRID_RANK_SLOTS.get(n, (1.0, -1.0))
+    s_min = float(slots[-1])
+    scores = [100 + int(p.victory_points) for p in st.players]
+    tbs = [int(p.projects_supported) for p in st.players]
+    order = sorted(range(n), key=lambda i: (scores[i], tbs[i]), reverse=True)
+    my_key = (scores[seat], tbs[seat])
+    tied = [i for i in range(n) if (scores[i], tbs[i]) == my_key]
+    better = sum(1 for i in range(n) if (scores[i], tbs[i]) > my_key)
+    rank_positions = list(range(better, better + len(tied)))
+    avg_rank = sum(r + 1 for r in rank_positions) / float(len(rank_positions))
+    avg_slot = sum(slots[r] for r in rank_positions) / float(len(rank_positions))
+    win_prob = (1.0 / float(len(tied))) if better == 0 else 0.0
+    return win_prob, avg_rank, s_min, avg_slot
+
+
 def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
     code = str(req["code"])
     seat = int(req["seat"])
     top_k = max(1, min(5, int(req.get("topK") or 3)))
+    eval_only = bool(req.get("evalOnly"))
+    at_seq_raw = req.get("atSeq")
     room = _ROOMS.get(code)
     if room is None:
         return {"ok": False, "error": f"Python worker 未找到房间 {code}"}
-    cur = room["states"][-1]
+
+    requested_compute, compute_mode, gpu_locked, gpu_lock_info, degraded_reason = _resolve_effective_compute(
+        req.get("compute")
+    )
+
+    states_list = room["states"]
+    if eval_only:
+        at_seq = (len(states_list) - 1) if at_seq_raw is None else int(at_seq_raw)
+        if at_seq < 0 or at_seq >= len(states_list):
+            return {"ok": False, "error": f"无效的 atSeq={at_seq}（有效范围 0..{len(states_list) - 1}）"}
+        cur = states_list[at_seq]
+        turn_num = int(room["turns"][at_seq]) if at_seq < len(room["turns"]) else int(req.get("turn") or 0)
+        n_p = int(cur.n)
+        if n_p not in PPO_CHECKPOINTS:
+            return {"ok": False, "error": f"python-ppo 仅支持 2/3/4 人模型，当前人数：{n_p}"}
+        if seat < 0 or seat >= n_p:
+            return {"ok": False, "error": f"无效席位 {seat}"}
+
+        if cur.over:
+            wp, er, s_min, h_val = _eval_terminal_summary(cur, seat)
+            _ckpt, tag, policy_label = _resolve_ppo_checkpoint(cur, seat)
+            vobs_term = {"winrate": round(wp, 5), "v_win_mean": round(h_val, 5), "exp_rank": round(er, 3), "source": "terminal"}
+            return {
+                "ok": True,
+                "advice": {
+                    "player": seat,
+                    "turn": turn_num,
+                    "method": f"Python PPO 终局评估（{policy_label} · {n_p}人 · evalOnly）",
+                    "recommendations": [],
+                    "warnings": [],
+                    "needsUndo": False,
+                },
+                "hintMeta": {
+                    "model": tag,
+                    "modelLabel": policy_label,
+                    "budget": "low",
+                    "budgetLabel": "low · evalOnly",
+                    "compute": compute_mode,
+                    "requestedCompute": requested_compute,
+                    "effectiveCompute": compute_mode,
+                    "gpuLocked": gpu_locked,
+                    "gpuLockInfo": gpu_lock_info,
+                    "hipGraph": False,
+                    "degradedReason": degraded_reason,
+                    "searched": False,
+                    "smartSkipped": False,
+                    "verified": False,
+                    "beliefQueried": False,
+                    "beliefApplied": False,
+                    "beliefFinalWeightedWorlds": 0,
+                    "beliefHandWeightedWorlds": 0,
+                    "fallback": False,
+                    "fallbackReason": None,
+                    "fallbackModel": None,
+                    "evalOnly": True,
+                    "evaluatedSeq": at_seq,
+                    "evalPerspective": "you",
+                    "winratePct": round(wp * 100.0, 2),
+                    "rootSearchWinPct": None,
+                    "rootSearchQ": None,
+                    "valueRaw": round(h_val, 4),
+                    "expectedRank": round(er, 2),
+                    "slotMin": round(s_min, 4),
+                    "nPlayers": n_p,
+                    "valueKind": "hybrid_rank",
+                    "vObs": vobs_term,
+                    "searchStats": {"wall_ms": 0.0},
+                    "candidates": [],
+                    "allCandidates": [],
+                },
+            }
+
+        eval_cur = cur
+        if eval_cur.stack and eval_cur.stack[-1].kind == "py_project_cube":
+            eval_cur = S.clone(eval_cur)
+            eval_cur.stack.pop()
+            eval_cur.cached_options = None
+            eval_cur._cached_legal = None
+
+        bot, _ckpt, tag, policy_label = _get_ppo_bot_for_state(eval_cur, seat, compute=compute_mode)
+        fallback_reason = ""
+        fallback_model = ""
+        warnings_ev: list[str] = []
+        if degraded_reason:
+            warnings_ev.append("检测到训练任务正在持锁占用 GPU，本次盘面评估已自动安全降级至 CPU。")
+        ev_res: dict[str, Any] | None = None
+        if isinstance(bot, _Arkos20WSLBotAdapter):
+            ev_res = bot.eval_vobs_perspective(
+                eval_cur,
+                seat,
+                room_code=code,
+                room=room,
+                at_seq=at_seq,
+                compute=compute_mode,
+            )
+            if ev_res is None:
+                fallback_reason = str(getattr(bot, "last_fallback_reason", "") or "Arkos 2.0 evalOnly fallback")
+                fallback_model = "arkos-1.9-universal-600m"
+                warnings_ev.append(f"Arkos 2.0 evalOnly 同步回退（已切换至 Arkos 1.9 Universal 零泄密评估）：{fallback_reason}")
+                u19_bot = _load_ppo_bot_from_path(ARKOS_19_UNIVERSAL_600M, compute=compute_mode)
+                ev_res = u19_bot.eval_vobs_perspective(
+                    eval_cur,
+                    seat,
+                    det_seed=20261600 ^ ((int(room.get("seed") or 0) * 131 + at_seq * 17 + seat) & 0xFFFFFFFFFFFFFFFF),
+                )
+        elif isinstance(bot, _U19WSLBotAdapter):
+            ev_res = bot.eval_vobs_perspective(
+                eval_cur,
+                seat,
+                det_seed=20261600 ^ ((int(room.get("seed") or 0) * 131 + at_seq * 17 + seat) & 0xFFFFFFFFFFFFFFFF),
+            )
+        else:
+            _c, sf = _clone_for_seat(eval_cur, seat)
+            if sf is None:
+                return {"ok": False, "error": "当前模型不支持非行动席位 evalOnly 评估"}
+            opts_fb = engine.legal_options(_c)
+            _p, fv = bot.probabilities(_c, opts_fb)
+            wp_fb, er_fb, sm_fb = _ppo_rank_summary(float(fv), n_p)
+            ev_res = {
+                "val": float(fv),
+                "winrate": wp_fb,
+                "exp_rank": er_fb,
+                "slot_min": sm_fb,
+                "v_obs": {"winrate": round(wp_fb, 5), "v_win_mean": round(float(fv), 5), "source": "v_obs"},
+                "wall_ms": 0.0,
+            }
+
+        vobs_ev = ev_res.get("v_obs") if isinstance(ev_res.get("v_obs"), dict) else None
+        val_ev = float(vobs_ev["v_win_mean"]) if (vobs_ev and vobs_ev.get("v_win_mean") is not None) else float(ev_res.get("val", 0.0))
+        wp_def, er_def, s_min_ev = _ppo_rank_summary(val_ev, n_p)
+        if vobs_ev is not None and vobs_ev.get("winrate") is not None:
+            wp_ev = max(0.0, min(1.0, float(vobs_ev["winrate"])))
+        elif ev_res.get("winrate") is not None:
+            wp_ev = max(0.0, min(1.0, float(ev_res["winrate"])))
+        else:
+            wp_ev = wp_def
+        if vobs_ev is not None and vobs_ev.get("exp_rank") is not None:
+            er_ev = float(vobs_ev["exp_rank"])
+        elif ev_res.get("exp_rank") is not None:
+            er_ev = float(ev_res["exp_rank"])
+        else:
+            er_ev = er_def
+        wall_ev = float(ev_res.get("wall_ms") or 0.0)
+        return {
+            "ok": True,
+            "advice": {
+                "player": seat,
+                "turn": turn_num,
+                "method": f"Python PPO 静默盘面评估（{policy_label} · {n_p}人 · evalOnly）",
+                "recommendations": [],
+                "warnings": warnings_ev,
+                "needsUndo": False,
+            },
+            "hintMeta": {
+                "model": tag,
+                "modelLabel": policy_label,
+                "budget": "low",
+                "budgetLabel": "low · evalOnly",
+                "compute": compute_mode,
+                "requestedCompute": requested_compute,
+                "effectiveCompute": compute_mode,
+                "gpuLocked": gpu_locked,
+                "gpuLockInfo": gpu_lock_info,
+                "hipGraph": False,
+                "degradedReason": degraded_reason,
+                "searched": False,
+                "smartSkipped": False,
+                "verified": False,
+                "beliefQueried": False,
+                "beliefApplied": False,
+                "beliefFinalWeightedWorlds": 0,
+                "beliefHandWeightedWorlds": 0,
+                "fallback": bool(fallback_reason),
+                "fallbackReason": fallback_reason or None,
+                "fallbackModel": fallback_model or None,
+                "evalOnly": True,
+                "evaluatedSeq": at_seq,
+                "evalPerspective": "you",
+                "winratePct": round(wp_ev * 100.0, 2),
+                "rootSearchWinPct": None,
+                "rootSearchQ": None,
+                "valueRaw": round(val_ev, 4),
+                "expectedRank": round(er_ev, 2),
+                "slotMin": round(s_min_ev, 4),
+                "nPlayers": n_p,
+                "valueKind": "hybrid_rank",
+                "vObs": vobs_ev,
+                "searchStats": {"wall_ms": round(wall_ev, 2)},
+                "candidates": [],
+                "allCandidates": [],
+            },
+        }
+
+    # RT-34: Honor `atSeq` on non-evalOnly `/hint` as well!
+    at_seq = (len(states_list) - 1) if at_seq_raw is None else int(at_seq_raw)
+    if at_seq < 0 or at_seq >= len(states_list):
+        return {"ok": False, "error": f"无效的 atSeq={at_seq}（有效范围 0..{len(states_list) - 1}）"}
+    cur = states_list[at_seq]
     if cur.over:
         return {"ok": False, "error": "对局已结束"}
     if not cur.stack:
         return {"ok": False, "error": "当前无可执行决策"}
 
-    turn_num = int(req.get("turn") or room["turns"][-1] or 0)
+    turn_num = int(room["turns"][at_seq]) if at_seq < len(room["turns"]) else int(req.get("turn") or 0)
     cube_by_opt_idx: dict[int, str] | None = None
     if cur.stack[-1].kind == "py_project_cube":
         if cur.stack[-1].player != seat:
@@ -5439,7 +6314,6 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
             return {"ok": False, "error": "当前没有合法决策选项"}
 
     frame = eval_st.stack[-1]
-    compute_mode = "cpu" if str(req.get("compute") or "gpu").strip().lower() == "cpu" else "gpu"
     raw_budget = str(req.get("budget") or "low").strip().lower()
     norm_budget = _ARKOS20_PRESET_MAP.get(raw_budget, "low")
     bot, ckpt, tag, policy_label = _get_ppo_bot_for_state(eval_st, seat, compute=compute_mode)
@@ -5447,9 +6321,9 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
     tier_labels = {
         "low": "low · 0-sim 直出",
         "medium": "medium · v4.3-Light",
-        "high": "high · v4.3-Fast",
-        "max": "max · v4.3-Pro",
-        "ultra": "ultra · v4.3-Titan",
+        "high": "high · v4.3-Standard",
+        "max": "max · v4.3-Verify",
+        "ultra": "ultra · v4.3-Deep",
     }
     tier_label = tier_labels.get(norm_budget, norm_budget)
 
@@ -5460,6 +6334,7 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
             opts,
             room_code=code,
             room=room,
+            at_seq=at_seq,
             preset=norm_budget,
             compute=compute_mode,
         )
@@ -5469,6 +6344,7 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
             opts,
             room_code=code,
             room=room,
+            at_seq=at_seq,
             preset=norm_budget,
             compute=compute_mode,
         )
@@ -5476,28 +6352,42 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
     searched = False
     verified = False
     belief_queried = False
+    belief_applied = False
+    belief_final_worlds = 0
+    belief_hand_worlds = 0
+    hip_graph_used = False
     v_obs_info: dict[str, Any] | None = None
     search_stats: dict[str, Any] | None = None
     cand_score_map: dict[int, float] = {}
     chosen_idx_search: int | None = None
+    root_search_q: float | None = None
+    root_search_win_pct: float | None = None
 
     fallback_reason: str = ""
     fallback_model: str = ""
     warnings: list[str] = []
+    if degraded_reason:
+        warnings.append("检测到训练任务正在持锁占用 GPU，本次 AI 建议已自动安全降级至 CPU。")
+    raw_bias: float = 0.0
 
     if det is not None:
         probs_list = [float(x) for x in (det.get("probs") or [])]
         if len(probs_list) != len(opts):
             probs_list = [1.0 / max(1, len(opts))] * len(opts)
         val_cal = float(det.get("val", 0.0))
+        raw_bias = float(det.get("raw_bias") or 0.0)
         searched = bool(det.get("searched", False))
         verified = bool(det.get("verified", False))
         belief_queried = bool(det.get("belief_queried", False))
+        belief_final_worlds = int(det.get("belief_final_weighted_worlds", 0))
+        belief_hand_worlds = int(det.get("belief_hand_weighted_worlds", 0))
+        belief_applied = bool(det.get("belief_applied", False)) or (belief_final_worlds > 0 or belief_hand_worlds > 0)
+        hip_graph_used = bool(det.get("hipGraph", False))
         v_obs_info = det.get("v_obs") if isinstance(det.get("v_obs"), dict) else None
         if v_obs_info is None and det.get("v_obs_val") is not None:
             vo_v = float(det["v_obs_val"])
-            vo_wp, _, _ = _ppo_rank_summary(vo_v, eval_st.n)
-            v_obs_info = {"winrate": round(vo_wp, 5), "v_win_mean": round(vo_v, 5), "source": "v_obs"}
+            vo_wp, vo_er, _ = _ppo_rank_summary(vo_v, eval_st.n)
+            v_obs_info = {"winrate": round(vo_wp, 5), "v_win_mean": round(vo_v, 5), "exp_rank": round(vo_er, 3), "source": "v_obs"}
         search_stats = det.get("stats") if isinstance(det.get("stats"), dict) else None
         if searched:
             chosen_idx_search = int(det.get("chosen_idx", 0))
@@ -5505,11 +6395,16 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
                 ci_int = int(ci)
                 if 0 <= ci_int < len(opts):
                     cand_score_map[ci_int] = float(sc)
+            best_sc_raw = det.get("best_score")
+            if best_sc_raw is not None:
+                # RT-74: Never subtract `raw_bias = best_sc - v_obs`, which collapsed `rootSearchWinPct`
+                # identically back to `v_obs`! Report the true MacroSearch root evaluation directly.
+                q_root_eff = float(best_sc_raw)
+                root_search_q = round(q_root_eff, 4)
+                root_search_win_pct = round(_ppo_rank_summary(q_root_eff, eval_st.n)[0] * 100.0, 2)
     else:
         if isinstance(bot, _Arkos20WSLBotAdapter):
             fallback_reason = str(getattr(bot, "last_fallback_reason", "") or "Arkos 2.0 ParityEnv fallback")
-            fallback_model = "arkos-1.9-universal-600m"
-            warnings.append(f"Arkos 2.0 同步回退（已切换至 Arkos 1.9 Universal 实时评估）：{fallback_reason}")
             probs, val = bot._fallback_probabilities(
                 eval_st,
                 opts,
@@ -5517,16 +6412,38 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
                 reason=fallback_reason,
                 room_code=code,
             )
+            fallback_model = str(getattr(bot, "last_fallback_model", "") or "arkos-1.9-universal-600m")
+            warnings.append(f"Arkos 2.0 同步回退（已切换至 {fallback_model} 实时评估）：{fallback_reason}")
+            val_cal = float(val)
+            probs_list = [float(x) for x in probs.tolist()]
+        elif isinstance(bot, _U19WSLBotAdapter):
+            if norm_budget != "low":
+                fallback_reason = str(getattr(bot, "last_fallback_reason", "") or "u19 MacroSearch fallback")
+                fallback_model = "arkos-1.9-universal-600m-0sim"
+                warnings.append(f"Arkos 1.9 MacroSearch 回退至 0-sim 直出评估：{fallback_reason}")
+            u19_resp = bot.probabilities_detailed(eval_st, opts)
+            probs_list = [float(x) for x in (u19_resp.get("probs") or [])]
+            if len(probs_list) != len(opts):
+                probs_list = [1.0 / max(1, len(opts))] * len(opts)
+            val_cal = float(u19_resp.get("val", 0.0))
+            raw_bias = float(u19_resp.get("raw_bias") or 0.0)
+            if isinstance(u19_resp.get("v_obs"), dict):
+                v_obs_info = u19_resp["v_obs"]
         else:
             probs, val = bot.probabilities(eval_st, opts)
-        val_cal = float(val)
-        probs_list = [float(x) for x in probs.tolist()]
+            val_cal = float(val)
+            probs_list = [float(x) for x in probs.tolist()]
 
     if v_obs_info is not None and v_obs_info.get("v_win_mean") is not None:
         val_for_win = float(v_obs_info["v_win_mean"])
     else:
         val_for_win = val_cal
     win_prob, exp_rank, slot_min = _ppo_rank_summary(val_for_win, eval_st.n)
+    if v_obs_info is not None and v_obs_info.get("source") in ("v_obs_multiseat_zero_leak", "v_obs_pure_mc", "expected_vobs_zero_leak"):
+        if v_obs_info.get("winrate") is not None:
+            win_prob = max(0.0, min(1.0, float(v_obs_info["winrate"])))
+        if v_obs_info.get("exp_rank") is not None:
+            exp_rank = float(v_obs_info["exp_rank"])
     win_pct = win_prob * 100.0
 
     if cube_by_opt_idx is not None:
@@ -5540,47 +6457,111 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
         cand_pool = list(range(len(opts)))
         disp_probs = {i: probs_list[i] for i in cand_pool}
 
+    # RT-30 / RT-35: Compute search-calibrated `eval_probs` over all options so that when
+    # MacroSearch ran (`searched=True`), search #1 ALWAYS carries the highest `evalProbPct`
+    # and `recommendations[].score` uses one consistent unit across the entire array.
+    q_eff_map: dict[int, float] = {}
+    q_win_pct_map: dict[int, float] = {}
     if searched and cand_score_map:
-        order = sorted(
+        for ci, q_raw in cand_score_map.items():
+            if ci in disp_probs:
+                q_eff_map[ci] = q_raw
+                q_win_pct_map[ci] = _ppo_rank_summary(q_raw, eval_st.n)[0] * 100.0
+
+    if searched and q_eff_map:
+        searched_set = set(q_eff_map.keys())
+        unsearched_list = [i for i in cand_pool if i not in searched_set]
+        prior_searched_sum = sum(disp_probs[i] for i in searched_set)
+        mass_searched = 1.0 if not unsearched_list else min(0.98, max(0.90, prior_searched_sum))
+        mass_tail = max(0.0, 1.0 - mass_searched)
+        max_q = max(q_eff_map.values())
+        tau = 0.03
+        w_s = {i: math.exp(max(-30.0, (q_eff_map[i] - max_q) / tau)) for i in searched_set}
+        if chosen_idx_search in w_s:
+            # Tiny deterministic tie-breaker ensuring chosen_idx_search stays strictly #1 on ties
+            w_s[chosen_idx_search] = max(w_s[chosen_idx_search], max(w_s.values()) * (1.0 + 1e-6))
+        z_s = sum(w_s.values()) or 1.0
+        eval_probs: dict[int, float] = {i: mass_searched * (w_s[i] / z_s) for i in searched_set}
+        if unsearched_list:
+            z_u = sum(disp_probs[i] for i in unsearched_list)
+            for i in unsearched_list:
+                eval_probs[i] = mass_tail * ((disp_probs[i] / z_u) if z_u > 1e-12 else (1.0 / len(unsearched_list)))
+    else:
+        eval_probs = dict(disp_probs)
+
+    if searched and q_eff_map:
+        full_order = sorted(
             cand_pool,
             key=lambda i: (
                 1 if i == chosen_idx_search else 0,
-                1 if i in cand_score_map else 0,
-                cand_score_map.get(i, -1e9),
+                1 if i in q_eff_map else 0,
+                q_eff_map.get(i, -1e9),
                 disp_probs[i],
             ),
             reverse=True,
-        )[:top_k]
+        )
     else:
-        order = sorted(cand_pool, key=lambda i: disp_probs[i], reverse=True)[:top_k]
+        full_order = sorted(cand_pool, key=lambda i: disp_probs[i], reverse=True)
+    order = full_order[:top_k]
 
-    smart_skipped = bool(norm_budget != "low" and det is not None and not searched and len(opts) > 1)
+    # RT-35: Honest `smartSkipped` — never claim high-confidence skip on 1-option or trivial order frames!
+    _TRIVIAL_ORDER_FRAMES = ("marine_reef_order", "marine_project_reward_order", "token")
+    smart_skipped = bool(
+        norm_budget != "low"
+        and det is not None
+        and not searched
+        and len(opts) > 1
+        and frame.kind not in _TRIVIAL_ORDER_FRAMES
+        and max(probs_list, default=0.0) >= 0.80
+    )
     if searched:
         state_badge = "已搜索"
     elif smart_skipped:
         state_badge = "高置信快跳"
     else:
         state_badge = "直出"
-    mode_tag = f"{tier_label} · {state_badge}" + (" · 信念网" if belief_queried else "")
+    mode_tag = f"{tier_label} · {state_badge}" + (" · 信念网" if belief_applied else "")
     method = f"Python PPO 实时建议（{policy_label} · {eval_st.n}人 · {mode_tag}）"
+
+    all_cands_list: list[dict[str, Any]] = []
+    for full_rank, idx in enumerate(full_order):
+        opt = opts[idx]
+        if cube_by_opt_idx is not None:
+            py_key_s = json.dumps(["project_cube", cube_by_opt_idx[idx]], separators=(",", ":"), ensure_ascii=False)
+        else:
+            py_key_s = json.dumps(_json_safe(opt.key), separators=(",", ":"), ensure_ascii=False)
+        is_sc = searched and (idx in q_eff_map)
+        all_cands_list.append({
+            "optionIndex": idx,
+            "pyKey": py_key_s,
+            "rank": full_rank + 1,
+            "priorProbPct": round(disp_probs[idx] * 100.0, 2),
+            "evalProbPct": round(eval_probs[idx] * 100.0, 2),
+            "searched": is_sc,
+            "searchQ": round(q_eff_map[idx], 4) if is_sc else None,
+            "searchWinPct": round(q_win_pct_map[idx], 2) if is_sc else None,
+            "scoreKind": "search_win_pct" if is_sc else "policy_prob_pct",
+        })
+
     recs = []
     cand_eval_list = []
     n_cands_disp = len(cand_pool)
     for rank, idx in enumerate(order):
         opt = opts[idx]
         p_pct = disp_probs[idx] * 100.0
-        is_searched_cand = searched and (idx in cand_score_map)
+        eval_p_pct = eval_probs[idx] * 100.0
+        is_searched_cand = searched and (idx in q_eff_map)
+        # RT-35: Uniform `score` unit across the entire recommendations[] array (evalProbPct).
+        score_val = round(eval_p_pct, 1)
         if is_searched_cand:
-            q_val = cand_score_map[idx]
-            q_win_pct = _ppo_rank_summary(q_val, eval_st.n)[0] * 100.0
-            score_val = round(q_win_pct, 1)
+            q_eff = q_eff_map[idx]
+            q_win_pct = q_win_pct_map[idx]
             reasons = [
-                f"MacroSearch 深度评估（{tier_label}）：胜率 {q_win_pct:.1f}%（搜索估值 {q_val:+.3f} · 先验策略 {p_pct:.1f}% · 共 {n_cands_disp} 候选）"
+                f"MacroSearch 深度评估（{tier_label}）：胜率 {q_win_pct:.1f}%（搜索估值 {q_eff:+.3f} · 综合权重 {eval_p_pct:.1f}% · 先验策略 {p_pct:.1f}% · 共 {n_cands_disp} 候选）"
             ]
         else:
-            q_val = None
+            q_eff = None
             q_win_pct = None
-            score_val = round(p_pct, 1)
             if cube_by_opt_idx is not None:
                 raw_p_pct = probs_list[idx] * 100.0
                 reasons = [
@@ -5601,14 +6582,14 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
                 )
             elif eval_st.n > 2:
                 reasons.append(
-                    f"当前局面胜率评估：{win_pct:.1f}%（预计第 {exp_rank:.2f} 名 · {policy_label} 排位价值估值 {val_for_win:+.2f}，{eval_st.n}人局区间 [{slot_min:+.2f}, +1.00]）"
+                    f"当前局面夺冠率评估：{win_pct:.1f}%（预计第 {exp_rank:.2f} 名 · {policy_label} 排位价值估值 {val_for_win:+.2f}，{eval_st.n}人局区间 [{slot_min:+.2f}, +1.00]）"
                 )
             else:
                 reasons.append(f"当前局面胜率评估：{win_pct:.1f}%（{policy_label} 价值估值 {val_for_win:+.2f}）")
             if (searched or smart_skipped) and search_stats is not None:
                 wall_ms = search_stats.get("wall_ms")
                 ver_txt = " · Student-t 二次核验" if verified else ""
-                bel_txt = " · Learned BeliefNet 已激活" if belief_queried else ""
+                bel_txt = " · 终局信念加权已生效" if belief_applied else ""
                 skip_txt = " · 高置信度触发快跳" if smart_skipped else ""
                 reasons.append(
                     f"搜索状态：{tier_label}（{compute_mode.upper()} · 耗时 {wall_ms} ms{skip_txt}{bel_txt}{ver_txt}）"
@@ -5616,9 +6597,11 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
         if cube_by_opt_idx is not None:
             cid_cube = cube_by_opt_idx[idx]
             lbl = f"移走项目方块：{_project_cube_label_zh(cid_cube)}"
+            py_key_s = json.dumps(["project_cube", cid_cube], separators=(",", ":"), ensure_ascii=False)
             rec_cmd: dict[str, Any] = {"kind": "choice", "choice": cid_cube}
         else:
             lbl = _hint_option_label(eval_st, frame, opt)
+            py_key_s = json.dumps(_json_safe(opt.key), separators=(",", ":"), ensure_ascii=False)
             rec_cmd = {"kind": "choice", "choice": f"pyopt:{idx}", "target": json.dumps(_json_safe(opt.key), ensure_ascii=False)}
         recs.append({
             "command": rec_cmd,
@@ -5629,11 +6612,14 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
         cand_eval_list.append({
             "rank": rank + 1,
             "optionIndex": idx,
+            "pyKey": py_key_s,
             "label": lbl,
             "priorProbPct": round(p_pct, 2),
+            "evalProbPct": round(eval_p_pct, 2),
             "searched": is_searched_cand,
-            "searchQ": round(q_val, 4) if q_val is not None else None,
+            "searchQ": round(q_eff, 4) if q_eff is not None else None,
             "searchWinPct": round(q_win_pct, 2) if q_win_pct is not None else None,
+            "scoreKind": "search_win_pct" if is_searched_cand else "policy_prob_pct",
         })
 
     hint_meta = {
@@ -5642,18 +6628,35 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
         "budget": norm_budget,
         "budgetLabel": tier_label,
         "compute": compute_mode,
+        "requestedCompute": requested_compute,
+        "effectiveCompute": compute_mode,
+        "gpuLocked": gpu_locked,
+        "gpuLockInfo": gpu_lock_info,
+        "hipGraph": hip_graph_used,
+        "degradedReason": degraded_reason,
         "searched": searched,
         "smartSkipped": smart_skipped,
         "verified": verified,
         "beliefQueried": belief_queried,
+        "beliefApplied": belief_applied,
+        "beliefFinalWeightedWorlds": belief_final_worlds,
+        "beliefHandWeightedWorlds": belief_hand_worlds,
         "fallback": bool(fallback_reason),
         "fallbackReason": fallback_reason or None,
         "fallbackModel": fallback_model or None,
+        "evaluatedSeq": at_seq,
         "winratePct": round(win_pct, 2),
+        "rootSearchWinPct": root_search_win_pct,
+        "rootSearchQ": root_search_q,
         "valueRaw": round(val_for_win, 4),
+        "expectedRank": round(exp_rank, 2),
+        "slotMin": round(slot_min, 4),
+        "nPlayers": int(eval_st.n),
+        "valueKind": "hybrid_rank",
         "vObs": v_obs_info,
         "searchStats": search_stats,
         "candidates": cand_eval_list,
+        "allCandidates": all_cands_list,
     }
 
     return {
@@ -5682,6 +6685,9 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
     eval_st, seat_frame = _clone_for_seat(cur, seat)
     if seat_frame is None:
         return {"ok": False, "error": f"当前并非席位 {seat} 的决策窗口"}
+    requested_compute, compute_mode, gpu_locked, _lock_info, degraded_reason = _resolve_effective_compute(
+        req.get("compute")
+    )
     if seat_frame.kind == "py_project_cube":
         cubes_list = [str(c) for c in (seat_frame.data.get("cubes") or ())]
         opt_map = dict(seat_frame.data.get("options_by_cube") or {})
@@ -5689,8 +6695,7 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
             return {"ok": False, "error": "当前无可选项目方块"}
         picked_cid = cubes_list[0]
         policy = req.get("policy", "python-ppo")
-        compute_mode = "cpu" if str(req.get("compute") or "gpu").strip().lower() == "cpu" else "gpu"
-        budget_mode = str(req.get("budget") or "ultra").strip().lower()
+        budget_mode = str(req.get("budget") or "high").strip().lower()
         if len(cubes_list) > 1 and policy == "python-ppo" and eval_st.n in PPO_CHECKPOINTS:
             try:
                 base_st = S.clone(eval_st)
@@ -5723,6 +6728,10 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
         return {
             "ok": True,
             "method": policy,
+            "requestedCompute": requested_compute,
+            "effectiveCompute": compute_mode,
+            "gpuLocked": gpu_locked,
+            "degradedReason": degraded_reason,
             "command": {
                 "kind": "choice",
                 "player": seat,
@@ -5732,7 +6741,6 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
             "summary": f"移走项目方块：{_project_cube_label_zh(picked_cid)}",
         }
     policy = req.get("policy", "python-ppo")
-    compute_mode = "cpu" if str(req.get("compute") or "gpu").strip().lower() == "cpu" else "gpu"
     routed_bot = None
     if policy == "python-ppo":
         if eval_st.n not in PPO_CHECKPOINTS:
@@ -5746,6 +6754,8 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
     opts = engine.legal_options(eval_st)
     if not opts:
         return {"ok": False, "error": "当前无合法 Python 选项"}
+    fb_reason = ""
+    fb_model = ""
     if len(opts) == 1:
         idx = 0
     elif policy == "python-heuristic":
@@ -5755,7 +6765,7 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
         choice = GreedyBot().choose(eval_st, rng)
         idx = next(i for i, option in enumerate(opts) if option.key == choice.key)
     else:
-        budget_mode = str(req.get("budget") or "ultra").strip().lower()
+        budget_mode = str(req.get("budget") or "high").strip().lower()
         if isinstance(routed_bot, (_Arkos20WSLBotAdapter, _Gen4TitanWSLBotAdapter, _U19WSLBotAdapter)):
             probs, _ = routed_bot.search_probabilities(
                 eval_st,
@@ -5765,6 +6775,10 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
                 preset=budget_mode,
                 compute=compute_mode,
             )
+            fb_reason = str(getattr(routed_bot, "last_fallback_reason", "") or "")
+            fb_model = str(getattr(routed_bot, "last_fallback_model", "") or "")
+            if fb_reason:
+                method = f"python-ppo-fallback-{fb_model or '0sim'}-{eval_st.n}p"
         elif eval_st.n in (2, 3, 4) and budget_mode not in ("fast", "low") and hasattr(routed_bot, "search_probabilities"):
             prev_budget = getattr(routed_bot, "soft_budget", 5.0)
             routed_bot.soft_budget = 1.5 if budget_mode in ("standard", "medium", "high") else 5.0
@@ -5780,6 +6794,13 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": True,
         "method": method,
+        "fallback": bool(fb_reason),
+        "fallbackReason": fb_reason or None,
+        "fallbackModel": fb_model or None,
+        "requestedCompute": requested_compute,
+        "effectiveCompute": compute_mode,
+        "gpuLocked": gpu_locked,
+        "degradedReason": degraded_reason,
         "command": {
             "kind": "choice",
             "player": seat,
@@ -5958,14 +6979,9 @@ def _choose_ai_assist_option(st: S.State, seat: int, code: str, n_states: int) -
         cubes = [str(c) for c in (frame.data.get("cubes") or ())]
         if not cubes:
             return None
-        board = st.map_for(seat)
-        toks = board.get("tokens") or ()
-        distinct_specs = {
-            json.dumps(toks[int(cid)], sort_keys=True)
-            for cid in cubes
-            if cid.lstrip("-").isdigit() and 0 <= int(cid) < len(toks)
-        }
-        if len(cubes) == 1 or (len(distinct_specs) == 1 and len(cubes) > 1):
+        # RT-34: `cubes` contains string reward labels (e.g. "2_money", "appeal"), not numeric token indices.
+        distinct_specs = set(cubes)
+        if len(cubes) == 1 or len(distinct_specs) == 1:
             cid0 = cubes[0]
             return (
                 {
@@ -5975,13 +6991,13 @@ def _choose_ai_assist_option(st: S.State, seat: int, code: str, n_states: int) -
                     "choice": cid0,
                     "target": json.dumps(["project_cube", cid0], ensure_ascii=False),
                 },
-                f"AI辅助选择项目方块：{cid0}",
+                f"AI辅助选择项目方块：{_project_cube_label_zh(cid0)}",
                 {
                     "frameKind": fkind,
                     "cardId": "",
                     "effectIndex": -1,
                     "buttonHint": cid0,
-                    "label": f"移走项目方块：{cid0}",
+                    "label": f"移走项目方块：{_project_cube_label_zh(cid0)}",
                 },
             )
         return None
@@ -6104,11 +7120,20 @@ def _handle_prepare_h_bridge(req: dict[str, Any]) -> dict[str, Any]:
             "frame_kind": top.kind,
             "error": f"go-h-bridge 不支持 Python 内部子窗口 {top.kind}（Python 无原生 H，且严禁静默回退）",
         }
+    rounds_list = room.get("rounds") or [1]
     return {
         "ok": True,
         "supported": True,
         "frame_kind": top.kind,
-        "bridge_state": synthesize_go_state(eval_st, room["names"], room["options"], room["seed"], redact_for=seat, turn_num=room["turns"][-1]),
+        "bridge_state": synthesize_go_state(
+            eval_st,
+            room["names"],
+            room["options"],
+            room["seed"],
+            redact_for=seat,
+            turn_num=room["turns"][-1],
+            round_num=rounds_list[-1],
+        ),
     }
 
 
@@ -6208,7 +7233,7 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
     code = str(req["code"])
     seat = int(req["seat"])
     names = list(req.get("names") or [])
-    compute_mode = "cpu" if str(req.get("compute") or "gpu").strip().lower() == "cpu" else "gpu"
+    _req_comp, compute_mode, _gpu_locked, _lock_info, _deg_reason = _resolve_effective_compute(req.get("compute"))
     room = _ROOMS.get(code)
     if room is None:
         return {"ok": False, "error": f"Python worker 未找到房间 {code}"}
@@ -6225,7 +7250,13 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
     st_end = states[-1]
     if st_end.n not in PPO_CHECKPOINTS:
         return {"ok": False, "error": f"python-ppo 仅支持 2/3/4 人模型，当前人数：{st_end.n}"}
-    bot, _, _, policy_label = _get_ppo_bot_for_state(st_end, seat, compute=compute_mode)
+    bot, _, tag, _raw_policy_label = _get_ppo_bot_for_state(st_end, seat, compute=compute_mode)
+    # RT-35: Post-game /analysis runs 0-sim policy + V_obs only — NEVER claim MacroSearch or BeliefNet!
+    policy_label = (
+        "Arkos 2.0 v4 (4.5B)"
+        if tag == "arkos-2.0-4.5b"
+        else "Arkos 1.9 Universal 600M (Pure-MC V_obs)"
+    )
     removed = _training_undone_indices(events)
 
     pending_evals: list[dict[str, Any]] = []
@@ -6264,8 +7295,12 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
             "chosen": _hint_option_label(eval_st, frame, opts[actual_idx]),
         })
 
+    fallback_steps = 0
+    fallback_model: str | None = None
     if isinstance(bot, _Arkos20WSLBotAdapter) and pending_evals:
         batch_out = bot.eval_room_history(room, pending_evals, compute=compute_mode)
+        fallback_steps = int(getattr(bot, "last_eval_fallback_steps", 0))
+        fallback_model = str(getattr(bot, "last_eval_fallback_model", "") or "") or None
     elif hasattr(bot, "probabilities_batch") and pending_evals:
         batch_out = bot.probabilities_batch([(x["eval_st"], x["opts"]) for x in pending_evals])
     else:
@@ -6274,8 +7309,77 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
             probs, val = bot.probabilities(x["eval_st"], x["opts"])
             batch_out.append(([float(p) for p in probs.tolist()], float(val)))
 
+    # RT-35: Compute immediate post-action `val_after` whenever control passes to an opponent
+    # so opponent moves & lucky draws are NEVER attributed as `seat`'s own move blunder.
+    val_after_list: list[float | None] = [None] * len(pending_evals)
+    u19_fb_bot: Any = None
+    for idx_e, x in enumerate(pending_evals):
+        s_idx = int(x["state_idx"])
+        after_idx = s_idx + 1
+        if after_idx >= len(states):
+            continue
+        st_after = states[after_idx]
+        if st_after.over:
+            val_after_list[idx_e] = _eval_terminal_summary(st_after, seat)[3]
+            continue
+        next_eval_idx = int(pending_evals[idx_e + 1]["state_idx"]) if idx_e + 1 < len(pending_evals) else len(events)
+        opp_intervened = any(
+            j not in removed
+            and (events[j].get("command") or {}).get("kind") not in ("undo", "confirmTurn")
+            and int((events[j].get("command") or {}).get("player", -1)) != seat
+            for j in range(after_idx, min(next_eval_idx, len(events)))
+        )
+        if not opp_intervened and idx_e + 1 < len(pending_evals):
+            # Consecutive same-seat step (no opponent moved in between) -> exact next `val`
+            continue
+        try:
+            eval_after_st = st_after
+            if eval_after_st.stack and eval_after_st.stack[-1].kind == "py_project_cube":
+                eval_after_st = S.clone(eval_after_st)
+                eval_after_st.stack.pop()
+                eval_after_st.cached_options = None
+                eval_after_st._cached_legal = None
+            ev_post: dict[str, Any] | None = None
+            if isinstance(bot, _Arkos20WSLBotAdapter):
+                ev_post = bot.eval_vobs_perspective(
+                    eval_after_st,
+                    seat,
+                    room_code=code,
+                    room=room,
+                    at_seq=after_idx,
+                    compute=compute_mode,
+                    k_worlds=4,
+                )
+                if ev_post is None:
+                    fallback_steps += 1
+                    fallback_model = fallback_model or "arkos-1.9-universal-600m"
+                    if u19_fb_bot is None:
+                        u19_fb_bot = _load_ppo_bot_from_path(ARKOS_19_UNIVERSAL_600M, compute=compute_mode)
+                    ev_post = u19_fb_bot.eval_vobs_perspective(
+                        eval_after_st,
+                        seat,
+                        det_seed=20261700 ^ ((int(room.get("seed") or 0) * 131 + after_idx * 17 + seat) & 0xFFFFFFFFFFFFFFFF),
+                        k_worlds=2,
+                    )
+            elif isinstance(bot, _U19WSLBotAdapter):
+                ev_post = bot.eval_vobs_perspective(
+                    eval_after_st,
+                    seat,
+                    det_seed=20261700 ^ ((int(room.get("seed") or 0) * 131 + after_idx * 17 + seat) & 0xFFFFFFFFFFFFFFFF),
+                    k_worlds=2,
+                )
+            if ev_post is not None:
+                vo_p = ev_post.get("v_obs") if isinstance(ev_post.get("v_obs"), dict) else None
+                val_after_list[idx_e] = (
+                    float(vo_p["v_win_mean"])
+                    if (vo_p and vo_p.get("v_win_mean") is not None)
+                    else float(ev_post.get("val", 0.0))
+                )
+        except Exception:
+            pass
+
     raw_evals: list[dict[str, Any]] = []
-    for x, (probs_list, val_raw) in zip(pending_evals, batch_out):
+    for idx_e, (x, (probs_list, val_raw)) in enumerate(zip(pending_evals, batch_out)):
         opts = x["opts"]
         actual_idx = x["actual_idx"]
         eval_st = x["eval_st"]
@@ -6283,7 +7387,6 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
         best_idx = max(range(len(opts)), key=lambda k: probs_list[k]) if probs_list else 0
         best_p = (probs_list[best_idx] * 100.0) if probs_list else 0.0
         actual_p = (probs_list[actual_idx] * 100.0) if actual_idx < len(probs_list) else 0.0
-        # 1-indexed AI rank of player's actual choice (ties broken favorably by >=)
         choice_rank = 1 + sum(1 for p_val in probs_list if p_val > (probs_list[actual_idx] if actual_idx < len(probs_list) else -1.0) + 1e-9)
         prob_gap = max(0.0, best_p - actual_p)
         gap = round(prob_gap / 10.0, 2)
@@ -6311,6 +7414,7 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
             "gap": gap,
             "rating": rating,
             "val": float(val_raw),
+            "val_after": val_after_list[idx_e],
             "chosen": x["chosen"],
             "suggested": _hint_option_label(eval_st, frame, opts[best_idx]),
         })
@@ -6332,14 +7436,17 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
         all_player_stats=all_player_stats,
         rank_summary_fn=_ppo_rank_summary,
         removed_indices=removed,
+        fallback_steps=fallback_steps,
+        fallback_model=fallback_model,
     )
     return {"ok": True, "analysis": analysis}
 
 
 HANDLERS = {
-    "ping": lambda req: {"ok": True, "fastforward": os.environ.get("ARKNOVA_FASTFORWARD")},
+    "ping": _handle_ping,
     "init_room": _handle_init_room,
     "rebuild_room": _handle_rebuild_room,
+    "delete_room": _handle_delete_room,
     "apply_command": _handle_apply_command,
     "preview_command": _handle_preview_command,
     "undo_status": _handle_undo_status,

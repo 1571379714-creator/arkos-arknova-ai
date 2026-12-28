@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const DEFAULT_DATA_DIR: &str = "oracle/python-marine-draft/data";
+pub const DEFAULT_DATA_DIR: &str =
+    "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/research/python-marine-draft-20261114/data";
 
 /// Person sponsor card IDs in Marine Worlds + Promo #282 (from `marine_sponsors.py` & `promo.py`).
 const PERSON_SPONSOR_STRS: &[&str] = &[
@@ -692,24 +693,10 @@ static GLOBAL_DATA: OnceLock<GameData> = OnceLock::new();
 
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(p) = std::env::var("ARKNOVA_DATA_DIR") {
-        if !p.is_empty() {
-            return PathBuf::from(p);
-        }
+        return PathBuf::from(p);
     }
     if let Ok(p) = std::env::var("ARKNOVA_ORACLE_ROOT") {
-        if !p.is_empty() {
-            return PathBuf::from(p).join("data");
-        }
-    }
-    let candidates = [
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../oracle/python-marine-draft/data"),
-        PathBuf::from("oracle/python-marine-draft/data"),
-        PathBuf::from("../oracle/python-marine-draft/data"),
-    ];
-    for cand in candidates {
-        if cand.is_dir() {
-            return cand;
-        }
+        return PathBuf::from(p).join("data");
     }
     PathBuf::from(DEFAULT_DATA_DIR)
 }

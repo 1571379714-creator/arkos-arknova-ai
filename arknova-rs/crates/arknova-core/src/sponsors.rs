@@ -23,15 +23,26 @@ use smallvec::{smallvec, SmallVec};
 /// Marine `_terrain_counts`: `(connected_uncovered, unconnected_uncovered)` for water or rock.
 fn marine_terrain_counts(zoo: &Zoo, terrain: Terrain, data: &GameData) -> (i32, i32) {
     let bits = &data.map(zoo.map_id).bits;
-    let t_mask = match terrain {
-        Terrain::Water => bits.water_mask,
-        Terrain::Rock => bits.rock_mask,
-        Terrain::Plain => bits.plain_mask,
-    };
-    let uncovered = t_mask & !zoo.occ_mask;
-    let connected = (uncovered & zoo.occ_adj_mask).count_ones() as i32;
-    let total = uncovered.count_ones() as i32;
-    (connected, total - connected)
+    match terrain {
+        Terrain::Water => {
+            let active = (bits.water_mask & !zoo.occ_mask) | zoo.tunnel_water_mask;
+            let connected = (active & (zoo.occ_adj_mask | zoo.tunnel_water_mask)).count_ones() as i32;
+            let total = active.count_ones() as i32;
+            (connected, total - connected)
+        }
+        Terrain::Rock => {
+            let uncovered = bits.rock_mask & !zoo.occ_mask;
+            let connected = (uncovered & zoo.occ_adj_mask).count_ones() as i32;
+            let total = uncovered.count_ones() as i32;
+            (connected, total - connected)
+        }
+        Terrain::Plain => {
+            let uncovered = bits.plain_mask & !zoo.occ_mask;
+            let connected = (uncovered & zoo.occ_adj_mask).count_ones() as i32;
+            let total = uncovered.count_ones() as i32;
+            (connected, total - connected)
+        }
+    }
 }
 
 /// `mapinfo.connected_empty_border(zoo)`: empty plain border spaces adjacent to a building.
@@ -1051,7 +1062,7 @@ pub fn dispatch_icon_triggers(
 fn covered_next_to_uncovered(zoo: &Zoo, cells_mask: u64, terrain: Terrain, data: &GameData) -> i32 {
     let bits = &data.map(zoo.map_id).bits;
     let t_uncovered = match terrain {
-        Terrain::Water => bits.water_mask & !zoo.occ_mask,
+        Terrain::Water => (bits.water_mask & !zoo.occ_mask) | zoo.tunnel_water_mask,
         Terrain::Rock => bits.rock_mask & !zoo.occ_mask,
         Terrain::Plain => bits.plain_mask & !zoo.occ_mask,
     };
@@ -1381,10 +1392,8 @@ pub fn donate_apply(state: &mut GameState, option: &ActionKey, data: &GameData) 
 
 pub fn expedition_options(state: &GameState, p: u8, data: &GameData) -> Vec<ActionKey> {
     let mut out = vec![ActionKey::Skip, ActionKey::Dive];
-    let c282 = data.special.c282;
     for &cid in &state.players[p as usize].zoo_cards {
-        // Exact match to `marine_sponsors.py:187`: PERSON_SPONSORS (excludes promo #282!)
-        if data.card(cid).is_person_sponsor && cid != c282 {
+        if data.card(cid).is_person_sponsor {
             out.push(ActionKey::DiscardPerson(cid));
         }
     }
@@ -1635,6 +1644,10 @@ pub fn relocate_apply(state: &mut GameState, option: &ActionKey, data: &GameData
     let newly_covered = state.players[p as usize]
         .zoo
         .relocate_buildings(&data.map(mid).bits, &placements);
+    let nb = state.players[p as usize].zoo.buildings.len();
+    for bid in 0..nb {
+        E::apply_outdoor_area(state, p, bid as BldgId, data);
+    }
     E::coverage_rewards(state, p, &[], 1, newly_covered, false, data);
 }
 

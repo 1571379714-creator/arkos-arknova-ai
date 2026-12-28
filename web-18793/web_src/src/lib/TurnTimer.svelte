@@ -19,8 +19,7 @@
  .turn-timer{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#e9eddf;border:1px solid #a6b59a;border-radius:4px;padding:8px 10px;color:#355747;font:12px/1.3 Arial,'Microsoft YaHei',sans-serif}
  .turn-timer span{display:flex;flex-direction:column;gap:2px;min-width:0}.turn-timer small{font-size:10px;color:#63755c}.turn-timer strong{font-size:23px;font-variant-numeric:tabular-nums;white-space:nowrap}
  @media(max-width:900px){
-  :global(div.exercise-shell.bga-layout .table-layout:has([data-turn-clock])){grid-template-areas:'clock' 'players' 'controls' 'zoo' 'middle' 'logs'}
-  .turn-timer{grid-area:clock;min-width:0;max-width:100%}
-  .turn-timer strong{font-size:20px}
+  .turn-timer{min-width:0;max-width:100%;width:100%;box-sizing:border-box;padding:6px 10px}
+  .turn-timer strong{font-size:19px}
  }
 </style>

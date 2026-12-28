@@ -224,20 +224,20 @@ def unmet_requirements(player, card_id):
     unmet = 0
     for need, n in needs.items():
         if need in ("animalsII", "sponsorsII"):
-            ok = need[:-2] in player.upgraded
+            unmet += 0 if need[:-2] in player.upgraded else 1
         elif need == "Partner Zoo":
             continents = animal_continents(card_id)
             owned = [z for z in player.partner_zoos if z in continents] if continents else player.partner_zoos
-            ok = len(owned) >= (1 if continents else n)
+            need_cnt = 1 if continents else n
+            unmet += max(0, need_cnt - len(owned))
         elif need == "reputation":
-            ok = player.reputation >= c["min_reputation"]
+            unmet += 0 if player.reputation >= c["min_reputation"] else 1
         elif need == "appeal":
-            ok = player.appeal <= c["max_appeal"]
+            unmet += 0 if player.appeal <= c["max_appeal"] else 1
         elif need == "university":
-            ok = n_unis >= n
+            unmet += max(0, n - n_unis)
         else:
-            ok = have.get(need, 0) >= n
-        unmet += 0 if ok else 1
+            unmet += max(0, n - have.get(need, 0))
     return unmet
 
 

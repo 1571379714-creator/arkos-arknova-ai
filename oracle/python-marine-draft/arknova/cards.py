@@ -40,6 +40,24 @@ def parse_promo_packs(spec):
     return tuple(dict.fromkeys(tokens))
 
 
+def parse_promo_packs(spec):
+    """Parse promo pack specification ('none'/'' -> (), 'all' -> all PROMO_PACKS)."""
+    if not spec:
+        return ()
+    if isinstance(spec, (list, tuple, set)):
+        tokens = [str(x).strip() for x in spec if str(x).strip()]
+    else:
+        tokens = [t.strip() for t in str(spec).split(",") if t.strip()]
+    if not tokens or tokens == ["none"]:
+        return ()
+    if "all" in tokens:
+        return tuple(PROMO_PACKS.keys())
+    unknown = set(tokens) - set(PROMO_PACKS)
+    if unknown:
+        raise ValueError(f"Unknown promo packs: {', '.join(sorted(unknown))}")
+    return tuple(dict.fromkeys(tokens))
+
+
 @lru_cache(maxsize=1)
 def promo_cards():
     """Arcade and Dice Tower 2024 facts, shared by both rule sets."""
@@ -206,20 +224,20 @@ def unmet_requirements(player, card_id):
     unmet = 0
     for need, n in needs.items():
         if need in ("animalsII", "sponsorsII"):
-            ok = need[:-2] in player.upgraded
+            unmet += 0 if need[:-2] in player.upgraded else 1
         elif need == "Partner Zoo":
             continents = animal_continents(card_id)
             owned = [z for z in player.partner_zoos if z in continents] if continents else player.partner_zoos
-            ok = len(owned) >= (1 if continents else n)
+            need_cnt = 1 if continents else n
+            unmet += max(0, need_cnt - len(owned))
         elif need == "reputation":
-            ok = player.reputation >= c["min_reputation"]
+            unmet += 0 if player.reputation >= c["min_reputation"] else 1
         elif need == "appeal":
-            ok = player.appeal <= c["max_appeal"]
+            unmet += 0 if player.appeal <= c["max_appeal"] else 1
         elif need == "university":
-            ok = n_unis >= n
+            unmet += max(0, n - n_unis)
         else:
-            ok = have.get(need, 0) >= n
-        unmet += 0 if ok else 1
+            unmet += max(0, n - have.get(need, 0))
     return unmet
 
 

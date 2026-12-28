@@ -45,10 +45,23 @@ func (s *Server) commandPreview(w http.ResponseWriter, r *http.Request) {
 	in.Command.Player = who
 	if normalizedRoomEngine(room.Engine) == "python" {
 		if room.pyWorker == nil {
+			room.pyWorker = s.pyWorker
+		}
+		if room.pyWorker == nil {
 			sendError(w, 500, errors.New("Python worker 未初始化"))
 			return
 		}
+		if err := room.ensurePyRoomLocked(room.pyWorker); err != nil {
+			sendError(w, 500, err)
+			return
+		}
+		genBefore := room.pyWorker.Gen()
 		reqConf, reason, err := room.pyWorker.PreviewCommand(room.Code, who, in.Command)
+		if shouldAutoRebuildAndRetry(room.pyWorker, genBefore, err) {
+			if rerr := room.ensurePyRoomLocked(room.pyWorker); rerr == nil {
+				reqConf, reason, err = room.pyWorker.PreviewCommand(room.Code, who, in.Command)
+			}
+		}
 		if err != nil {
 			sendError(w, 422, err)
 			return

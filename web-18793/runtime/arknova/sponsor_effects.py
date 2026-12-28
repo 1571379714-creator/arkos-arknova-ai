@@ -223,12 +223,24 @@ def _appeal_per_icon(card_ids_to_icon):
 _appeal_per_icon({"208": "science", "241": "water", **{c: i for c, i in CATEGORY_CARD.items()}})
 
 
+def _is_active_terrain(zoo, cell, terrain, *, uncovered_only=False):
+    if cell not in zoo.mapdef.cells or zoo.mapdef.cells[cell].terrain != terrain:
+        return False
+    if not uncovered_only or cell not in zoo.cell_owner:
+        return True
+    return terrain == "water" and zoo.buildings[zoo.cell_owner[cell]].kind == "tunnel"
+
+
 def _terrain_counts(state, p, terrain):
     zoo = state.players[p].zoo
     if state.ruleset != "marine":
         return mapinfo.connected_terrain(zoo, terrain)
-    cells = [c for c in mapinfo.terrain_cells(zoo, terrain) if c not in zoo.cell_owner]
-    connected = sum(mapinfo.next_to_building(zoo, c) for c in cells)
+    cells = [c for c in mapinfo.terrain_cells(zoo, terrain)
+             if _is_active_terrain(zoo, c, terrain, uncovered_only=True)]
+    connected = sum(
+        (c in zoo.cell_owner) or mapinfo.next_to_building(zoo, c)
+        for c in cells
+    )
     return connected, len(cells) - connected
 
 
@@ -301,12 +313,7 @@ for _cid, _kind, _fn in (
 E.IMMEDIATE["225"] = _revised_immediate_gain("xtoken", lambda s, p: 1)
 
 
-@E.register(E.IMMEDIATE, "261")
-def guided_school_tours_base_immediate(state, p):
-    # cards.json predates the 1 Appeal + 1 Conservation print shown on base reference card 261.jpg.
-    if state.ruleset != "marine":
-        E.gain(state, p, "appeal", 1)
-        E.gain(state, p, "conservation", 1)
+# #261 Guided School Tours now carries appeal=1, conservation=1 directly in cards.json / cards_base.json.
 
 
 # ---- income ----------------------------------------------------------------------
@@ -356,8 +363,7 @@ def side_entrance_income(state, p):
 
 def _covered_next_to(zoo, building, terrain, *, uncovered_only=False):
     return sum(1 for c in building.cells
-               if any(n in zoo.mapdef.cells and zoo.mapdef.cells[n].terrain == terrain
-                      and (not uncovered_only or n not in zoo.cell_owner)
+               if any(_is_active_terrain(zoo, n, terrain, uncovered_only=uncovered_only)
                       for n in neighbors(c)))
 
 
@@ -446,10 +452,7 @@ def _empty_components_conservation(zoo):
 @E.register(E.ENDGAME, "260")
 def native_farm_animals_endgame(state, p):
     zoo = state.players[p].zoo
-    if state.ruleset == "marine":
-        E.score(state, p, "conservation", _empty_components_conservation(zoo))
-    else:
-        E.score(state, p, "conservation", len(mapinfo.empty_spaces(zoo)) // 6)
+    E.score(state, p, "conservation", _empty_components_conservation(zoo))
 
 
 @E.register(E.ENDGAME, "264")

@@ -1245,8 +1245,8 @@ fn parse_card_entry(
     def.appeal = v.get("appeal").and_then(Value::as_i64).unwrap_or(0) as i32;
     def.conservation = v.get("conservation").and_then(Value::as_i64).unwrap_or(0) as i32;
     def.reputation = v.get("reputation").and_then(Value::as_i64).unwrap_or(0) as i32;
-    def.base_appeal = if id_str == "261" { 0 } else { def.appeal };
-    def.base_conservation = if id_str == "261" { 0 } else { def.conservation };
+    def.base_appeal = def.appeal;
+    def.base_conservation = def.conservation;
     def.wave = v.get("wave").and_then(Value::as_bool).unwrap_or(false);
     def.reef_dweller = v
         .get("reef_dweller")
@@ -1578,17 +1578,17 @@ fn load_one_map(root: &Value, map_id: MapId) -> Result<Map0Def, String> {
     let tokens: [MapTokenPair; 7] = tokens_vec.try_into().map_err(|_| "7 tokens")?;
     // Exact Base `tables.MAPS` left-edge tokens (immediate, repeats_every_break) for the 10 Base maps.
     let base_tokens: [(MapRewardList, bool); 7] = {
-        let t0: MapRewardList = smallvec::smallvec![MapReward::Gain(ResourceKind::Card, 1)];
+        let t0: MapRewardList = smallvec::smallvec![MapReward::Snap];
         let t1: MapRewardList = smallvec::smallvec![MapReward::Gain(ResourceKind::Enclosure, 2)];
         let t2: MapRewardList = smallvec::smallvec![MapReward::Gain(ResourceKind::Money, 5)];
         let (t3, t3_rep): (MapRewardList, bool) = match map_id {
             MapId::Plan1 => (smallvec::smallvec![MapReward::Gain(ResourceKind::SponsorForMoney, 1)], true),
             MapId::Plan2 => (smallvec::smallvec![MapReward::Gain(ResourceKind::Conservation, 1)], false),
-            MapId::Plan3 => (smallvec::smallvec![MapReward::Gain(ResourceKind::Upgrade, 1)], false),
+            MapId::Plan3 => (smallvec::smallvec![MapReward::OptionalExtraAction], false),
             MapId::Plan4 => (smallvec::smallvec![MapReward::Gain(ResourceKind::University, 1)], false),
             MapId::Plan5 => (smallvec::smallvec![MapReward::Gain(ResourceKind::SpecialEnclosure, 1)], false),
             MapId::Plan6 => (smallvec::smallvec![MapReward::Gain(ResourceKind::Clever, 2)], true),
-            MapId::Plan7 => (MapRewardList::new(), true),
+            MapId::Plan7 => (smallvec::smallvec![MapReward::OptionalPouch(2)], true),
             MapId::Plan8 => (smallvec::smallvec![MapReward::Gain(ResourceKind::PartnerZoo, 1)], false),
             _ => (smallvec::smallvec![MapReward::Gain(ResourceKind::Conservation, 1)], true),
         };

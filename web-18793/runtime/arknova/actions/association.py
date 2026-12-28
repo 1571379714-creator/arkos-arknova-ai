@@ -24,12 +24,9 @@ PROJECT_TRACK_TILE = "base_project_requirement_icon_1"
 def _workers_needed(player, task):
     """Workers the task would take, or None when it is blocked."""
     out = player.workers_out.get(task, 0)
-    if out == 0:
-        need = 1
-    elif out < (2 if player.ruleset == "marine" else 3):
-        need = 2
-    else:
+    if out >= 2:
         return None
+    need = 1 if out == 0 else 2
     return need if player.active_workers >= need else None
 
 

@@ -1,21 +1,23 @@
 <script lang="ts">
  import GameIcon from './GameIcon.svelte';
+ import {locale,t,trServer} from './i18n';
 
  export let value:number=0;
  export let max:number=0;
  export let disabled:boolean=false;
- export let label:string='使用X增强';
+ export let label:string='';
  export let onchange:(value:number)=>void=()=>{};
 
  $: limit=Math.min(5,Math.max(0,Math.floor(max)));
+ $: resolvedLabel=label?trServer(label,$locale):t($locale,'使用X增强','Use X-Tokens');
 </script>
 
-<div class="boost-control" role="group" aria-label={label}>
- <span class="boost-label">{label}</span>
+<div class="boost-control" role="group" aria-label={resolvedLabel}>
+ <span class="boost-label">{resolvedLabel}</span>
  <div class="boost-options">
   {#each Array(limit+1) as _,n}
-   <button type="button" class:chosen={value===n} aria-pressed={value===n} aria-label={`${label} ${n}枚`} {disabled} on:click={()=>onchange(n)}>
-    {#if n===0}<span>不使用</span>{:else}<GameIcon kind="x" size={22}/><span>{n}</span>{/if}
+   <button type="button" class:chosen={value===n} aria-pressed={value===n} aria-label={`${resolvedLabel} ${n}`} {disabled} on:click={()=>onchange(n)}>
+    {#if n===0}<span>{t($locale,'不使用','None')}</span>{:else}<GameIcon kind="x" size={22}/><span>{n}</span>{/if}
    </button>
   {/each}
  </div>

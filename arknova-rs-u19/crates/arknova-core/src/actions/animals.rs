@@ -145,11 +145,11 @@ pub fn base_unmet_animal_requirements(
         unmet += 1;
     }
     if need_unis > 0 && n_unis < need_unis {
-        unmet += 1;
+        unmet += (need_unis - n_unis) as usize;
     }
     for i in 0..Icon::COUNT {
         if need_icons[i] > 0 && icons[i] < need_icons[i] {
-            unmet += 1;
+            unmet += (need_icons[i] - icons[i]) as usize;
         }
     }
     unmet
@@ -216,54 +216,39 @@ pub fn housings(player: &Player, card: &CardDef, data: &GameData) -> SmallVec<[(
             }
         }
         if let Some(flock) = card.flock_size {
-            if player.is_marine {
-                let has_herd = player.zoo_cards.iter().any(|&other| {
-                    if player.is_rescued(other) {
-                        return false;
-                    }
-                    let oc = data.card(other);
-                    oc.card_type == CardType::Animal
-                        && oc.tags.contains(&Icon::Herbivore)
-                        && oc.size >= flock
-                });
-                if has_herd {
-                    let mut occ: SmallVec<[BldgId; 12]> = player
+            let has_herd = player.zoo_cards.iter().any(|&other| {
+                if player.is_rescued(other) {
+                    return false;
+                }
+                let oc = data.card(other);
+                oc.card_type == CardType::Animal
+                    && oc.tags.contains(&Icon::Herbivore)
+                    && oc.size >= flock
+            });
+            if has_herd {
+                let mut occ: SmallVec<[BldgId; 12]> = player
+                    .zoo
+                    .buildings
+                    .iter()
+                    .filter(|b| {
+                        b.kind == BuildingKind::Enclosure
+                            && b.occupied
+                            && enclosure_capacity(player, b, data) >= flock
+                            && terrain_ok(player, b.cells, card, data)
+                    })
+                    .map(|b| b.id)
+                    .collect();
+                if occ.is_empty() {
+                    occ = player
                         .zoo
                         .buildings
                         .iter()
-                        .filter(|b| {
-                            b.kind == BuildingKind::Enclosure
-                                && b.occupied
-                                && enclosure_capacity(player, b, data) >= flock
-                                && terrain_ok(player, b.cells, card, data)
-                        })
+                        .filter(|b| b.kind == BuildingKind::Enclosure && b.occupied)
                         .map(|b| b.id)
                         .collect();
-                    if occ.is_empty() {
-                        occ = player
-                            .zoo
-                            .buildings
-                            .iter()
-                            .filter(|b| b.kind == BuildingKind::Enclosure && b.occupied)
-                            .map(|b| b.id)
-                            .collect();
-                    }
-                    for bid in occ {
-                        found.push((bid, 0));
-                    }
                 }
-            } else {
-                for b in &player.zoo.buildings {
-                    if b.kind == BuildingKind::Enclosure
-                        && b.occupied
-                        && enclosure_capacity(player, b, data) >= flock
-                        && terrain_ok(player, b.cells, card, data)
-                        && player.housing.iter().any(|&(other, home, _)| {
-                            home == b.id && data.card(other).tags.contains(&Icon::Herbivore)
-                        })
-                    {
-                        found.push((b.id, 0));
-                    }
+                for bid in occ {
+                    found.push((bid, 0));
                 }
             }
         }
@@ -276,12 +261,7 @@ pub fn housings(player: &Player, card: &CardDef, data: &GameData) -> SmallVec<[(
             AccommodationKind::Aquarium => continue,
         };
         for b in &player.zoo.buildings {
-            // Marine Worlds: Reptile House capacity is 7; Base is b.size (5)!
-            let limit = if player.is_marine && b.kind == BuildingKind::ReptileHouse {
-                7
-            } else {
-                b.size
-            };
+            let limit = b.size;
             if b.kind == bkind
                 && limit.saturating_sub(b.used) >= entry.capacity
                 && terrain_ok(player, b.cells, card, data)
@@ -414,7 +394,7 @@ fn plays(
     } else {
         E::is_upgraded(state, p, ActionKind::Animals)
     };
-    if eff_upgraded && !(is_marine && small_only) {
+    if eff_upgraded && !small_only {
         for i in E::cards_in_range(state, p) {
             if let Some(c) = state.display[i as usize] {
                 sources.push((true, ProjectTarget::Folder(i), c, (i as i32) + 1));
@@ -633,24 +613,13 @@ pub fn start(state: &mut GameState, p: u8, strength: i32, data: &GameData) {
     }
 }
 
-fn small_in_display(state: &GameState, p: u8, data: &GameData) -> SmallVec<[u8; T::DISPLAY_SIZE]> {
+fn small_in_display(state: &GameState, _p: u8, data: &GameData) -> SmallVec<[u8; T::DISPLAY_SIZE]> {
     let mut out = SmallVec::new();
-    if state.is_marine() {
-        for (i, slot) in state.display.iter().enumerate() {
-            if let Some(cid) = *slot {
-                let c = data.card(cid);
-                if c.card_type == CardType::Animal && c.size <= 2 {
-                    out.push(i as u8);
-                }
-            }
-        }
-    } else {
-        for i in E::cards_in_range(state, p) {
-            if let Some(cid) = state.display[i as usize] {
-                let c = data.card(cid);
-                if c.card_type == CardType::Animal && c.size <= 2 {
-                    out.push(i);
-                }
+    for (i, slot) in state.display.iter().enumerate() {
+        if let Some(cid) = *slot {
+            let c = data.card(cid);
+            if c.card_type == CardType::Animal && c.size <= 2 {
+                out.push(i as u8);
             }
         }
     }
@@ -829,6 +798,12 @@ pub fn apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             let hand = &mut state.players[p as usize].hand;
             let pos = hand.iter().position(|&c| c == cid).unwrap();
             hand.remove(pos);
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::PublicLeaveHand {
+                    player: p,
+                    card: cid,
+                }
+            });
         }
         ProjectTarget::Folder(folder) => {
             E::take_from_display(state, folder as usize, data);
@@ -1063,4 +1038,13 @@ pub fn release_animal(
     let pouched = pl.pop_pouch_cards(card_id);
     state.discard.extend_from_slice(&pouched);
     state.discard.push(card_id);
+    if !pouched.is_empty() {
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::PouchRelease {
+                player: p,
+                source: card_id,
+                cards: pouched.to_vec(),
+            }
+        });
+    }
 }

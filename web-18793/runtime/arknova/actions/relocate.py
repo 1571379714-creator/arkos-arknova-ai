@@ -22,10 +22,8 @@ def _movable(state, p, building):
 
 def after_special_built(state, p, building):
     if state.ruleset == "marine" and building.kind in marine.AQUARIUM_KINDS:
-        player = state.players[p]
-        previously_built = player.aquarium_built or any(
-            b.id != building.id and b.kind in marine.AQUARIUM_KINDS for b in player.zoo.buildings)
-        player.aquarium_built = True
+        previously_built = state.players[p].aquarium_built
+        state.players[p].aquarium_built = True
         if previously_built:
             return
     if state.ruleset == "marine" and building.kind in (*marine.AQUARIUM_KINDS, "reptile_house", "aviary"):

@@ -19,7 +19,9 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,22 +72,172 @@ type Record struct {
 type Room struct {
 	sync.Mutex
 	Record
-	State           *game.State
-	History         []*game.State
-	pyWorker        *PyWorker
-	subscribers     map[chan struct{}]bool
-	timeoutTimer    *time.Timer
-	botRunning      bool
-	botStartedAt    int64
-	botError        string
-	botStop         bool
-	aiAssistRunning bool
-	aiAssistVisual  *AiAssistVisual
-	reviewCache     map[int]TrainingAnalysis
-	deviceTickets   map[int]deviceTicket
+	State                 *game.State
+	History               []*game.State
+	pyWorker              *PyWorker
+	subscribers           map[chan struct{}]bool
+	timeoutTimer          *time.Timer
+	botRunning            bool
+	botStartedAt          int64
+	botError              string
+	botStop               bool
+	aiAssistRunning       bool
+	aiAssistVisual        *AiAssistVisual
+	reviewCache           map[int]TrainingAnalysis
+	deviceTickets         map[int]deviceTicket
+	lastExecutedAction    *ExecutedAction
+	recentExecutedActions []ExecutedAction
+	pyRebuildMu           sync.Mutex
+	pyBuiltGen            uint64
+	pyBuiltSeq            int
+	legalOptsCacheSeq     int
+	legalOptsCache        map[int][]PyLegalOption
+	undoCacheSeq          int
+	undoCache             map[int]UndoStatus
+	lastAccessUnix        atomic.Int64
+}
+
+func (r *Room) touchAccess() {
+	if r != nil {
+		r.lastAccessUnix.Store(time.Now().Unix())
+	}
+}
+
+func (r *Room) invalidatePyCachesLocked() {
+	if r == nil {
+		return
+	}
+	r.legalOptsCache = nil
+	r.undoCache = nil
+}
+
+func shouldAutoRebuildAndRetry(pw *PyWorker, genBefore uint64, err error) bool {
+	if pw == nil || err == nil {
+		return false
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "超时") {
+		return false
+	}
+	return pw.Gen() != genBefore || strings.Contains(msg, "未找到房间") || strings.Contains(msg, "序号不一致") || strings.Contains(msg, "序号落后")
+}
+
+func (r *Room) ensurePyRoomLocked(pw *PyWorker) error {
+	if r == nil || !r.Started || normalizedRoomEngine(r.Engine) != "python" {
+		return nil
+	}
+	if pw == nil {
+		pw = r.pyWorker
+	}
+	if pw == nil {
+		return errors.New("Python worker 未初始化")
+	}
+	r.pyWorker = pw
+	curGen := pw.Gen()
+	curSeq := len(r.Events)
+	if curGen != 0 && r.pyBuiltGen == curGen && r.pyBuiltSeq == curSeq && len(r.History) == curSeq+1 {
+		return nil
+	}
+	hs, stale, err := pw.RebuildRoomEx(r.Code, r.Seed, roomSeatNames(r), r.Options, r.Events, r.PythonMergeEffects, false)
+	if err != nil {
+		return err
+	}
+	if !stale {
+		r.History = hs
+		if len(hs) > 0 {
+			r.State = hs[len(hs)-1]
+		}
+		r.pyBuiltGen = pw.Gen()
+		r.pyBuiltSeq = curSeq
+		r.invalidatePyCachesLocked()
+	}
+	return nil
+}
+
+// RT-61: Serialized lock-free rebuild helper (NEVER call while holding r.Lock()).
+// Acquires r.pyRebuildMu -> brief r.Lock() -> IPC outside r.Lock() -> brief r.Lock() commit.
+// Combined with Python monotonic seq guard, eliminates TOCTOU state rollback completely.
+func (r *Room) ensurePyRoomUnlocked(pw *PyWorker) error {
+	if r == nil || pw == nil {
+		return errors.New("Python worker 未初始化")
+	}
+	r.pyRebuildMu.Lock()
+	defer r.pyRebuildMu.Unlock()
+
+	r.Lock()
+	if !r.Started || normalizedRoomEngine(r.Engine) != "python" {
+		r.Unlock()
+		return nil
+	}
+	curGen := pw.Gen()
+	seq := len(r.Events)
+	if curGen != 0 && r.pyBuiltGen == curGen && r.pyBuiltSeq == seq && len(r.History) == seq+1 {
+		r.Unlock()
+		return nil
+	}
+	code := r.Code
+	seed := r.Seed
+	names := roomSeatNames(r)
+	opts := r.Options
+	evs := append([]game.Event{}, r.Events...)
+	merge := r.PythonMergeEffects
+	r.Unlock()
+
+	hs, stale, err := pw.RebuildRoomEx(code, seed, names, opts, evs, merge, false)
+	if err != nil {
+		return err
+	}
+	genAfter := pw.Gen()
+	r.Lock()
+	if !stale && len(r.Events) == seq {
+		r.History = hs
+		if len(hs) > 0 {
+			r.State = hs[len(hs)-1]
+		}
+		r.pyBuiltGen = genAfter
+		r.pyBuiltSeq = seq
+		r.invalidatePyCachesLocked()
+	}
+	r.Unlock()
+	return nil
+}
+
+type ExecutedAction struct {
+	Seq          int    `json:"seq"`
+	Player       int    `json:"player"`
+	PyKey        string `json:"pyKey"`
+	OptionIndex  int    `json:"optionIndex"`
+	FrameKind    string `json:"frameKind,omitempty"`
+	TotalOptions int    `json:"totalOptions,omitempty"`
+	Private      bool   `json:"private,omitempty"`
+}
+
+// RT-58: Strictly scope ExecutedAction receipts to the acting seat (`you == act.Player`).
+// Opponents and spectators (`you < 0`) NEVER receive another player's raw `pyKey`, card IDs,
+// or option indices across action_draft, setup_keep, discard_final, discard_hand, ab_pick,
+// ab_resist, ab_pouch, marine_pouch, marine_adapt, map_store_card, or any other frame.
+func sanitizeExecutedActionForViewer(act *ExecutedAction, you int) *ExecutedAction {
+	if act == nil || you < 0 || act.Player != you {
+		return nil
+	}
+	cp := *act
+	return &cp
+}
+
+func (r *Room) recordExecutedAction(act *ExecutedAction) {
+	if r == nil || act == nil || act.PyKey == "" {
+		return
+	}
+	cp := *act
+	r.lastExecutedAction = &cp
+	r.recentExecutedActions = append(r.recentExecutedActions, cp)
+	if len(r.recentExecutedActions) > 16 {
+		r.recentExecutedActions = append([]ExecutedAction(nil), r.recentExecutedActions[len(r.recentExecutedActions)-16:]...)
+	}
 }
 
 type StagingConfig struct {
+	BackendID     string
 	Saves         string
 	Web           string
 	Assets        string
@@ -103,6 +255,7 @@ type StagingConfig struct {
 type Server struct {
 	sync.Mutex
 	maintenance            atomic.Bool
+	backendID              string
 	rooms                  map[string]*Room
 	saves                  string
 	mux                    *http.ServeMux
@@ -113,15 +266,23 @@ type Server struct {
 	u180Eligible           func(BotContext, int) (bool, string, error)
 	u180Advisor            ContextBotAdvisor
 	pyWorker               *PyWorker
+	pyPython               string
+	pyWorkerPath           string
+	analysisInitMu         sync.Mutex
+	analysisWorker         *PyWorker
 	defaultEngine          string
 	botInfo                BotInfo
 	selfplay               *SelfPlay
 	allowUnverifiedFixture bool
+	exerciseTTL            time.Duration
+	stopCleanupCh          chan struct{}
+	stopCleanupOnce        sync.Once
 }
 
 type PyLegalOption struct {
 	Index int    `json:"index"`
 	Key   any    `json:"key"`
+	PyKey string `json:"pyKey,omitempty"`
 	Label string `json:"label"`
 }
 
@@ -143,15 +304,17 @@ type AiAssistVisual struct {
 }
 
 type Envelope struct {
-	Engine          string              `json:"engine"`
-	BotPolicy       string              `json:"botPolicy"`
-	BotBudget       string              `json:"botBudget,omitempty"`
-	BotCompute      string              `json:"botCompute,omitempty"`
-	PyLegalOptions  []PyLegalOption     `json:"pyLegalOptions,omitempty"`
-	AiAssistEnabled bool                `json:"aiAssistEnabled"`
-	AiAssistMuted   bool                `json:"aiAssistMuted,omitempty"`
-	AiAssistVisual  *AiAssistVisual     `json:"aiAssistVisual,omitempty"`
-	TimeoutSeconds int                 `json:"timeoutSeconds"`
+	Engine                string              `json:"engine"`
+	BotPolicy             string              `json:"botPolicy"`
+	BotBudget             string              `json:"botBudget,omitempty"`
+	BotCompute            string              `json:"botCompute,omitempty"`
+	PyLegalOptions        []PyLegalOption     `json:"pyLegalOptions,omitempty"`
+	LastExecutedAction    *ExecutedAction     `json:"lastExecutedAction,omitempty"`
+	RecentExecutedActions []ExecutedAction    `json:"recentExecutedActions,omitempty"`
+	AiAssistEnabled       bool                `json:"aiAssistEnabled"`
+	AiAssistMuted         bool                `json:"aiAssistMuted,omitempty"`
+	AiAssistVisual        *AiAssistVisual     `json:"aiAssistVisual,omitempty"`
+	TimeoutSeconds        int                 `json:"timeoutSeconds"`
 	IsHost         bool                `json:"isHost"`
 	Role           string              `json:"role"`
 	Seats          []SeatView          `json:"seats"`
@@ -194,8 +357,9 @@ func normalizedBotPolicy(eng, raw string) string {
 
 func isValidBotBudget(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "fast", "standard", "deep", "low", "medium", "high", "max", "ultra",
-		"greedy", "light", "v43_fast", "v43_pro", "v43_titan", "titan":
+	case "none", "fast", "standard", "deep", "low", "medium", "high", "max", "ultra",
+		"greedy", "light", "macrofast", "macropro", "v43_fast", "v43_pro", "studentt_v64",
+		"v43_titan", "titan", "gen4_titan", "v43":
 		return true
 	default:
 		return false
@@ -204,18 +368,19 @@ func isValidBotBudget(raw string) bool {
 
 func normalizedBotBudget(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "low", "fast", "greedy":
+	case "low", "fast", "greedy", "none":
 		return "low"
-	case "medium", "light":
+	case "medium", "light", "macrofast":
 		return "medium"
-	case "high", "standard", "v43_fast":
+	case "high", "standard", "macropro", "v43_fast":
 		return "high"
-	case "max", "v43_pro":
+	case "max", "v43_pro", "studentt_v64":
 		return "max"
-	case "ultra", "deep", "v43_titan", "titan":
+	case "ultra", "deep", "v43_titan", "titan", "gen4_titan", "v43":
 		return "ultra"
 	default:
-		return "ultra"
+		// RT-31: Never silently escalate empty/unknown budget to the slowest `ultra` tier.
+		return "high"
 	}
 }
 
@@ -279,11 +444,34 @@ func roomSeatNames(r *Room) []string {
 	return names
 }
 
+type PyWorkerStatus struct {
+	Ready                   bool           `json:"ready"`
+	GPULocked               bool           `json:"gpuLocked"`
+	GPULockInfo             map[string]any `json:"gpuLockInfo,omitempty"`
+	EffectiveDefaultCompute string         `json:"effectiveDefaultCompute"`
+	HasHipGraph             bool           `json:"hasHipGraph"`
+}
+
 type PyWorker struct {
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	scanner *bufio.Scanner
+	mu          sync.Mutex
+	pythonBin   string
+	scriptPath  string
+	closed      bool
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	scanner     *bufio.Scanner
+	alive       atomic.Bool
+	gen         atomic.Uint64
+	statusMu    sync.Mutex
+	statusAt    time.Time
+	statusCache PyWorkerStatus
+}
+
+func (w *PyWorker) Gen() uint64 {
+	if w == nil {
+		return 0
+	}
+	return w.gen.Load()
 }
 
 func NewPyWorker(pythonBin, scriptPath string) (*PyWorker, error) {
@@ -293,7 +481,28 @@ func NewPyWorker(pythonBin, scriptPath string) (*PyWorker, error) {
 	if strings.TrimSpace(scriptPath) == "" {
 		return nil, errors.New("py-worker 脚本路径不能为空")
 	}
-	cmd := exec.Command(pythonBin, "-X", "utf8", "-u", scriptPath)
+	w := &PyWorker{
+		pythonBin:  pythonBin,
+		scriptPath: scriptPath,
+		statusCache: PyWorkerStatus{
+			Ready:                   false,
+			EffectiveDefaultCompute: "gpu",
+		},
+	}
+	w.mu.Lock()
+	err := w.startLocked()
+	w.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+func (w *PyWorker) startLocked() error {
+	if w.closed {
+		return errors.New("Python worker 已关闭")
+	}
+	cmd := exec.Command(w.pythonBin, "-X", "utf8", "-u", w.scriptPath)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	env := make([]string, 0, len(os.Environ())+1)
 	for _, entry := range os.Environ() {
@@ -307,18 +516,86 @@ func NewPyWorker(pythonBin, scriptPath string) (*PyWorker, error) {
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		_ = stdin.Close()
+		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		_ = stdin.Close()
+		return err
 	}
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 32<<20)
-	return &PyWorker{cmd: cmd, stdin: stdin, scanner: sc}, nil
+	w.cmd = cmd
+	w.stdin = stdin
+	w.scanner = sc
+	w.alive.Store(true)
+	w.gen.Add(1)
+	return nil
+}
+
+func killProcessTree(pid int) {
+	if pid <= 0 {
+		return
+	}
+	if runtime.GOOS == "windows" {
+		// RT-75: On Windows, killing only the venv shim python.exe leaves the real child python.exe
+		// and WSL subtrees orphaned. Reap the entire process tree via `taskkill /T /F /PID`.
+		tk := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
+		tk.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+		_ = tk.Run()
+	}
+}
+
+func (w *PyWorker) killLocked() {
+	w.alive.Store(false)
+	if w.stdin != nil {
+		_ = w.stdin.Close()
+		w.stdin = nil
+	}
+	w.scanner = nil
+	if w.cmd != nil && w.cmd.Process != nil {
+		cmd := w.cmd
+		pid := cmd.Process.Pid
+		w.cmd = nil
+		done := make(chan error, 1)
+		go func(c *exec.Cmd) { done <- c.Wait() }(cmd)
+		select {
+		case <-done:
+		case <-time.After(1500 * time.Millisecond):
+			killProcessTree(pid)
+			_ = cmd.Process.Kill()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+			}
+		}
+	}
+}
+
+func (w *PyWorker) killLockedImmediate() {
+	w.alive.Store(false)
+	if w.stdin != nil {
+		_ = w.stdin.Close()
+		w.stdin = nil
+	}
+	w.scanner = nil
+	if w.cmd != nil && w.cmd.Process != nil {
+		cmd := w.cmd
+		pid := cmd.Process.Pid
+		w.cmd = nil
+		done := make(chan error, 1)
+		go func(c *exec.Cmd) { done <- c.Wait() }(cmd)
+		killProcessTree(pid)
+		_ = cmd.Process.Kill()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	}
 }
 
 func (w *PyWorker) Close() error {
@@ -327,82 +604,187 @@ func (w *PyWorker) Close() error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.stdin != nil {
-		_ = w.stdin.Close()
-		w.stdin = nil
-	}
-	if w.cmd != nil && w.cmd.Process != nil {
-		done := make(chan error, 1)
-		go func(c *exec.Cmd) { done <- c.Wait() }(w.cmd)
-		select {
-		case err := <-done:
-			w.cmd = nil
-			return err
-		case <-time.After(1500 * time.Millisecond):
-			_ = w.cmd.Process.Kill()
-			err := <-done
-			w.cmd = nil
-			return err
-		}
-	}
+	w.closed = true
+	w.killLocked()
 	return nil
 }
 
-func (w *PyWorker) ask(req any, out any) error {
-	if w == nil {
-		return errors.New("Python worker 未初始化")
-	}
+// RT-33: Timeout-protected IPC with automatic 1-shot crash restart.
+func (w *PyWorker) askLockedWithTimeout(req any, out any, timeout time.Duration) error {
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
+	var opName string
+	if m, ok := req.(map[string]any); ok {
+		opName, _ = m["op"].(string)
+	}
+	if timeout <= 0 {
+		timeout = 90 * time.Second
+	}
+	canRetry := opName == "ping" || opName == "init_room" || opName == "rebuild_room" || opName == "delete_room"
+	maxAttempts := 1
+	if canRetry {
+		maxAttempts = 2
+	}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if w.closed {
+			return errors.New("Python worker 已关闭")
+		}
+		if w.stdin == nil || w.scanner == nil {
+			if err := w.startLocked(); err != nil {
+				return err
+			}
+		}
+		if _, err := w.stdin.Write(append(payload, '\n')); err != nil {
+			lastErr = err
+			w.killLocked()
+			if attempt+1 < maxAttempts {
+				continue
+			}
+			_ = w.startLocked()
+			return fmt.Errorf("Python worker 写入失败（已触发重启）: %w", err)
+		}
+		type scanRes struct {
+			ok  bool
+			raw []byte
+			err error
+		}
+		sc := w.scanner
+		ch := make(chan scanRes, 1)
+		go func() {
+			if !sc.Scan() {
+				ch <- scanRes{ok: false, err: sc.Err()}
+				return
+			}
+			b := append([]byte(nil), sc.Bytes()...)
+			ch <- scanRes{ok: true, raw: b}
+		}()
+		select {
+		case res := <-ch:
+			if !res.ok {
+				if res.err != nil {
+					lastErr = res.err
+				} else {
+					lastErr = errors.New("Python worker 意外退出")
+				}
+				w.killLocked()
+				if attempt+1 < maxAttempts {
+					continue
+				}
+				_ = w.startLocked()
+				return lastErr
+			}
+			var head struct {
+				OK    bool   `json:"ok"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(res.raw, &head); err != nil {
+				return fmt.Errorf("Python worker 返回无效 JSON: %w", err)
+			}
+			if !head.OK {
+				if head.Error != "" {
+					return errors.New(head.Error)
+				}
+				return errors.New("Python worker 调用失败")
+			}
+			if out != nil {
+				if err := json.Unmarshal(res.raw, out); err != nil {
+					return fmt.Errorf("解析 Python worker 响应失败: %w", err)
+				}
+			}
+			w.alive.Store(true)
+			return nil
+		case <-time.After(timeout):
+			w.killLockedImmediate()
+			_ = w.startLocked()
+			return fmt.Errorf("Python worker 请求 %s 超时（>%v），已整树清理并重启子进程", opName, timeout)
+		}
+	}
+	return lastErr
+}
+
+func (w *PyWorker) askWithTimeout(req any, out any, timeout time.Duration) error {
+	if w == nil {
+		return errors.New("Python worker 未初始化")
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.stdin == nil || w.scanner == nil {
-		return errors.New("Python worker 已关闭")
+	return w.askLockedWithTimeout(req, out, timeout)
+}
+
+func (w *PyWorker) ask(req any, out any) error {
+	return w.askWithTimeout(req, out, 90*time.Second)
+}
+
+func (w *PyWorker) LiveStatus(force bool) PyWorkerStatus {
+	if w == nil {
+		return PyWorkerStatus{Ready: false, EffectiveDefaultCompute: "gpu"}
 	}
-	if _, err := w.stdin.Write(append(payload, '\n')); err != nil {
-		return err
+	w.statusMu.Lock()
+	cached := w.statusCache
+	fresh := !force && !w.statusAt.IsZero() && time.Since(w.statusAt) < 2500*time.Millisecond
+	w.statusMu.Unlock()
+	if fresh {
+		return cached
 	}
-	if !w.scanner.Scan() {
-		if err := w.scanner.Err(); err != nil {
-			return err
+	if !w.mu.TryLock() {
+		// Worker is currently busy handling an active request -> alive; return cached lock/graph flags without stalling /api/health.
+		cached.Ready = w.alive.Load()
+		if cached.EffectiveDefaultCompute == "" {
+			cached.EffectiveDefaultCompute = "gpu"
 		}
-		return errors.New("Python worker 意外退出")
+		return cached
 	}
-	raw := w.scanner.Bytes()
-	var head struct {
-		OK    bool   `json:"ok"`
-		Error string `json:"error"`
+	var resp struct {
+		Fastforward             string         `json:"fastforward"`
+		GPULocked               bool           `json:"gpuLocked"`
+		GPULockInfo             map[string]any `json:"gpuLockInfo"`
+		EffectiveDefaultCompute string         `json:"effectiveDefaultCompute"`
+		HasHipGraph             bool           `json:"hasHipGraph"`
 	}
-	if err := json.Unmarshal(raw, &head); err != nil {
-		return fmt.Errorf("Python worker 返回无效 JSON: %w", err)
+	err := w.askLockedWithTimeout(map[string]any{"op": "ping", "force": force}, &resp, 5*time.Second)
+	w.mu.Unlock()
+	st := PyWorkerStatus{
+		Ready:                   err == nil && resp.Fastforward == "0",
+		GPULocked:               resp.GPULocked,
+		GPULockInfo:             resp.GPULockInfo,
+		EffectiveDefaultCompute: resp.EffectiveDefaultCompute,
+		HasHipGraph:             resp.HasHipGraph,
 	}
-	if !head.OK {
-		if head.Error != "" {
-			return errors.New(head.Error)
+	if st.EffectiveDefaultCompute == "" {
+		if st.GPULocked {
+			st.EffectiveDefaultCompute = "cpu"
+		} else {
+			st.EffectiveDefaultCompute = "gpu"
 		}
-		return errors.New("Python worker 调用失败")
 	}
-	if out != nil {
-		if err := json.Unmarshal(raw, out); err != nil {
-			return fmt.Errorf("解析 Python worker 响应失败: %w", err)
-		}
-	}
-	return nil
+	w.statusMu.Lock()
+	w.statusCache = st
+	w.statusAt = time.Now()
+	w.statusMu.Unlock()
+	return st
 }
 
 func (w *PyWorker) Ping() error {
 	var resp struct {
 		Fastforward string `json:"fastforward"`
 	}
-	if err := w.ask(map[string]any{"op": "ping"}, &resp); err != nil {
+	if err := w.askWithTimeout(map[string]any{"op": "ping", "force": true}, &resp, 5*time.Second); err != nil {
 		return err
 	}
 	if resp.Fastforward != "0" {
 		return fmt.Errorf("Python worker ARKNOVA_FASTFORWARD=%q（预期为 \"0\"）", resp.Fastforward)
 	}
 	return nil
+}
+
+func (w *PyWorker) DeleteRoom(code string) error {
+	if w == nil || strings.TrimSpace(code) == "" {
+		return nil
+	}
+	return w.askWithTimeout(map[string]any{"op": "delete_room", "code": code}, nil, 5*time.Second)
 }
 
 func (w *PyWorker) InitRoom(code string, seed uint64, names []string, opts game.GameOptions, mergeEffects bool) (*game.State, error) {
@@ -426,9 +808,10 @@ func (w *PyWorker) InitRoom(code string, seed uint64, names []string, opts game.
 	return resp.State, nil
 }
 
-func (w *PyWorker) RebuildRoom(code string, seed uint64, names []string, opts game.GameOptions, events []game.Event, mergeEffects bool) ([]*game.State, error) {
+func (w *PyWorker) RebuildRoomEx(code string, seed uint64, names []string, opts game.GameOptions, events []game.Event, mergeEffects bool, force bool) ([]*game.State, bool, error) {
 	var resp struct {
 		States []*game.State `json:"states"`
+		Stale  bool          `json:"stale"`
 	}
 	err := w.ask(map[string]any{
 		"op":                   "rebuild_room",
@@ -438,33 +821,44 @@ func (w *PyWorker) RebuildRoom(code string, seed uint64, names []string, opts ga
 		"options":              opts,
 		"events":               events,
 		"merge_effect_choices": mergeEffects,
+		"force":                force,
 	}, &resp)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(resp.States) != len(events)+1 {
-		return nil, fmt.Errorf("Python worker rebuild_room 状态数量不匹配：%d != %d", len(resp.States), len(events)+1)
+		return nil, resp.Stale, fmt.Errorf("Python worker rebuild_room 状态数量不匹配：%d != %d", len(resp.States), len(events)+1)
 	}
-	return resp.States, nil
+	return resp.States, resp.Stale, nil
 }
 
-func (w *PyWorker) ApplyCommand(code string, player int, c game.Command) (*game.State, error) {
+func (w *PyWorker) RebuildRoom(code string, seed uint64, names []string, opts game.GameOptions, events []game.Event, mergeEffects bool) ([]*game.State, error) {
+	hs, _, err := w.RebuildRoomEx(code, seed, names, opts, events, mergeEffects, false)
+	return hs, err
+}
+
+func (w *PyWorker) ApplyCommand(code string, player int, c game.Command, expectedSeq int) (*game.State, *ExecutedAction, error) {
 	var resp struct {
-		State *game.State `json:"state"`
+		State          *game.State     `json:"state"`
+		ExecutedAction *ExecutedAction `json:"executedAction,omitempty"`
 	}
-	err := w.ask(map[string]any{
+	payload := map[string]any{
 		"op":      "apply_command",
 		"code":    code,
 		"player":  player,
 		"command": c,
-	}, &resp)
+	}
+	if expectedSeq >= 0 {
+		payload["expected_seq"] = expectedSeq
+	}
+	err := w.ask(payload, &resp)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if resp.State == nil {
-		return nil, errors.New("Python worker apply_command 未返回状态")
+		return nil, nil, errors.New("Python worker apply_command 未返回状态")
 	}
-	return resp.State, nil
+	return resp.State, resp.ExecutedAction, nil
 }
 
 func (w *PyWorker) PreviewCommand(code string, player int, c game.Command) (bool, string, error) {
@@ -514,18 +908,22 @@ func (w *PyWorker) UndoStatus(code string, viewer int) (UndoStatus, error) {
 	return resp.Undo, nil
 }
 
-func (w *PyWorker) UndoCommand(code string, player int, c game.Command) (*game.State, int, bool, error) {
+func (w *PyWorker) UndoCommand(code string, player int, c game.Command, expectedSeq int) (*game.State, int, bool, error) {
 	var resp struct {
 		State         *game.State `json:"state"`
 		UndoTo        int         `json:"undoTo"`
 		ObjectiveOnly bool        `json:"objectiveOnly"`
 	}
-	err := w.ask(map[string]any{
+	payload := map[string]any{
 		"op":      "undo_command",
 		"code":    code,
 		"player":  player,
 		"command": c,
-	}, &resp)
+	}
+	if expectedSeq >= 0 {
+		payload["expected_seq"] = expectedSeq
+	}
+	err := w.ask(payload, &resp)
 	if err != nil {
 		return nil, -1, false, err
 	}
@@ -559,33 +957,38 @@ func (w *PyWorker) PythonAnalysis(code string, seat int, names []string, compute
 	var resp struct {
 		Analysis TrainingAnalysis `json:"analysis"`
 	}
-	err := w.ask(map[string]any{
+	err := w.askWithTimeout(map[string]any{
 		"op":      "ppo_analysis",
 		"code":    code,
 		"seat":    seat,
 		"names":   names,
 		"compute": normalizedBotCompute(compute),
-	}, &resp)
+	}, &resp, 180*time.Second)
 	if err != nil {
 		return TrainingAnalysis{}, err
 	}
 	return resp.Analysis, nil
 }
 
-func (w *PyWorker) PythonHint(code string, seat int, turn int, topK int, budget string, compute string) (game.Advice, json.RawMessage, error) {
+func (w *PyWorker) PythonHint(code string, seat int, turn int, topK int, budget string, compute string, evalOnly bool, atSeq int) (game.Advice, json.RawMessage, error) {
 	var resp struct {
 		Advice   game.Advice     `json:"advice"`
 		HintMeta json.RawMessage `json:"hintMeta,omitempty"`
 	}
-	err := w.ask(map[string]any{
-		"op":      "ppo_hint",
-		"code":    code,
-		"seat":    seat,
-		"turn":    turn,
-		"topK":    topK,
-		"budget":  normalizedBotBudget(budget),
-		"compute": normalizedBotCompute(compute),
-	}, &resp)
+	payload := map[string]any{
+		"op":       "ppo_hint",
+		"code":     code,
+		"seat":     seat,
+		"turn":     turn,
+		"topK":     topK,
+		"budget":   normalizedBotBudget(budget),
+		"compute":  normalizedBotCompute(compute),
+		"evalOnly": evalOnly,
+	}
+	if atSeq >= 0 {
+		payload["atSeq"] = atSeq
+	}
+	err := w.ask(payload, &resp)
 	if err != nil {
 		return game.Advice{}, nil, err
 	}
@@ -728,7 +1131,18 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 		}
 		worker = w
 	}
+	backendID := strings.TrimSpace(cfg.BackendID)
+	if backendID == "" {
+		backendID = "arkos-2.0-18796"
+	}
+	exerciseTTL := 60 * time.Minute
+	if rawTTL := strings.TrimSpace(os.Getenv("ARKNOVA_EXERCISE_TTL_SEC")); rawTTL != "" {
+		if sec, perr := strconv.Atoi(rawTTL); perr == nil && sec >= 1 {
+			exerciseTTL = time.Duration(sec) * time.Second
+		}
+	}
 	s := &Server{
+		backendID:     backendID,
 		rooms:         map[string]*Room{},
 		saves:         cfg.Saves,
 		mux:           http.NewServeMux(),
@@ -738,66 +1152,88 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 		u180Eligible:  cfg.U180Eligible,
 		u180Advisor:   cfg.U180Advisor,
 		pyWorker:      worker,
+		pyPython:      cfg.PyPython,
+		pyWorkerPath:  cfg.PyWorkerPath,
 		defaultEngine: defaultEngine,
 		botInfo:       cfg.Info,
+		exerciseTTL:   exerciseTTL,
+		stopCleanupCh: make(chan struct{}),
 	}
 	if err := s.load(); err != nil {
 		_ = worker.Close()
 		return nil, err
 	}
+	go s.runExerciseCleanupLoop()
 	s.mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		ws := s.pyWorker.LiveStatus(false)
+		u180Ready := s.u180Eligible != nil && s.u180Advisor != nil
 		send(w, 200, map[string]any{
-			"ok":                true,
-			"staging":           true,
-			"backendId":         "arkos-2.0-18796",
-			"initialReputation": game.InitialReputation,
-			"reputationRuleId":  game.ReputationRuleID,
-			"rulesVersion":      game.RulesVersion,
-			"contentHash":       game.ContentHash(),
-			"restoreWarnings":   s.loadErrors,
-			"competitiveReady":  game.CompetitiveReady(),
-			"bot":               s.botInfo,
-			"pythonWorkerReady": s.pyWorker != nil,
-			"defaultEngine":     s.defaultEngine,
-			"u180Ready":         s.u180Eligible != nil && s.u180Advisor != nil,
+			"ok":                      true,
+			"staging":                 true,
+			"backendId":               s.backendID,
+			"initialReputation":       game.InitialReputation,
+			"reputationRuleId":        game.ReputationRuleID,
+			"rulesVersion":            game.RulesVersion,
+			"contentHash":             game.ContentHash(),
+			"restoreWarnings":         s.loadErrors,
+			"competitiveReady":        game.CompetitiveReady(),
+			"bot":                     s.botInfo,
+			"pythonWorkerReady":       ws.Ready,
+			"defaultEngine":           s.defaultEngine,
+			"u180Ready":               u180Ready,
+			"gpuLocked":               ws.GPULocked,
+			"gpuLockInfo":             ws.GPULockInfo,
+			"effectiveDefaultCompute": ws.EffectiveDefaultCompute,
+			"hasHipGraph":             ws.HasHipGraph,
 			"features": map[string]bool{
 				"timeoutAI":       true,
 				"hostKick":        true,
 				"matchStatistics": true,
-				"pythonEngine":    s.pyWorker != nil,
+				"pythonEngine":    ws.Ready,
 				"arkos20":         true,
-				"learnedBelief":   true,
+				"learnedBelief":   false,
 				"hintBudgetLink":  true,
 			},
 		})
 	})
 	s.mux.HandleFunc("GET /api/staging-info", func(w http.ResponseWriter, r *http.Request) {
+		ws := s.pyWorker.LiveStatus(false)
+		u180Ready := s.u180Eligible != nil && s.u180Advisor != nil
+		goPolicies := []string{"go-h"}
+		if u180Ready {
+			goPolicies = append(goPolicies, "go-u180")
+		}
 		send(w, 200, map[string]any{
-			"ok":                  true,
-			"staging":             true,
-			"backendId":           "arkos-2.0-18796",
-			"engines":             []string{"go", "python"},
-			"botPolicies":         map[string][]string{"go": {"go-h", "go-u180"}, "python": {"python-ppo", "python-heuristic"}},
-			"pythonNativeHExists": false,
-			"pythonWorkerReady":   s.pyWorker != nil,
-			"u180Ready":           s.u180Eligible != nil && s.u180Advisor != nil,
-			"hintSupportsBudget":  true,
-			"hintQueryParams":     []string{"budget", "compute", "topK"},
+			"ok":                      true,
+			"staging":                 true,
+			"backendId":               s.backendID,
+			"engines":                 []string{"go", "python"},
+			"botPolicies":             map[string][]string{"go": goPolicies, "python": {"python-ppo", "python-heuristic"}},
+			"pythonNativeHExists":     false,
+			"pythonWorkerReady":       ws.Ready,
+			"u180Ready":               u180Ready,
+			"gpuLocked":               ws.GPULocked,
+			"gpuLockInfo":             ws.GPULockInfo,
+			"effectiveDefaultCompute": ws.EffectiveDefaultCompute,
+			"hasHipGraph":             ws.HasHipGraph,
+			"hintSupportsBudget":      true,
+			"hintQueryParams":         []string{"budget", "compute", "topK", "evalOnly", "atSeq"},
 			"activeModels": map[string]any{
 				"p2MarineDraftAll25": map[string]any{
 					"id":               "arkos-2.0-4.5b-multihead",
-					"name":             "Arkos 2.0 v4 (4.5B + CRN-RGSC) + MacroSearch v4.3 + Learned BeliefNet V1",
+					"name":             "Arkos 2.0 v4 (4.5B) + MacroSearch v4.3 (DynamicSC + Clean Uniform)",
 					"maxSeats":         2,
 					"maps":             "all25",
 					"supportsPromo":    true,
-					"beliefFinalTemp":  0.80,
+					"beliefFinalTemp":  0.0,
 					"hasVObs":          true,
-					"hasLearnedBelief": true,
-					"hasHipGraph":      true,
+					"hasLearnedBelief": false,
+					"hasHipGraph":      ws.HasHipGraph,
+					"gpuLocked":        ws.GPULocked,
 				},
 				"universal": map[string]any{
 					"id":               "arkos-1.9-universal-600m",
-					"name":             "Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP",
+					"name":             "Arkos 1.9 Universal 600M (Pure-MC V_obs) + MacroSearch v4.3 / v4.3-MP",
 					"maxSeats":         4,
 					"maps":             "all25",
 					"hasVObs":          true,
@@ -808,43 +1244,43 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 			"budgetTiers": []map[string]any{
 				{
 					"value":        "low",
-					"aliases":      []string{"greedy", "fast"},
+					"aliases":      []string{"none", "greedy", "fast"},
 					"arkos20Label": "low · 0-sim 直出 (Arkos 2.0 4.5B + V_obs)",
-					"u19Label":     "low · 无搜索 (Arkos 1.9 直出)",
+					"u19Label":     "low · 无搜索 (Arkos 1.9 Pure-MC V_obs)",
 					"gpuRef":       "<0.01s/步（瞬出）",
-					"cpuRef":       "<0.1s/步（瞬出）",
+					"cpuRef":       "<0.05s/步（6核瞬出）",
 				},
 				{
 					"value":        "medium",
 					"aliases":      []string{"light", "macrofast"},
-					"arkos20Label": "medium · v4.3-Light + BeliefNet V1",
-					"u19Label":     "medium · macrofast",
-					"gpuRef":       "~0.08–0.2s/步（HIP Graph）",
-					"cpuRef":       "约 1–3s/步（可用）",
+					"arkos20Label": "medium · v4.3-Light (DynamicSC)",
+					"u19Label":     "medium · v4.3 / v4.3-MP Shallow",
+					"gpuRef":       "~0.08–0.2s/步",
+					"cpuRef":       "约 0.5–1.5s/步（6核可用）",
 				},
 				{
 					"value":        "high",
-					"aliases":      []string{"v43_fast", "standard"},
-					"arkos20Label": "high · v4.3-Fast + BeliefNet V1 (2.5s cap)",
-					"u19Label":     "high · macropro",
-					"gpuRef":       "~0.2–0.6s/步（HIP Graph）",
-					"cpuRef":       "约 8–18s/步",
+					"aliases":      []string{"v43_fast", "standard", "macropro"},
+					"arkos20Label": "high · v4.3-Standard (GPU 2.5s / CPU 6s cap)",
+					"u19Label":     "high · v4.3 / v4.3-MP Standard",
+					"gpuRef":       "~0.2–0.6s/步",
+					"cpuRef":       "约 2–6s/步（6核上限）",
 				},
 				{
 					"value":        "max",
 					"aliases":      []string{"v43_pro", "studentt_v64"},
-					"arkos20Label": "max · v4.3-Pro + BeliefNet V1",
-					"u19Label":     "max · studentT_v64",
-					"gpuRef":       "~0.4–1.0s/步（HIP Graph）",
-					"cpuRef":       "约 20–45s/步",
+					"arkos20Label": "max · v4.3-Verify (DynamicSC + Student-t)",
+					"u19Label":     "max · v4.3 / v4.3-MP Verify",
+					"gpuRef":       "~0.4–1.0s/步",
+					"cpuRef":       "约 6–15s/步（6核）",
 				},
 				{
 					"value":        "ultra",
-					"aliases":      []string{"v43_titan", "titan", "deep"},
-					"arkos20Label": "ultra · v4.3-Titan + BeliefNet V1 (4.5B 旗舰)",
-					"u19Label":     "ultra · Gen4_Titan",
-					"gpuRef":       "~0.7–1.5s/步（HIP Graph）",
-					"cpuRef":       "约 35–80s/步（慢棋）",
+					"aliases":      []string{"v43_titan", "titan", "deep", "gen4_titan", "v43"},
+					"arkos20Label": "ultra · v4.3-Deep (4.5B 旗舰)",
+					"u19Label":     "ultra · v4.3 / v4.3-MP Deep（3P/4P 1-ply）",
+					"gpuRef":       "~0.7–1.5s/步",
+					"cpuRef":       "约 10–25s/步（6核慢棋）",
 				},
 			},
 		})
@@ -895,7 +1331,7 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 	s.mux.HandleFunc("POST /api/setup-preview", s.setupPreview)
 	s.mux.HandleFunc("POST /api/rooms", s.create)
 	s.mux.HandleFunc("GET /api/exercises", func(w http.ResponseWriter, r *http.Request) { send(w, 200, game.Exercises()) })
-	s.mux.HandleFunc("POST /api/exercises/{id}", s.createExercise)
+	s.mux.HandleFunc("POST /api/exercises/{id}", s.createExerciseWithTTL)
 	s.mux.HandleFunc("POST /api/rooms/{code}/join", s.join)
 	s.mux.HandleFunc("POST /api/rooms/{code}/seat", s.changeSeat)
 	s.mux.HandleFunc("POST /api/rooms/{code}/start", s.start)
@@ -958,7 +1394,133 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 	return s, nil
 }
 
+// RT-75: Dedicated isolated PyWorker for long-running post-game `/analysis` (up to 180s)
+// so Room A analysis NEVER holds `s.pyWorker.mu` or stalls live `/commands` & `/hint` in Room B.
+func (s *Server) getOrStartAnalysisWorker() (*PyWorker, error) {
+	if strings.TrimSpace(s.pyWorkerPath) == "" {
+		return nil, errors.New("Python worker 未配置")
+	}
+	s.analysisInitMu.Lock()
+	defer s.analysisInitMu.Unlock()
+	if s.analysisWorker != nil {
+		return s.analysisWorker, nil
+	}
+	w, err := NewPyWorker(s.pyPython, s.pyWorkerPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.Ping(); err != nil {
+		_ = w.Close()
+		return nil, err
+	}
+	s.analysisWorker = w
+	return w, nil
+}
+
+// RT-84: In-memory `/exercises` room idle TTL + capacity reaper (zero disk writes, zero memory leak).
+func (s *Server) createExerciseWithTTL(w http.ResponseWriter, r *http.Request) {
+	s.pruneIdleExerciseRooms()
+	s.createExercise(w, r)
+	now := time.Now().Unix()
+	s.Lock()
+	for _, rm := range s.rooms {
+		if rm != nil && strings.TrimSpace(rm.Exercise) != "" && rm.lastAccessUnix.Load() == 0 {
+			rm.lastAccessUnix.Store(now)
+		}
+	}
+	s.Unlock()
+}
+
+func (s *Server) pruneIdleExerciseRooms() {
+	ttl := s.exerciseTTL
+	if ttl <= 0 {
+		ttl = 60 * time.Minute
+	}
+	cutoff := time.Now().Add(-ttl).Unix()
+	type exItem struct {
+		code   string
+		rm     *Room
+		lastAt int64
+	}
+	var toEvict []*Room
+	s.Lock()
+	var activeExercises []exItem
+	now := time.Now().Unix()
+	for code, rm := range s.rooms {
+		if rm == nil || strings.TrimSpace(rm.Exercise) == "" {
+			continue
+		}
+		la := rm.lastAccessUnix.Load()
+		if la == 0 {
+			rm.lastAccessUnix.Store(now)
+			la = now
+		}
+		rm.Lock()
+		subs := len(rm.subscribers)
+		rm.Unlock()
+		if subs == 0 && la <= cutoff {
+			delete(s.rooms, code)
+			toEvict = append(toEvict, rm)
+			continue
+		}
+		activeExercises = append(activeExercises, exItem{code: code, rm: rm, lastAt: la})
+	}
+	// Hard cap at 64 in-memory exercise rooms, evicting oldest subscriber-free rooms first.
+	if len(activeExercises) > 64 {
+		slices.SortFunc(activeExercises, func(a, b exItem) int {
+			if a.lastAt < b.lastAt {
+				return -1
+			}
+			if a.lastAt > b.lastAt {
+				return 1
+			}
+			return strings.Compare(a.code, b.code)
+		})
+		for _, item := range activeExercises {
+			if len(activeExercises)-len(toEvict) <= 64 {
+				break
+			}
+			item.rm.Lock()
+			subs := len(item.rm.subscribers)
+			item.rm.Unlock()
+			if subs == 0 {
+				delete(s.rooms, item.code)
+				toEvict = append(toEvict, item.rm)
+			}
+		}
+	}
+	s.Unlock()
+	for _, rm := range toEvict {
+		stopRoomResources(rm)
+	}
+}
+
+func (s *Server) runExerciseCleanupLoop() {
+	interval := s.exerciseTTL / 2
+	if interval > 5*time.Minute {
+		interval = 5 * time.Minute
+	}
+	if interval < time.Second {
+		interval = time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopCleanupCh:
+			return
+		case <-ticker.C:
+			s.pruneIdleExerciseRooms()
+		}
+	}
+}
+
 func (s *Server) Close() error {
+	s.stopCleanupOnce.Do(func() {
+		if s.stopCleanupCh != nil {
+			close(s.stopCleanupCh)
+		}
+	})
 	s.Lock()
 	rooms := make([]*Room, 0, len(s.rooms))
 	for _, r := range s.rooms {
@@ -967,6 +1529,12 @@ func (s *Server) Close() error {
 	w := s.pyWorker
 	s.pyWorker = nil
 	s.Unlock()
+
+	s.analysisInitMu.Lock()
+	aw := s.analysisWorker
+	s.analysisWorker = nil
+	s.analysisInitMu.Unlock()
+
 	for _, r := range rooms {
 		r.Lock()
 		r.botStop = true
@@ -975,10 +1543,17 @@ func (s *Server) Close() error {
 		}
 		r.Unlock()
 	}
-	if w != nil {
-		return w.Close()
+	var err1, err2 error
+	if aw != nil {
+		err2 = aw.Close()
 	}
-	return nil
+	if w != nil {
+		err1 = w.Close()
+	}
+	if err1 != nil {
+		return err1
+	}
+	return err2
 }
 
 func serveIndexWithStaging(w http.ResponseWriter, r *http.Request, indexPath string) {
@@ -1084,6 +1659,7 @@ func (s *Server) get(r *http.Request) (*Room, error) {
 	if room == nil {
 		return nil, errors.New("找不到这个房间")
 	}
+	room.touchAccess()
 	return room, nil
 }
 
@@ -1146,17 +1722,59 @@ func envelope(room *Room, you int) Envelope {
 			}
 		}
 	}
-	if room.aiAssistVisual != nil && (you < 0 || you == room.aiAssistVisual.Seat) {
+	if room.aiAssistVisual != nil && you >= 0 && you == room.aiAssistVisual.Seat {
 		visCopy := *room.aiAssistVisual
 		e.AiAssistVisual = &visCopy
+	}
+	if act := sanitizeExecutedActionForViewer(room.lastExecutedAction, you); act != nil {
+		e.LastExecutedAction = act
+	}
+	if you >= 0 && len(room.recentExecutedActions) > 0 {
+		filtered := make([]ExecutedAction, 0, len(room.recentExecutedActions))
+		for i := range room.recentExecutedActions {
+			if act := sanitizeExecutedActionForViewer(&room.recentExecutedActions[i], you); act != nil {
+				filtered = append(filtered, *act)
+			}
+		}
+		if len(filtered) > 0 {
+			e.RecentExecutedActions = filtered
+		}
 	}
 	if room.State != nil {
 		v := projectedStateView(room.State, you)
 		e.State = &v
 		e.Undo = room.undoStatus(you)
 		e.Journal = room.journal()
-		if eng == "python" && room.pyWorker != nil && you >= 0 && room.State.Phase != "ended" {
-			if opts, err := room.pyWorker.LegalOptionsView(room.Code, you); err == nil {
+		// RT-33/RT-35: Only fetch Python legal options when `you` can actually decide, and cache per (seq, gen, you)
+		// to eliminate redundant serial IPC calls while holding `room.Lock()`.
+		if eng == "python" && room.pyWorker != nil && you >= 0 && playerCanDecide(room.State, you) {
+			curSeq := len(room.Events)
+			curGen := room.pyWorker.Gen()
+			if curGen == 0 || room.pyBuiltGen != curGen || room.legalOptsCacheSeq != curSeq || room.legalOptsCache == nil {
+				room.legalOptsCacheSeq = curSeq
+				room.legalOptsCache = map[int][]PyLegalOption{}
+			}
+			opts, cached := room.legalOptsCache[you]
+			if !cached {
+				if err := room.ensurePyRoomLocked(room.pyWorker); err == nil {
+					genBefore := room.pyWorker.Gen()
+					fetched, err := room.pyWorker.LegalOptionsView(room.Code, you)
+					if shouldAutoRebuildAndRetry(room.pyWorker, genBefore, err) {
+						if rerr := room.ensurePyRoomLocked(room.pyWorker); rerr == nil {
+							fetched, err = room.pyWorker.LegalOptionsView(room.Code, you)
+						}
+					}
+					if err == nil {
+						opts = fetched
+						if room.legalOptsCache == nil || room.legalOptsCacheSeq != curSeq {
+							room.legalOptsCacheSeq = curSeq
+							room.legalOptsCache = map[int][]PyLegalOption{}
+						}
+						room.legalOptsCache[you] = opts
+					}
+				}
+			}
+			if opts != nil {
 				e.PyLegalOptions = opts
 				syncPythonAssociationProjectOptions(e.State, you, opts)
 				syncPythonAvailableBuilds(e.State, you, opts)
@@ -1168,6 +1786,17 @@ func envelope(room *Room, you int) Envelope {
 
 func projectedStateView(st *game.State, you int) game.View {
 	v := roomProjection(st, you)
+	// RT-28: Defense-in-depth — private card picks (`ab_pick` / `scavenging` / `perception`)
+	// must NEVER leak in `Revealed` or `Resolution.Input` to opponents or spectators.
+	if st != nil && st.Resolution != nil && st.Resolution.Input != nil && you != st.Resolution.Player {
+		switch st.Resolution.Input.Kind {
+		case "scavenging", "perception", "ab_pick":
+			v.Revealed = nil
+			if v.Resolution != nil {
+				v.Resolution.Input = nil
+			}
+		}
+	}
 	stripDisplaySlotFees(&v)
 	return v
 }
@@ -1358,6 +1987,10 @@ func syncPythonAssociationProjectOptions(v *game.View, you int, opts []PyLegalOp
 }
 
 func (s *Server) save(room *Room) error {
+	// RT-34: Keep tactical exercise rooms strictly in-memory so `/exercises` never pollutes `saves/`.
+	if room != nil && strings.TrimSpace(room.Exercise) != "" {
+		return nil
+	}
 	b, err := json.MarshalIndent(room.Record, "", "  ")
 	if err != nil {
 		return err
@@ -1565,11 +2198,17 @@ func (s *Server) load() error {
 			rec.Requests = map[string]int{}
 		}
 		rec.ContentHash = game.ContentHash()
+		var pyGen uint64
+		if normalizedRoomEngine(rec.Engine) == "python" && rec.Started && s.pyWorker != nil {
+			pyGen = s.pyWorker.Gen()
+		}
 		s.rooms[rec.Code] = &Room{
 			Record:      rec,
 			State:       st,
 			History:     history,
 			pyWorker:    s.pyWorker,
+			pyBuiltGen:  pyGen,
+			pyBuiltSeq:  len(rec.Events),
 			subscribers: map[chan struct{}]bool{},
 		}
 		return nil
@@ -1635,6 +2274,14 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	eng, pol, err := normalizeEnginePolicy(in.Engine, in.BotPolicy)
 	if err != nil {
 		sendError(w, 400, err)
+		return
+	}
+	if pol == "go-u180" && (s.u180Eligible == nil || s.u180Advisor == nil) {
+		sendError(w, 400, errors.New("当前后端未安装 go-u180 适配器，请改用 go-h 或 Python 引擎"))
+		return
+	}
+	if strings.TrimSpace(in.BotBudget) != "" && !isValidBotBudget(in.BotBudget) {
+		sendError(w, 400, errors.New("无效的 AI 思考深度 botBudget 参数"))
 		return
 	}
 	if eng == "python" && s.pyWorker == nil {
@@ -1831,6 +2478,11 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 			}
 			room.PythonMergeEffects = true
 			room.State, err = room.pyWorker.InitRoom(room.Code, room.Seed, roomSeatNames(room), room.Options, room.PythonMergeEffects)
+			if err == nil {
+				room.pyBuiltGen = room.pyWorker.Gen()
+				room.pyBuiltSeq = 0
+				room.invalidatePyCachesLocked()
+			}
 		} else {
 			room.State, err = rebuild(room.Record, 0)
 		}
@@ -1924,29 +2576,44 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request) {
 			sendError(w, 500, errors.New("Python worker 未初始化"))
 			return
 		}
-		if len(room.History) != len(room.Events)+1 {
-			room.History, e = room.pyWorker.RebuildRoom(room.Code, room.Seed, roomSeatNames(room), room.Options, room.Events, room.PythonMergeEffects)
-			if e != nil {
-				sendError(w, 500, e)
-				return
-			}
+		if e = room.ensurePyRoomLocked(room.pyWorker); e != nil {
+			sendError(w, 500, e)
+			return
 		}
+		var execAct *ExecutedAction
+		curSeq := len(room.Events)
 		if in.Command.Kind == "undo" {
 			var undoTo int
 			var objectiveOnly bool
-			next, undoTo, objectiveOnly, e = room.pyWorker.UndoCommand(room.Code, you, in.Command)
+			genBefore := room.pyWorker.Gen()
+			next, undoTo, objectiveOnly, e = room.pyWorker.UndoCommand(room.Code, you, in.Command, curSeq)
+			if shouldAutoRebuildAndRetry(room.pyWorker, genBefore, e) {
+				room.pyBuiltSeq = -1
+				if rerr := room.ensurePyRoomLocked(room.pyWorker); rerr == nil {
+					next, undoTo, objectiveOnly, e = room.pyWorker.UndoCommand(room.Code, you, in.Command, curSeq)
+				}
+			}
 			if e != nil {
 				sendError(w, 422, e)
 				return
 			}
 			event.UndoTo = &undoTo
 			event.ObjectiveOnly = objectiveOnly
+			room.lastExecutedAction = nil
 		} else {
-			next, e = room.pyWorker.ApplyCommand(room.Code, you, in.Command)
+			genBefore := room.pyWorker.Gen()
+			next, execAct, e = room.pyWorker.ApplyCommand(room.Code, you, in.Command, curSeq)
+			if shouldAutoRebuildAndRetry(room.pyWorker, genBefore, e) {
+				room.pyBuiltSeq = -1
+				if rerr := room.ensurePyRoomLocked(room.pyWorker); rerr == nil {
+					next, execAct, e = room.pyWorker.ApplyCommand(room.Code, you, in.Command, curSeq)
+				}
+			}
 			if e != nil {
 				sendError(w, 422, e)
 				return
 			}
+			room.recordExecutedAction(execAct)
 		}
 	} else {
 		if len(room.History) == 0 {
@@ -2007,6 +2674,11 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request) {
 	room.TurnClock = nextTurnClock(room.TurnClock, prevState, next, in.Command, time.Now().UnixMilli())
 	room.State = next
 	room.History = append(room.History, next)
+	if eng == "python" && room.pyWorker != nil {
+		room.pyBuiltGen = room.pyWorker.Gen()
+		room.pyBuiltSeq = len(room.Events)
+	}
+	room.invalidatePyCachesLocked()
 	room.aiAssistVisual = nil
 
 	if e = s.save(room); e != nil {
@@ -2023,9 +2695,12 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request) {
 			delete(room.AiAssistMuted, you)
 		}
 		if eng == "python" && room.pyWorker != nil {
-			if rebuilt, rerr := room.pyWorker.RebuildRoom(room.Code, room.Seed, roomSeatNames(room), room.Options, room.Events, room.PythonMergeEffects); rerr == nil && len(rebuilt) > 0 {
+			if rebuilt, _, rerr := room.pyWorker.RebuildRoomEx(room.Code, room.Seed, roomSeatNames(room), room.Options, room.Events, room.PythonMergeEffects, true); rerr == nil && len(rebuilt) > 0 {
 				room.History = rebuilt
 				room.State = rebuilt[len(rebuilt)-1]
+				room.pyBuiltGen = room.pyWorker.Gen()
+				room.pyBuiltSeq = len(room.Events)
+				room.invalidatePyCachesLocked()
 			}
 		}
 		sendError(w, 500, e)
@@ -2088,8 +2763,48 @@ func (s *Server) runAiAssistLoop(room *Room) {
 			return
 		}
 		expectedSeq := len(room.Events)
-		assistOK, cmd, summary, vis, err := room.pyWorker.AiAssistStep(room.Code, who)
+		code := room.Code
+		pw := room.pyWorker
+		if pw == nil {
+			pw = s.pyWorker
+			room.pyWorker = pw
+		}
+		if pw == nil {
+			room.aiAssistRunning = false
+			room.Unlock()
+			return
+		}
+		needRebuild := pw.Gen() == 0 || room.pyBuiltGen != pw.Gen() || room.pyBuiltSeq != expectedSeq || len(room.History) != expectedSeq+1
+		room.Unlock()
+
+		// RT-35 / RT-61: Serialized lock-free RebuildRoom + AiAssistStep IPC OUTSIDE room.Lock()
+		// with monotonic (gen, seq) protection so concurrent commands can never be rolled back.
+		if needRebuild {
+			if rerr := room.ensurePyRoomUnlocked(pw); rerr != nil {
+				room.Lock()
+				room.aiAssistRunning = false
+				room.Unlock()
+				return
+			}
+		}
+
+		genBefore := pw.Gen()
+		assistOK, cmd, summary, vis, err := pw.AiAssistStep(code, who)
+		if shouldAutoRebuildAndRetry(pw, genBefore, err) {
+			if rerr := room.ensurePyRoomUnlocked(pw); rerr == nil {
+				assistOK, cmd, summary, vis, err = pw.AiAssistStep(code, who)
+			}
+		}
 		if err != nil || !assistOK {
+			room.Lock()
+			room.aiAssistRunning = false
+			room.Unlock()
+			return
+		}
+
+		room.Lock()
+		whoMid, okMid := canAiAssistNowLocked(room)
+		if !okMid || whoMid != who || len(room.Events) != expectedSeq {
 			room.aiAssistRunning = false
 			room.Unlock()
 			return
@@ -2119,9 +2834,23 @@ func (s *Server) runAiAssistLoop(room *Room) {
 			room.Unlock()
 			return
 		}
+		if rerr := room.ensurePyRoomLocked(pw); rerr != nil {
+			room.aiAssistVisual = nil
+			room.aiAssistRunning = false
+			notify(room)
+			room.Unlock()
+			return
+		}
 		cmd.Player = who
 		cmd.Mode = "ai-assist"
-		next, err := room.pyWorker.ApplyCommand(room.Code, who, cmd)
+		genApply := pw.Gen()
+		next, execAct, err := pw.ApplyCommand(room.Code, who, cmd, expectedSeq)
+		if shouldAutoRebuildAndRetry(pw, genApply, err) {
+			room.pyBuiltSeq = -1
+			if rerr := room.ensurePyRoomLocked(pw); rerr == nil {
+				next, execAct, err = pw.ApplyCommand(room.Code, who, cmd, expectedSeq)
+			}
+		}
 		if err != nil {
 			room.aiAssistVisual = nil
 			room.aiAssistRunning = false
@@ -2131,15 +2860,21 @@ func (s *Server) runAiAssistLoop(room *Room) {
 		}
 		ev := game.Event{Seq: len(room.Events) + 1, Command: cmd}
 		room.Events = append(room.Events, ev)
+		room.recordExecutedAction(execAct)
 		room.DecisionClock = decisionClock(next, len(room.Events), time.Now().UnixMilli())
 		room.TurnClock = nextTurnClock(room.TurnClock, room.State, next, cmd, time.Now().UnixMilli())
 		room.State = next
 		room.History = append(room.History, next)
+		room.pyBuiltGen = pw.Gen()
+		room.pyBuiltSeq = len(room.Events)
+		room.invalidatePyCachesLocked()
 		doneVis := *vis
 		doneVis.Seq = len(room.Events)
 		doneVis.Phase = "done"
 		room.aiAssistVisual = &doneVis
-		_ = s.save(room)
+		if serr := s.save(room); serr != nil {
+			log.Printf("ai-assist save room %s (seq=%d) failed: %v", room.Code, len(room.Events), serr)
+		}
 		notify(room)
 		s.scheduleBotLocked(room)
 		room.Unlock()
@@ -2193,7 +2928,7 @@ func (s *Server) setAiAssist(w http.ResponseWriter, r *http.Request) {
 		if room.pyWorker == nil {
 			room.pyWorker = s.pyWorker
 		}
-		if room.pyWorker != nil && len(room.History) == len(room.Events)+1 {
+		if room.pyWorker != nil {
 			s.scheduleAiAssistLocked(room)
 		}
 	}
@@ -2238,10 +2973,10 @@ func (s *Server) setBotBudget(w http.ResponseWriter, r *http.Request) {
 	}
 	oldBudget, oldCompute := room.BotBudget, room.BotCompute
 	if mode != "" {
-		room.BotBudget = mode
+		room.BotBudget = normalizedBotBudget(mode)
 	}
 	if compRaw != "" {
-		room.BotCompute = compRaw
+		room.BotCompute = normalizedBotCompute(compRaw)
 	}
 	if e = s.save(room); e != nil {
 		room.BotBudget, room.BotCompute = oldBudget, oldCompute
@@ -2362,7 +3097,31 @@ func (s *Server) exportSave(w http.ResponseWriter, r *http.Request) {
 		sendError(w, 400, errors.New("无效的存档房间号"))
 		return
 	}
+	// RT-59: Block exporting raw `seed + events` while a match is not yet finished (`!gameOver`),
+	// preventing mid-game deck/hidden-card reconstruction and `exam` bypass. Finished matches
+	// remain unauthenticated per RT-46 user exemption.
+	s.Lock()
+	rm := s.rooms[code]
+	s.Unlock()
 	path := filepath.Join(s.saves, code+".json")
+	if _, statErr := os.Stat(path); statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			sendError(w, 404, errors.New("存档不存在"))
+			return
+		}
+		sendError(w, 500, statErr)
+		return
+	}
+	ended := false
+	if rm != nil {
+		rm.Lock()
+		ended = rm.Started && rm.State != nil && rm.State.Phase == "ended"
+		rm.Unlock()
+	}
+	if !ended {
+		sendError(w, 409, errors.New("对局结束后方可导出完整复盘存档（防止对局进行中泄露牌库种子与对手暗牌）"))
+		return
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -2402,6 +3161,9 @@ func (s *Server) deleteSave(w http.ResponseWriter, r *http.Request) {
 	delete(s.rooms, code)
 	s.Unlock()
 	stopRoomResources(rm)
+	if s.pyWorker != nil {
+		_ = s.pyWorker.DeleteRoom(code)
+	}
 
 	path := filepath.Join(s.saves, code+".json")
 	err := os.Remove(path)
@@ -2426,6 +3188,9 @@ func (s *Server) clearSaves(w http.ResponseWriter, r *http.Request) {
 	s.Unlock()
 	for _, rm := range oldRooms {
 		stopRoomResources(rm)
+		if s.pyWorker != nil {
+			_ = s.pyWorker.DeleteRoom(rm.Code)
+		}
 	}
 
 	entries, err := os.ReadDir(s.saves)
@@ -2475,19 +3240,12 @@ func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
 			sendError(w, 400, errors.New("暂无回放"))
 			return
 		}
-		if len(room.History) != len(room.Events)+1 {
-			if room.pyWorker == nil {
-				room.pyWorker = s.pyWorker
-			}
-			if room.pyWorker == nil {
-				sendError(w, 500, errors.New("Python worker 未初始化"))
-				return
-			}
-			room.History, e = room.pyWorker.RebuildRoom(room.Code, room.Seed, roomSeatNames(room), room.Options, room.Events, room.PythonMergeEffects)
-			if e != nil {
-				sendError(w, 500, e)
-				return
-			}
+		if room.pyWorker == nil {
+			room.pyWorker = s.pyWorker
+		}
+		if e = room.ensurePyRoomLocked(room.pyWorker); e != nil {
+			sendError(w, 500, e)
+			return
 		}
 		history = room.History[:at+1]
 	} else {
@@ -2583,13 +3341,12 @@ const stagingControlsJS = `(function () {
   window.__arkStagingInit = true;
 
   var POLICIES = {
-    go: ["go-h", "go-u180"],
+    go: ["go-h"],
     python: ["python-ppo", "python-heuristic"]
   };
   var POLICY_LABELS = {
     "go-h": "go-h (legacy-full R3)",
-    "go-u180": "go-u180 (map0+轮抽)",
-    "python-ppo": "python-ppo (Arkos 2.0 4.5B + MacroSearch v4.3 + BeliefNet V1 / Arkos 1.9 Universal 600M)",
+    "python-ppo": "python-ppo (Arkos 2.0 4.5B + MacroSearch v4.3 / Arkos 1.9 Universal 600M)",
     "python-heuristic": "Python 启发式 Greedy（支持推广卡）",
     "go-h-bridge": "Go H 桥接（旧房间，仅部分阶段）"
   };
@@ -3134,7 +3891,7 @@ const stagingControlsJS = `(function () {
     if (!settings) return;
     var eng = currentRoom ? (currentRoom.engine || "go") : selectedEngine;
     var pol = currentRoom ? (currentRoom.botPolicy || POLICIES[eng][0]) : selectedPolicy;
-    var nextText = "当前开局引擎：" + eng.toUpperCase() + " · 机器人：" + (POLICY_LABELS[pol] || pol) + "。双人海洋轮抽全 25 图标准局自动使用 Arkos 2.0 v4 (4.5B + CRN-RGSC) + MacroSearch v4.3 + Learned BeliefNet V1 (T=0.80) + 零泄密 V_obs（5 档与 GPU boost / 纯CPU）；其余 3–4 人及基础/非轮抽/和平局自动接入 Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP；如需启发式可在右上「菜单」切换为 Python 启发式 Greedy。";
+    var nextText = "当前开局引擎：" + eng.toUpperCase() + " · 机器人：" + (POLICY_LABELS[pol] || pol) + "。双人海洋轮抽全 25 图（含异图与推广卡）自动使用 Arkos 2.0 v4 (4.5B) + MacroSearch v4.3 (DynamicSC + Clean Uniform) + 零泄密 V_obs；其余 2–4 人全模式接入 Arkos 1.9 Universal 600M (Pure-MC V_obs) + MacroSearch v4.3 / v4.3-MP；训练期自动检测 .coop_locks 降级至 6 核 CPU。";
     var note = document.getElementById("ark-staging-lobby-note");
     if (!note) {
       note = document.createElement("p");

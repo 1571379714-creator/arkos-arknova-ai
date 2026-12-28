@@ -13,7 +13,7 @@
 
 use crate::data::GameData;
 use crate::ids::{ActionKind, CardId, N_PLAYERS};
-use crate::state::{ActionKey, Frame, GameState};
+use crate::state::{ActionKey, Frame, GameState, ProjectTarget};
 use crate::tables as T;
 
 /// Fixed feature dimension of the public opponent history vector.
@@ -31,6 +31,7 @@ pub struct PublicPreSnap {
     pub is_cards_upgraded: bool,
     pub is_take_card: bool,
     pub is_break_limit_discard: bool,
+    pub is_break_phase: bool,
     pub is_hand_discard_frame: bool,
     pub is_upgrade_or_worker: bool,
     pub is_act_sponsors: bool,
@@ -63,6 +64,7 @@ impl PublicPreSnap {
                 is_cards_upgraded: false,
                 is_take_card: false,
                 is_break_limit_discard: false,
+                is_break_phase: false,
                 is_hand_discard_frame: false,
                 is_upgrade_or_worker: false,
                 is_act_sponsors: false,
@@ -90,6 +92,15 @@ impl PublicPreSnap {
             top,
             Some(Frame::DiscardHand { limit: Some(_), .. })
         );
+        let is_break_phase = is_break_limit_discard
+            || pre.stack.iter().any(|f| {
+                matches!(
+                    f,
+                    Frame::Break { .. }
+                        | Frame::TokenBreakOrder { .. }
+                        | Frame::BreakIncomeEntry { .. }
+                )
+            });
         let is_hand_discard_frame = matches!(top, Some(Frame::DiscardHand { .. }));
         let is_upgrade_or_worker = matches!(top, Some(Frame::UpgradeOrWorker { .. }));
         let is_act_sponsors = matches!(top, Some(Frame::ActSponsors { .. }));
@@ -114,6 +125,7 @@ impl PublicPreSnap {
             is_cards_upgraded,
             is_take_card,
             is_break_limit_discard,
+            is_break_phase,
             is_hand_discard_frame,
             is_upgrade_or_worker,
             is_act_sponsors,
@@ -244,6 +256,12 @@ impl PublicHistoryTracker {
             return;
         }
 
+        // RT-84: Break-phase frames (Break / TokenBreakOrder / BreakIncomeEntry / break limit discard)
+        // must NEVER bleed their public appeal/conservation income into the previous turn's recent_turns[0].
+        if pre.is_break_phase {
+            self.active_turn_seat = None;
+        }
+
         // Accumulate public appeal/conservation deltas onto active turn's ring slot 0 BEFORE
         // starting a new Turn event (or on sub-steps within the same turn).
         if !pre.is_turn {
@@ -282,13 +300,25 @@ impl PublicHistoryTracker {
                     self.active_turn_seat = Some(seat);
                 }
                 ActionKey::XToken(_) => {
+                    // RT-84: ActionKey::XToken gains +1 X-token (returns action card to slot 1);
+                    // it does NOT spend an X-token!
                     sh.total_turn_actions += 1;
-                    sh.x_token_spends += 1;
                     self.active_turn_seat = None;
                 }
                 _ => {}
             }
         }
+        if post.stack.iter().any(|f| {
+            matches!(
+                f,
+                Frame::Break { .. }
+                    | Frame::TokenBreakOrder { .. }
+                    | Frame::BreakIncomeEntry { .. }
+            )
+        }) {
+            self.active_turn_seat = None;
+        }
+        let sh = &mut self.seats[seat];
 
         // 2. Voluntary break push & Sponsors(X) cash
         let break_advanced = post.break_pos > pre.break_pos
@@ -393,7 +423,15 @@ impl PublicHistoryTracker {
                     }
                 }
             }
-            ActionKey::SponsorPlayDisplay { folder, .. } => {
+            ActionKey::SponsorPlayDisplay { folder, .. }
+            | ActionKey::AnimalPlay {
+                target: ProjectTarget::Folder(folder),
+                ..
+            }
+            | ActionKey::ProjectSupport {
+                target: ProjectTarget::Folder(folder),
+                ..
+            } => {
                 let fu = folder as usize;
                 if let Some(c_taken) = pre.display.get(fu).copied().flatten() {
                     let m = data.card_belief_tag_mask(c_taken);
@@ -460,7 +498,6 @@ impl PublicHistoryTracker {
                     | ActionKey::Sell(_)
                     | ActionKey::Harbor(_)
                     | ActionKey::Glide(_)
-                    | ActionKey::Adapt(_)
             );
         if is_voluntary_hand_discard && post.discard.len() > pre.discard_len {
             let mut disc_union = 0u16;
@@ -697,5 +734,85 @@ mod tests {
         assert_eq!(out[64 + 2], 1.0);
         assert!((out[64 + 6] - 0.5).abs() < 1e-5);
         assert!((out[64 + 7] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn public_history_rt84_xtoken_gain_animal_display_break_isolation() {
+        use crate::state::{AnimalHousing, AnimalModifiers, AnimalPhase, AnimalPlayVerb};
+
+        let gd = game_data();
+        let mut st = engine::new_game_with_map(20266109, MapId::Map0, gd, false);
+        for _ in 0..8 {
+            let opts = engine::legal_options(&st, gd);
+            engine::step_trusted(&mut st, &opts[0], gd);
+        }
+        let mut hist = PublicHistoryTracker::new();
+
+        // 1. ActionKey::XToken gains +1 X-token and MUST NOT increment x_token_spends (out[5] == 0.0)
+        hist.record_public_action(1, &st, &ActionKey::XToken(ActionKind::Build), &st, gd);
+        let mut out = [0.0f32; PUB_HISTORY_DIM];
+        hist.encode_for_actor(0, &st, &mut out);
+        assert_eq!(out[5], 0.0, "XToken gain must NOT increment x_token_spends!");
+
+        // 2. Turn(Animals) + AnimalPlay from display folder 0 MUST increment display_takes (out[8] == 0.1)
+        let mut post_turn = st.clone();
+        post_turn.players[1].appeal += 2;
+        hist.record_public_action(
+            1,
+            &st,
+            &ActionKey::Act {
+                action: ActionKind::Animals,
+                x: 0,
+                discard: None,
+            },
+            &post_turn,
+            gd,
+        );
+        let mut pre_ap = post_turn.clone();
+        pre_ap.stack.push(Frame::ActAnimals {
+            player: 1,
+            remaining: 1,
+            played: 0,
+            phase: AnimalPhase::Play,
+            all_small: false,
+            upgraded: true,
+            variant: 0,
+            strength: 5,
+        });
+        let mut post_ap = pre_ap.clone();
+        post_ap.display[0] = None;
+        hist.record_public_action(
+            1,
+            &pre_ap,
+            &ActionKey::AnimalPlay {
+                verb: AnimalPlayVerb::PlayDisplay,
+                target: ProjectTarget::Folder(0),
+                housing: AnimalHousing::Building(0),
+                modifiers: AnimalModifiers::default(),
+            },
+            &post_ap,
+            gd,
+        );
+        hist.encode_for_actor(0, &post_ap, &mut out);
+        assert!((out[8] - 0.1).abs() < 1e-6, "AnimalPlayDisplay must increment display_takes, got {}", out[8]);
+
+        // 3. Break-phase appeal/cons income MUST NOT bleed into recent_turns[0] (stays at +2 -> 0.2)
+        let mut pre_brk = post_ap.clone();
+        pre_brk.stack.push(Frame::Break {
+            player: 1,
+            phase: 2,
+            order: Default::default(),
+        });
+        let mut post_brk = pre_brk.clone();
+        post_brk.players[1].appeal += 10;
+        post_brk.players[1].conservation += 4;
+        hist.record_public_action(1, &pre_brk, &ActionKey::Done, &post_brk, gd);
+        hist.encode_for_actor(0, &post_brk, &mut out);
+        assert!(
+            (out[64 + 6] - 0.2).abs() < 1e-5 && out[64 + 7].abs() < 1e-5,
+            "Break income bled into recent_turns[0]! appeal_d={}, cons_d={}",
+            out[64 + 6],
+            out[64 + 7]
+        );
     }
 }

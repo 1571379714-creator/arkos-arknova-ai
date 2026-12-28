@@ -39,7 +39,7 @@ def score_endgame(state):
             E.score(state, p, "appeal", min(4, 2 * sum(other < appeal[p] for other in appeal)))
         if "282" in player.zoo_cards:
             count = sum(person_sponsor(state, cid) for cid in player.zoo_cards)
-            E.score(state, p, "conservation", count // 5)
+            E.score(state, p, "conservation", 1 if count >= 5 else 0)
 
 
 E.INCOME["281"] = arcade_income

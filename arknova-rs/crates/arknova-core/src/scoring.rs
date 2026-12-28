@@ -231,7 +231,7 @@ pub fn score_promo_endgame(state: &mut GameState, data: &GameData) {
                 .iter()
                 .filter(|&&cid| data.card(cid).is_person_sponsor)
                 .count() as i32;
-            state.players[p].conservation += persons / 5;
+            state.players[p].conservation += i32::from(persons >= 5);
         }
     }
 }

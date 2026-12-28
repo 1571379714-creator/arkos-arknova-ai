@@ -47,10 +47,13 @@ Arkos 并非一蹴而就，而是从零散的规则验证逐步演进为完整�
 ### 核心组成与特性
 
 - **双旗舰自动分工**：
-  - **[`Arkos 2.0`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-2.0)**：单文件统一覆盖 **2P 海洋世界轮抽全 25 张地图**（含对称/异图与推广卡），内置零泄漏 `V_obs` 与 `Learned BeliefNet V1`。
-  - **[`Arkos 1.9 Universal`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-1.9-universal)**：单文件覆盖 **2P / 3P / 4P × 基础版 & 海洋世界（轮抽/非轮抽/和平）× 全 25 张地图**。
-- **位级一致的 Rust 规则引擎**：`arknova-rs` 与冻结 Python 基准严格对齐，兼顾高并发自博弈与低延迟搜索。
-- **严格零信息泄漏搜索**：公共信息事件追踪 + 合法重采样决定化 + 独立公共价值头 `V_obs` + 学习型信念网络 `Learned BeliefNet V1` + CUDA / ROCm HIP Graph 推理加速。
+  - **[`Arkos 2.0`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-2.0)**：单文件统一覆盖 **2P 海洋世界轮抽全 25 张地图**（含对称/异图与推广卡），内置零泄漏 `V_obs` 与 `MacroSearch v4.3`（生产默认锁定经实证验证的 `C*_Uniform` 配方：`tam=0, soft=2, dsc=True`，`Learned BeliefNet V1` 作为可选研究头保留）。
+  - **[`Arkos 1.9 Universal`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-1.9-universal)**：单文件覆盖 **2P / 3P / 4P × 基础版 & 海洋世界（轮抽/非轮抽/和平）× 全 25 张地图**（2P 多层搜索；3P/4P 当前为 1-ply `v4.3-MP`）。
+- **全游戏规则与数据权威核查（Base + Marine Worlds + Promo）**：对照实体印刷卡面、Feuerland 官方规则书/术语表与 BGA 官方裁定，完成 Python、Rust 2P (`arknova-rs`)、Rust 4P (`macro-search/v43-mp` & `arknova-rs-u19`)、Go 与前端五端一致性收口——包含修复 Issue #2（`129` 地质学中档岩石 `4→3`、`279` 海底隧道 `wave=true`、`482` 绿森蚺 `water=1`、`Map 2a` `(4,2)` 水格）、Issue #3（基础大学声望与地图格奖励可自由排序）、爬行馆容量 `7→5`、推广卡 `#282` 宣传团队、海底隧道水域计数、合作动物园/建筑放置/保护项目同时奖励排序，以及基础版 16 张赞助商即时效果与地图奖励块对齐。
+- **双语 AI 原生 Web UI + 可选完整卡面图片模式**：
+  - **中英文实时切换（`zh-CN` / `en-US`）**：覆盖大厅、对局桌面、AI 教练胜率曲线、赛后 K 线复盘、牌库与教学提示；
+  - **三套卡面视觉样式自由切换**：新增完整双语 **「新版图片 / Card Art」** 模式（内置 707 张本地 WebP：全部 299 张中英文整卡含补齐的海洋保护项目 `133–139`、水豚 `561` 与海洋覆盖卡面 + 50×2 张行动卡），并保留 **「原版样式 / Classic」** 与 **「自绘 / Vector」** 可选切换（图片缺失自动回退）。
+- **位级一致的 Rust 规则引擎与零泄漏搜索**：`arknova-rs` 与 Python 规则基准严格 0-diff 对齐；采用公共信息事件追踪、合法重采样决定化、独立校准公共价值头 `V_obs` 与 CUDA / ROCm HIP Graph 加速。
 - **开放的跨引擎对战协议**：任意语言编写的第三方《方舟动物园》Bot 均可通过 HTTP 或 `--stdio` 与 Arkos 进行公平的配对镜像赛。
 
 ---
@@ -119,7 +122,7 @@ python -m arkos_bot_api.server --stdio --model 2.0 --preset high
 
 ### 评测归档与致谢
 - 如需查阅详细模型参数、留出集统计报告与消融实验原始 JSON，请参阅 **[`docs/models/arkos-2.0/MODEL_CARD.md`](docs/models/arkos-2.0/MODEL_CARD.md)**、[`docs/`](docs/) 与 [`benchmarks/arkos-2.0/`](benchmarks/arkos-2.0/)。
-- Web UI 所使用的参考卡面、游戏图标与界面素材图集致谢 [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN)（[Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)）。完整素材清单与许可声明见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) 与 [`third-party/`](third-party/)。
+- Web UI 所使用的参考卡面、整卡图片包、游戏图标与界面素材致谢 [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN)（[Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)）与 [ark-nova-replay-analysis](https://github.com/th1rt3en/ark-nova-replay-analysis)。完整素材清单与许可声明见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) 与 [`third-party/`](third-party/)。
 
 ---
 
@@ -147,10 +150,13 @@ Arkos evolved iteratively from an early Python rules prototype into a full Rust 
 ### Key Highlights
 
 - **Dual-Model Coverage**:
-  - **[`Arkos 2.0`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-2.0)** — unified flagship for **2P Marine Worlds Action Draft across all 25 maps** (symmetric & asymmetric, with/without promos), bundled with zero-leak `V_obs` and `Learned BeliefNet V1`.
-  - **[`Arkos 1.9 Universal`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-1.9-universal)** — universal companion covering **2P / 3P / 4P × Base & Marine Worlds × all 25 maps**.
-- **Bit-Exact Rust Rules Engine**: `arknova-rs` maintains strict parity with the frozen Python oracle for both high-throughput self-play and low-latency search.
-- **Zero-Leak Imperfect-Information Search**: Public-event tracking, legal determinization, calibrated observation-only value estimation (`V_obs`), learned belief priors (`Learned BeliefNet V1`), and CUDA / ROCm HIP Graph acceleration.
+  - **[`Arkos 2.0`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-2.0)** — unified flagship for **2P Marine Worlds Action Draft across all 25 maps** (symmetric & asymmetric, with/without promos), pairing zero-leak `V_obs` with empirically locked **`MacroSearch v4.3 (C*_Uniform: tam=0, soft=2, dsc=True)`** (`Learned BeliefNet V1` retained as an opt-in research head).
+  - **[`Arkos 1.9 Universal`](https://github.com/1571379714-creator/arkos-arknova-ai/releases/tag/arkos-1.9-universal)** — universal companion covering **2P / 3P / 4P × Base & Marine Worlds × all 25 maps** (multi-ply 2P; 1-ply `v4.3-MP` for 3P/4P).
+- **Full-Game Rules & Data Audit (Base + Marine Worlds + Promos)**: Cross-verified against printed cards, official Feuerland rulebooks/glossaries, and BGA developer rulings across Python, Rust 2P (`arknova-rs`), Rust 4P (`macro-search/v43-mp` & `arknova-rs-u19`), Go, and Web UI — fixing GitHub Issues **#2** (`#129` middle rock slot `4→3`, `#279` `wave=true`, `#482` `water=1`, `Map 2a` `(4,2)=water`) & **#3** (ordering Base university reputation vs map bonus), Reptile House capacity `7→5`, Promo `#282`, `#279` Underwater Tunnel water hexes, simultaneous reward ordering (`take_partner_zoo`, `place_building`, `project_reward_order`), and 16 Base sponsor immediates / map tokens.
+- **Bilingual AI-Native Web UI + Full-Card Artwork Mode**:
+  - **Live `zh-CN` / `en-US` Language Switch**: Covers lobby, live table, real-time AI coach & winrate curve, post-game K-line analysis, card library, and rules drills.
+  - **3-Way Visual Card Style Toggle**: New localized **Card Art (`新版图片`)** mode bundling 707 local WebP images (all 299 cards in both Chinese & English including Marine projects `133–139`, Capybara `561`, Marine edition overrides, plus `50×2` localized action cards), alongside selectable **Classic (`原版样式`)** and **Vector (`自绘`)** styles with automatic fallback.
+- **Bit-Exact Rust Rules Engine & Zero-Leak Search**: `arknova-rs` maintains bit-exact 0-diff parity with the Python oracle, combining public-event tracking, legal determinization, calibrated `V_obs`, and CUDA / ROCm HIP Graph acceleration.
 - **Open Cross-Engine Arena**: Plug any external Ark Nova bot (Python, Rust, Go, C++, Node) into paired mirror matches via HTTP or `--stdio`.
 
 ---
@@ -218,4 +224,4 @@ Full JSON protocol specification and action-key format: **[`arkos_bot_api/PROTOC
 
 ### Evaluation Archives & Acknowledgements
 - Detailed model cards, training/search reports, and raw evaluation JSONs live in **[`docs/models/arkos-2.0/MODEL_CARD.md`](docs/models/arkos-2.0/MODEL_CARD.md)**, [`docs/`](docs/), and [`benchmarks/arkos-2.0/`](benchmarks/arkos-2.0/).
-- Reference card artwork, game icons, and UI material atlases used in the Web UI are credited to [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN) ([Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)). See [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) and [`third-party/`](third-party/) for full manifests and notices.
+- Reference card artwork, full-card WebP packs, game icons, and UI material atlases used in the Web UI are credited to [Ark Nova Fan Hub (Ender-Wiggin)](https://arknova.ender-wiggin.com/zh-CN) ([Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards)) and [ark-nova-replay-analysis](https://github.com/th1rt3en/ark-nova-replay-analysis). See [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) and [`third-party/`](third-party/) for full manifests and notices.

@@ -38,6 +38,12 @@ func main() {
 	botDelay := flag.Duration("bot-delay", 350*time.Millisecond, "delay between bot decisions")
 	flag.Parse()
 
+	_, listenPort, _ := net.SplitHostPort(*addr)
+	if listenPort == "" {
+		listenPort = "18796"
+	}
+	backendID := "arkos-2.0-" + listenPort
+
 	game.P03Configure(true) // frozen P03 cache with defensive copies, configured before workers
 	var advisor server.BotAdvisor
 	info := server.BotInfo{ID: "released-H", Name: "内置启发式 H"}
@@ -74,19 +80,31 @@ func main() {
 	var u180Advisor server.ContextBotAdvisor
 	var u180Client *ppolive.Client
 	if *ppoDir != "" {
+		portLabel := "独立 " + listenPort + " 后端"
+		if listenPort != "18796" {
+			portLabel = "正式 " + listenPort + " 对战服后端"
+		}
 		info = server.BotInfo{
 			ID:      "arkos-2.0-4.5b-and-arkos-1.9-universal",
-			Name:    "Arkos 2.0 v4（4.5B+CRN-RGSC 全25图含推广 · MacroSearch v4.3 + BeliefNet V1 + V_obs）/ Arkos 1.9 Universal 600M（多人/基础/和平）",
-			SHA256:  "arkos20-45b-multihead-v43-belief-t080-18796",
-			Warning: "独立 18796 后端：双人海洋轮抽全 25 图标准局（含无推广/任意推广卡组合）自动路由至 Arkos 2.0 v4 (4.5B + CRN-RGSC) + MacroSearch v4.3 + Learned BeliefNet V1 (T=0.80) + 零泄密 V_obs + ROCm HIP Graph（支持 5 档与 /hint 深度联动）；其余 3–4 人及基础/非轮抽/和平局自动路由至 Arkos 1.9 Universal 600M + v4.3 / v4.3-MP。",
+			Name:    "Arkos 2.0 v4（4.5B 全25图含推广 · MacroSearch v4.3 + DynamicSC + Zero-Leak V_obs）/ Arkos 1.9 Universal 600M（Pure-MC V_obs · 多人/基础/和平）",
+			SHA256:  "arkos20-45b-multihead-v43-clean-" + listenPort,
+			Warning: portLabel + "：双人海洋轮抽全 25 图标准局自动路由至 Arkos 2.0 v4 (4.5B) + MacroSearch v4.3 (Dynamic Score Center + Clean Uniform) + 零泄密 V_obs；其余 3–4 人及基础/非轮抽/和平局自动路由至 Arkos 1.9 Universal 600M (Pure-MC V_obs) + MacroSearch v4.3 / v4.3-MP；支持训练期 .coop_locks 自动 CPU 安全降级。",
 		}
-		u180Client = ppolive.New(*ppoDir, *ppoPython)
-		defer u180Client.Close()
-		u180Eligible = u180Client.Eligible
-		u180Advisor = u180Client.Advice
+		// RT-32: Verify legacy go-u180 binaries actually exist before advertising u180Ready=true!
+		obsExe := filepath.Join(*ppoDir, "live-observe.exe")
+		polPy := filepath.Join(*ppoDir, "policy_worker.py")
+		if fi1, e1 := os.Stat(obsExe); e1 == nil && !fi1.IsDir() {
+			if fi2, e2 := os.Stat(polPy); e2 == nil && !fi2.IsDir() {
+				u180Client = ppolive.New(*ppoDir, *ppoPython)
+				defer u180Client.Close()
+				u180Eligible = u180Client.Eligible
+				u180Advisor = u180Client.Advice
+			}
+		}
 	}
 
 	app, e := server.NewStaging(server.StagingConfig{
+		BackendID:     backendID,
 		Saves:         *saves,
 		Web:           *web,
 		Assets:        *assets,

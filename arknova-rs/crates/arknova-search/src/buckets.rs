@@ -81,6 +81,44 @@ pub fn stratified_build_candidates(
     chosen
 }
 
+/// Prior-merged category-capped root candidate selector for `MacroSearch` (`RT-73`):
+/// Takes up to `per_bucket_k` highest-prior placements from each of the 13 building categories,
+/// then merges them in global descending prior order (deterministic index tie-break) up to `max_total`.
+/// - When `per_bucket_k == 1`, this is 100% bit-identical to `stratified_build_candidates(..., 1, max_total)`.
+/// - When `per_bucket_k >= 2` under narrow `MacroSearch` `max_cands` (e.g. `max_c = 4` in `v43_fast`),
+///   high-prior secondary hex placements (`[0.45, 0.35]`) are NOT starved behind low-prior singletons
+///   (`[0.06, 0.05, 0.04, 0.03]`).
+pub fn stratified_build_candidates_prior_merged(
+    options: &[ActionKey],
+    priors: &[f32],
+    per_bucket_k: usize,
+    max_total: usize,
+) -> Vec<usize> {
+    debug_assert_eq!(options.len(), priors.len());
+    if per_bucket_k == 0 || max_total == 0 || options.is_empty() {
+        return Vec::new();
+    }
+    let mut buckets: [Vec<usize>; N_BUILD_BUCKETS] = std::array::from_fn(|_| Vec::new());
+    for (i, opt) in options.iter().enumerate() {
+        buckets[act_build_bucket(opt)].push(i);
+    }
+    let mut chosen: Vec<usize> = Vec::with_capacity(
+        options
+            .len()
+            .min(N_BUILD_BUCKETS.saturating_mul(per_bucket_k)),
+    );
+    for b in &mut buckets {
+        if b.is_empty() {
+            continue;
+        }
+        b.sort_by(|&a, &c| priors[c].total_cmp(&priors[a]).then_with(|| a.cmp(&c)));
+        chosen.extend(b.iter().copied().take(per_bucket_k));
+    }
+    chosen.sort_by(|&a, &c| priors[c].total_cmp(&priors[a]).then_with(|| a.cmp(&c)));
+    chosen.truncate(max_total);
+    chosen
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 enum CandSig {
     Build(BuildVerb, BuildingKind, Option<u8>),
@@ -495,6 +533,33 @@ pub fn select_v5_build_candidates(
     use_exact_dedup: bool,
     data: &GameData,
 ) -> (Vec<usize>, usize) {
+    select_v5_build_candidates_k(
+        state,
+        actor,
+        options,
+        priors,
+        max_c,
+        min_cand_prob,
+        use_top2_strat,
+        use_exact_dedup,
+        1,
+        data,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn select_v5_build_candidates_k(
+    state: &GameState,
+    actor: u8,
+    options: &[ActionKey],
+    priors: &[f32],
+    max_c: usize,
+    min_cand_prob: f32,
+    use_top2_strat: bool,
+    use_exact_dedup: bool,
+    per_bucket_k: usize,
+    data: &GameData,
+) -> (Vec<usize>, usize) {
     let n_opts = options.len();
     let (pool_ranked, dedup_removed) = if use_exact_dedup {
         dedup_build_options_exact(state, actor, options, priors, data)
@@ -546,24 +611,27 @@ pub fn select_v5_build_candidates(
             }
         }
     } else {
-        // Stock v4.3 per-bucket=1 stratification over `pool_ranked`
+        // Configurable per-bucket stratification (`per_bucket_k >= 1`) over `pool_ranked`
+        let k_per = per_bucket_k.max(1);
         let mut buckets: [Vec<usize>; N_BUILD_BUCKETS] = std::array::from_fn(|_| Vec::new());
         for &idx in &pool_ranked {
             buckets[act_build_bucket(&options[idx])].push(idx);
         }
-        let mut tier: SmallVec<[usize; N_BUILD_BUCKETS]> = SmallVec::new();
-        for b in &buckets {
-            if let Some(&first) = b.first() {
-                tier.push(first);
+        'rank_loop: for rank in 0..k_per {
+            let mut tier: SmallVec<[usize; N_BUILD_BUCKETS]> = SmallVec::new();
+            for b in &buckets {
+                if rank < b.len() {
+                    tier.push(b[rank]);
+                }
             }
-        }
-        tier.sort_by(|&a, &b| priors[b].total_cmp(&priors[a]).then_with(|| a.cmp(&b)));
-        for idx in tier {
-            if selected.len() >= max_c {
-                break;
-            }
-            if priors[idx] >= prob_floor {
-                selected.push(idx);
+            tier.sort_by(|&a, &b| priors[b].total_cmp(&priors[a]).then_with(|| a.cmp(&b)));
+            for idx in tier {
+                if selected.len() >= max_c {
+                    break 'rank_loop;
+                }
+                if priors[idx] >= prob_floor {
+                    selected.push(idx);
+                }
             }
         }
         if selected.len() < 2 {
@@ -769,5 +837,38 @@ mod tests {
         // v5 Top-2 + Strat with max_c=3 KEEPS BOTH top-2 Pavilions (0, 1) AND cross-bucket Kiosk (2)!
         let (v5_sel, _) = select_v5_build_candidates(&st, 0, &opts, &priors, 3, 0.008, true, true, data);
         assert_eq!(v5_sel, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn rt73_build_per_bucket_ge2_does_not_starve_high_prior_second_site() {
+        // Exact RT-73 reproduction:
+        // Bucket 0 (Pavilion) has global #1 (0.45) and global #2 (0.35), plus #7 (0.02);
+        // Buckets 1..4 have tiny priors [0.06, 0.05, 0.04, 0.03].
+        // With `max_total = 4`:
+        // - `per_bucket_k == 1` preserves exact legacy top-1-per-bucket order: [0, 2, 3, 4]
+        // - `per_bucket_k == 2` MUST select 0.35 (idx 1) at #2: [0, 1, 2, 3], while still capping bucket 0 at 2.
+        let opts = vec![
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Pavilion, size: 1, cells: 1 << 0 },
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Pavilion, size: 1, cells: 1 << 1 },
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Kiosk, size: 1, cells: 1 << 2 },
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Enclosure, size: 1, cells: 1 << 3 },
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Enclosure, size: 2, cells: 0b11 << 4 },
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Enclosure, size: 3, cells: 0b111 << 6 },
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Pavilion, size: 1, cells: 1 << 9 },
+        ];
+        let priors = vec![0.45f32, 0.35, 0.06, 0.05, 0.04, 0.03, 0.02];
+
+        let sel1 = stratified_build_candidates_prior_merged(&opts, &priors, 1, 4);
+        let sel1_legacy = stratified_build_candidates(&opts, &priors, 1, 4);
+        assert_eq!(sel1, vec![0, 2, 3, 4]);
+        assert_eq!(sel1, sel1_legacy, "per_bucket_k==1 must match legacy order bit-identically");
+
+        let sel2 = stratified_build_candidates_prior_merged(&opts, &priors, 2, 4);
+        assert_eq!(sel2, vec![0, 1, 2, 3]);
+
+        // Even if bucket 0 had a 3rd high-prior placement (0.30), per_bucket_k=2 caps bucket 0 at 2 sites!
+        let priors_cap = vec![0.45f32, 0.35, 0.06, 0.05, 0.04, 0.03, 0.30];
+        let sel2_cap = stratified_build_candidates_prior_merged(&opts, &priors_cap, 2, 4);
+        assert_eq!(sel2_cap, vec![0, 1, 2, 3]);
     }
 }

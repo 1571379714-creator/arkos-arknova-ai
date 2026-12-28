@@ -634,6 +634,8 @@ def build_strategic_postgame_analysis(
     all_player_stats: list[dict[str, Any]],
     rank_summary_fn: Callable[[float, int], tuple[float, float, float]],
     removed_indices: set[int] | None = None,
+    fallback_steps: int = 0,
+    fallback_model: str | None = None,
 ) -> dict[str, Any]:
     """Assemble full strategic review, OHLC win-rate K-line, insights, and legacy entries."""
     states: list[S.State] = room["states"]
@@ -673,9 +675,17 @@ def build_strategic_postgame_analysis(
             cur_break_round += 1
         break_round_at[si] = cur_break_round
 
-    # Compute before -> after win_pct for each evaluated decision (next decision's win_pct or terminal)
+    # Compute before -> after win_pct for each evaluated decision.
+    # RT-35: Prefer immediate post-action same-seat `val_after` (zero opponent-turn attribution)
+    # when provided; fall back to next decision's win_pct or terminal only when consecutive same-seat.
     for idx_e, item in enumerate(enriched):
-        next_win = enriched[idx_e + 1]["win_pct"] if idx_e + 1 < len(enriched) else final_win_pct
+        if item.get("val_after") is not None:
+            wp_after, _, _ = rank_summary_fn(float(item["val_after"]), n)
+            next_win = round(wp_after * 100.0, 2)
+        elif idx_e + 1 < len(enriched):
+            next_win = enriched[idx_e + 1]["win_pct"]
+        else:
+            next_win = final_win_pct
         item["win_after"] = round(next_win, 2)
         item["win_delta"] = round(next_win - item["win_pct"], 2)
 
@@ -1247,10 +1257,14 @@ def build_strategic_postgame_analysis(
         "verdict": verdict,
     }
 
+    fb_suffix = f" · 含 {fallback_steps} 步回退至 {fallback_model}" if fallback_steps > 0 and fallback_model else ""
     return {
         "player": seat,
         "name": player_name,
-        "method": f"Python PPO 赛后复盘（{policy_label} · 随回合胜率 K 线与战略诊断）",
+        "method": f"Python PPO 赛后复盘（{policy_label} · 0-sim 策略与公开盘面 V_obs 评估{fb_suffix}）",
+        "fallback": bool(fallback_steps > 0),
+        "fallbackSteps": int(fallback_steps),
+        "fallbackModel": fallback_model if fallback_steps > 0 else None,
         "summary": verdict,
         "decisions": n_dec,
         "unrated": unrated,

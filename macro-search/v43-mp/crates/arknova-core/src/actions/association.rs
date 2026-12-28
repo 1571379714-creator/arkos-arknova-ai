@@ -18,14 +18,10 @@ use smallvec::{smallvec, SmallVec};
 
 fn workers_needed(player: &Player, task: AssocTask) -> Option<u8> {
     let out = player.workers_out[task.idx()];
-    let max_out = if player.is_marine { 2 } else { 3 };
-    let need = if out == 0 {
-        1
-    } else if out < max_out {
-        2
-    } else {
+    if out >= 2 {
         return None;
-    };
+    }
+    let need = if out == 0 { 1 } else { 2 };
     if player.active_workers() >= need {
         Some(need)
     } else {
@@ -546,9 +542,16 @@ fn anything_possible(state: &GameState, frame: &Frame, data: &GameData) -> bool 
     else {
         return false;
     };
+    let player = &state.players[p as usize];
+    let can_extra_shift = side2
+        && state.is_marine()
+        && player.has_track_tile(BonusTile::ExtraShift1)
+        && player.workers_out.iter().any(|&w| w > 0)
+        && (remaining >= 2 || variant == 2);
     !task_options(state, p, remaining, used, side2, variant, data).is_empty()
         || can_donate(state, p, used, donated, side2, variant, data)
         || can_take_card(state, p, used, donated, side2, variant)
+        || can_extra_shift
 }
 
 pub fn feasible(state: &GameState, p: u8, strength: i32, data: &GameData) -> bool {

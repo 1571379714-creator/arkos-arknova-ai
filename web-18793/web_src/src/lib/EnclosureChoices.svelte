@@ -1,6 +1,7 @@
 <script lang="ts">
  import BuildingChoice from './BuildingChoice.svelte';
  import type {Player} from './types';
+ import {locale,t} from './i18n';
  export let buildings:Player['enclosures']=[];
  export let selected=0;
  export let mode:'expand'|'saw'='expand';
@@ -8,13 +9,13 @@
  export let onselect:(id:number)=>void=()=>{};
 </script>
 
-<div class="enclosure-choices" aria-label={mode==='expand'?'选择扩建饲养区':'选择削减饲养区'}>
+<div class="enclosure-choices" aria-label={mode==='expand'?t($locale,'选择扩建饲养区','Select Enclosure to Expand'):t($locale,'选择削减饲养区','Select Enclosure to Cut Down')}>
  {#each buildings as b}
   <div class="enclosure-option">
-   <BuildingChoice kind={b.kind} cells={b.cells} caption={`${b.id}号 · ${b.cells.length}格`} active={b.id===selected} {disabled} onclick={()=>onselect(b.id)}/>
-   <small>{mode==='expand'?`${b.cells.length} → ${b.cells.length+1}格`:'空标准饲养区'}<br/>{mode==='expand'?(b.animal?'已入住 · 扩建+2魅力':'未入住'):'每格返还2钱币'}</small>
+   <BuildingChoice kind={b.kind} cells={b.cells} caption={t($locale,`${b.id}号 · ${b.cells.length}格`,`#${b.id} · ${b.cells.length} hex`)} active={b.id===selected} {disabled} onclick={()=>onselect(b.id)}/>
+   <small>{mode==='expand'?t($locale,`${b.cells.length} → ${b.cells.length+1}格`,`${b.cells.length} -> ${b.cells.length+1} hex`):t($locale,'空标准饲养区','Empty Standard')}<br/>{mode==='expand'?(b.animal?t($locale,'已入住 · 扩建+2魅力','Occupied · +2 Appeal'):t($locale,'未入住','Empty')):t($locale,'每格返还2钱币','+2 Money / hex')}</small>
   </div>
- {:else}<p>没有符合条件的饲养区，可以跳过。</p>{/each}
+ {:else}<p>{t($locale,'没有符合条件的饲养区，可以跳过。','No eligible enclosures; you may skip.')}</p>{/each}
 </div>
 
 <style>

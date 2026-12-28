@@ -11,14 +11,8 @@ pub fn after_special_built(state: &mut GameState, p: u8, bldg_id: BldgId, data: 
     let kind = state.players[p as usize].zoo.buildings[bldg_id as usize].kind;
     let is_aq = kind.tank_limit().is_some();
     if is_aq {
-        let player = &mut state.players[p as usize];
-        let previously_built = player.aquarium_built
-            || player
-                .zoo
-                .buildings
-                .iter()
-                .any(|b| b.id != bldg_id && b.kind.tank_limit().is_some());
-        player.aquarium_built = true;
+        let previously_built = state.players[p as usize].aquarium_built;
+        state.players[p as usize].aquarium_built = true;
         if previously_built {
             return;
         }

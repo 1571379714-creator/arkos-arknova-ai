@@ -21,6 +21,13 @@ import torch
 from python.ppo.model_ppo import FastArkNovaPPONet, INC_AUX_DIM, _FRESH_HEAD_EMA_PREFIXES, align_pack_len
 from arknova.rl import encode
 
+# Exact Rust/PyO3 v20 additive suffix schema constants (100% backward-compatible when enc_v20=False).
+SET_EXTRA_V20 = 18
+MAP_DYN_V20 = 21
+OPT_NUMBERS_V20 = 34
+V20_GLOBAL_DIM = 70
+PUB_HISTORY_DIM = 128
+
 
 class PinnedStagingBuffer:
     """Caller-owned pre-allocated pinned CPU staging tensors written in-place by Rust `PpoVecEnv`.
@@ -38,21 +45,25 @@ class PinnedStagingBuffer:
         privileged: bool = True,
         option_cap: int | None = None,
         pin_memory: bool = True,
+        enc_v20: bool = False,
+        collect_history: bool = False,
     ):
         self.batch_cap = int(batch_cap)
         self.encoder_version = int(encoder_version)
         self.max_seats = int(max_seats)
         self.privileged = bool(privileged)
+        self.enc_v20 = bool(enc_v20)
+        self.collect_history = bool(collect_history)
         self.pin_memory = bool(pin_memory and torch.cuda.is_available())
 
         size = encode.sizes(max_seats=self.max_seats)
         self.n_scalars = int(size["scalars"])
         self.n_set_slots = int(size["sets"])  # 170 in 2p
-        self.se_dim = int(size["set_extra"]) + (5 if self.encoder_version >= 18 else 0)
-        self.cell_dim = int(encode.CELL_FEATURES) + (2 if self.encoder_version >= 18 else 0)
+        self.se_dim = SET_EXTRA_V20 if self.enc_v20 else (int(size["set_extra"]) + (5 if self.encoder_version >= 18 else 0))
+        self.cell_dim = MAP_DYN_V20 if self.enc_v20 else (int(encode.CELL_FEATURES) + (2 if self.encoder_version >= 18 else 0))
         self.priv_slots = int(sum(sl.stop - sl.start for sl in encode.PRIV_SLICES.values()))  # 38
         self.priv_scalars_dim = int(size["priv_scalars"])  # 21
-        self.opt_num_dim = int(size["option_numbers"])  # 15
+        self.opt_num_dim = OPT_NUMBERS_V20 if self.enc_v20 else int(size["option_numbers"])  # 34 (v20) / 15
 
         self.option_cap = int(option_cap if option_cap is not None else max(4096, self.batch_cap * 80))
 
@@ -80,6 +91,15 @@ class PinnedStagingBuffer:
             self.priv_sets = None
             self.priv_positions = None
             self.priv_scalars = None
+
+        if self.enc_v20:
+            self.v20_global: torch.Tensor | None = _alloc((self.batch_cap, V20_GLOBAL_DIM), torch.float32)
+        else:
+            self.v20_global = None
+        if self.collect_history:
+            self.pub_history: torch.Tensor | None = _alloc((self.batch_cap, PUB_HISTORY_DIM), torch.float32)
+        else:
+            self.pub_history = None
 
         self._alloc_options(self.option_cap)
         self._rebuild_numpy_views()
@@ -122,6 +142,10 @@ class PinnedStagingBuffer:
             d["priv_sets"] = self.priv_sets.numpy().reshape(-1)
             d["priv_positions"] = self.priv_positions.numpy().reshape(-1)
             d["priv_scalars"] = self.priv_scalars.numpy().reshape(-1)
+        if self.v20_global is not None:
+            d["v20_global"] = self.v20_global.numpy().reshape(-1)
+        if self.pub_history is not None:
+            d["pub_history"] = self.pub_history.numpy().reshape(-1)
         self.rust_dict = d
 
     def ensure_option_cap(self, needed: int) -> None:
@@ -156,6 +180,10 @@ class PinnedStagingBuffer:
             "maps_dyn": self.maps_dyn[:n].to(device, non_blocking=nb),
             "maps_bid": self.maps_bid[:n].to(device, non_blocking=nb),
         }
+        if self.v20_global is not None:
+            out["v20_global"] = self.v20_global[:n].to(device, non_blocking=nb)
+        if self.pub_history is not None:
+            out["pub_history"] = self.pub_history[:n].to(device, non_blocking=nb)
         if include_priv and self.privileged and self.priv_sets is not None:
             assert self.priv_positions is not None and self.priv_scalars is not None
             out["priv_sets"] = self.priv_sets[:n].to(device, non_blocking=nb)
@@ -193,6 +221,10 @@ class GpuStagingBuffer:
         opt_cap: int | None = None,
         pack_len_align: int = 16,
         extras_dtype: torch.dtype | None = None,
+        enc_v20: bool = False,
+        v20_global_dim: int = V20_GLOBAL_DIM,
+        collect_history: bool = False,
+        pub_history_dim: int = PUB_HISTORY_DIM,
     ):
         self.batch_cap = int(batch_cap)
         self.device = device
@@ -200,6 +232,10 @@ class GpuStagingBuffer:
         self.max_seats = int(max_seats)
         self.privileged = bool(privileged)
         self.include_options = bool(include_options)
+        self.enc_v20 = bool(enc_v20)
+        self.v20_global_dim = int(v20_global_dim)
+        self.collect_history = bool(collect_history)
+        self.pub_history_dim = int(pub_history_dim)
         self.pack_len_align = max(1, int(pack_len_align))
         self.extras_dtype = (
             extras_dtype
@@ -211,11 +247,11 @@ class GpuStagingBuffer:
         self.n_scalars = int(size["scalars"])
         self.n_set_slices = len(encode.set_slices(self.max_seats))
         self.n_set_slots = int(size["sets"])
-        self.se_dim = int(size["set_extra"]) + (5 if self.encoder_version >= 18 else 0)
-        self.cell_dim = int(encode.CELL_FEATURES) + (2 if self.encoder_version >= 18 else 0)
+        self.se_dim = SET_EXTRA_V20 if self.enc_v20 else (int(size["set_extra"]) + (5 if self.encoder_version >= 18 else 0))
+        self.cell_dim = MAP_DYN_V20 if self.enc_v20 else (int(encode.CELL_FEATURES) + (2 if self.encoder_version >= 18 else 0))
         self.priv_slots = int(sum(sl.stop - sl.start for sl in encode.PRIV_SLICES.values()))
         self.priv_scalars_dim = int(size["priv_scalars"])
-        self.opt_num_dim = int(size["option_numbers"])
+        self.opt_num_dim = OPT_NUMBERS_V20 if self.enc_v20 else int(size["option_numbers"])
         self.l_store = min(self.n_set_slots, max(16, align_pack_len(int(l_store), self.pack_len_align, self.n_set_slots)))
 
         d = self.device
@@ -236,6 +272,20 @@ class GpuStagingBuffer:
             self.priv_sets = None
             self.priv_positions = None
             self.priv_scalars = None
+
+        use_pin = d.type == "cuda" and torch.cuda.is_available()
+        if self.enc_v20:
+            self.v20_global: torch.Tensor | None = torch.empty((self.batch_cap, self.v20_global_dim), dtype=torch.float32, device=d)
+            self._pin_v20_global: torch.Tensor | None = torch.empty((self.batch_cap, self.v20_global_dim), dtype=torch.float32, pin_memory=use_pin)
+        else:
+            self.v20_global = None
+            self._pin_v20_global = None
+        if self.collect_history:
+            self.pub_history: torch.Tensor | None = torch.empty((self.batch_cap, self.pub_history_dim), dtype=torch.float32, device=d)
+            self._pin_pub_history: torch.Tensor | None = torch.empty((self.batch_cap, self.pub_history_dim), dtype=torch.float32, pin_memory=use_pin)
+        else:
+            self.pub_history = None
+            self._pin_pub_history = None
 
         self.counts = torch.empty((self.batch_cap,), dtype=torch.int32, device=d)
         self.opt_cap = 0
@@ -282,6 +332,8 @@ class GpuStagingBuffer:
         pack_len: int,
         include_priv: bool = True,
         include_options: bool = True,
+        v20_global_np: np.ndarray | None = None,
+        pub_history_np: np.ndarray | None = None,
     ) -> tuple[dict[str, torch.Tensor], int]:
         if n > self.batch_cap:
             raise RuntimeError(f"GpuStagingBuffer batch overflow: n={n} > batch_cap={self.batch_cap}")
@@ -330,6 +382,22 @@ class GpuStagingBuffer:
             view["priv_sets"] = self.priv_sets[:n]
             view["priv_positions"] = self.priv_positions[:n]
             view["priv_scalars"] = self.priv_scalars[:n]
+        if v20_global_np is not None and self.v20_global is not None:
+            arr_v20 = np.asarray(v20_global_np, dtype=np.float32).reshape(n, self.v20_global_dim)
+            if self._pin_v20_global is not None and nb:
+                np.copyto(self._pin_v20_global.numpy()[:n], arr_v20)
+                self.v20_global[:n].copy_(self._pin_v20_global[:n], non_blocking=True)
+            else:
+                self.v20_global[:n].copy_(torch.from_numpy(np.ascontiguousarray(arr_v20)))
+            view["v20_global"] = self.v20_global[:n]
+        if pub_history_np is not None and self.pub_history is not None:
+            arr_ph = np.asarray(pub_history_np, dtype=np.float32).reshape(n, self.pub_history_dim)
+            if self._pin_pub_history is not None and nb:
+                np.copyto(self._pin_pub_history.numpy()[:n], arr_ph)
+                self.pub_history[:n].copy_(self._pin_pub_history[:n], non_blocking=True)
+            else:
+                self.pub_history[:n].copy_(torch.from_numpy(np.ascontiguousarray(arr_ph)))
+            view["pub_history"] = self.pub_history[:n]
         if include_options:
             if not self.include_options:
                 raise RuntimeError("GpuStagingBuffer initialized with include_options=False")
@@ -384,7 +452,10 @@ class GpuRolloutBuffer:
         has_w2_1w: bool = False,
         has_upg_explore: bool = False,
         collect_history: bool = False,
-        pub_history_dim: int = 128,
+        pub_history_dim: int = PUB_HISTORY_DIM,
+        enc_v20: bool = False,
+        collect_v20: bool = False,
+        v20_global_dim: int = V20_GLOBAL_DIM,
     ):
         self.max_steps = int(max_steps)
         self.device = device
@@ -397,6 +468,9 @@ class GpuRolloutBuffer:
         self.has_upg_explore = bool(has_upg_explore)
         self.collect_history = bool(collect_history)
         self.pub_history_dim = int(pub_history_dim)
+        self.enc_v20 = bool(enc_v20 or collect_v20)
+        self.collect_v20 = bool(collect_v20 or enc_v20)
+        self.v20_global_dim = int(v20_global_dim)
         self.extras_dtype = (
             extras_dtype
             if extras_dtype is not None
@@ -407,11 +481,11 @@ class GpuRolloutBuffer:
         self.n_scalars = int(size["scalars"])
         self.n_set_slices = len(encode.set_slices(self.max_seats))
         self.n_set_slots = int(size["sets"])
-        self.se_dim = int(size["set_extra"]) + (5 if self.encoder_version >= 18 else 0)
-        self.cell_dim = int(encode.CELL_FEATURES) + (2 if self.encoder_version >= 18 else 0)
+        self.se_dim = SET_EXTRA_V20 if self.enc_v20 else (int(size["set_extra"]) + (5 if self.encoder_version >= 18 else 0))
+        self.cell_dim = MAP_DYN_V20 if self.enc_v20 else (int(encode.CELL_FEATURES) + (2 if self.encoder_version >= 18 else 0))
         self.priv_slots = int(sum(sl.stop - sl.start for sl in encode.PRIV_SLICES.values()))
         self.priv_scalars_dim = int(size["priv_scalars"])
-        self.opt_num_dim = int(size["option_numbers"])
+        self.opt_num_dim = OPT_NUMBERS_V20 if self.enc_v20 else int(size["option_numbers"])
         self.l_store = min(self.n_set_slots, max(16, int(l_store)))
         self.opt_cap = int(opt_cap if opt_cap is not None else max(65536, self.max_steps * 22))
 
@@ -458,6 +532,12 @@ class GpuRolloutBuffer:
         else:
             self._inc_aux_tgt_buf = None
             self._inc_aux_wt_buf = None
+        if self.collect_v20:
+            self.v20_global: torch.Tensor | None = torch.empty(
+                (self.max_steps, self.v20_global_dim), dtype=torch.float32, device=device
+            )
+        else:
+            self.v20_global = None
         if self.collect_history:
             self._pub_history_buf: torch.Tensor | None = torch.empty(
                 (self.max_steps, self.pub_history_dim), dtype=torch.float32, device=device
@@ -501,6 +581,12 @@ class GpuRolloutBuffer:
         else:
             self._pin_inc_aux_tgt = None
             self._pin_inc_aux_wt = None
+        if self.collect_v20:
+            self._pin_v20_global: torch.Tensor | None = _alloc_pin(
+                (self.max_steps, self.v20_global_dim), torch.float32
+            )
+        else:
+            self._pin_v20_global = None
         if self.collect_history:
             self._pin_pub_history: torch.Tensor | None = _alloc_pin(
                 (self.max_steps, self.pub_history_dim), torch.float32
@@ -648,6 +734,8 @@ class GpuRolloutBuffer:
         self.inc_aux_weights_gpu: torch.Tensor | None = None
         self.pub_history_gpu: torch.Tensor | None = None
         self.opp_next_turn_action_gpu: torch.Tensor | None = None
+        self._v20_global_staged = False
+        self._pub_history_staged = False
         if self.step_break_occ_cpu is not None:
             self.step_break_occ_cpu.fill(0)
             assert self.step_first_break_inc_cpu is not None and self.step_total_break_inc_cpu is not None
@@ -677,6 +765,8 @@ class GpuRolloutBuffer:
         n: int,
         m: int,
         pack_len: int,
+        v20_global_np: np.ndarray | None = None,
+        pub_history_np: np.ndarray | None = None,
     ) -> tuple[int, int, dict[str, torch.Tensor]]:
         """Direct zero-alloc async PCIe DMA from pinned staging buffer straight into VRAM rollout slot!
 
@@ -746,6 +836,24 @@ class GpuRolloutBuffer:
             view["priv_sets"] = self.priv_sets[s0:s1]
             view["priv_positions"] = self.priv_positions[s0:s1]
             view["priv_scalars"] = self.priv_scalars[s0:s1]
+        if v20_global_np is not None and self.v20_global is not None:
+            arr_v20 = np.asarray(v20_global_np, dtype=np.float32).reshape(n, self.v20_global_dim)
+            if self._pin_v20_global is not None and nb:
+                np.copyto(self._pin_v20_global.numpy()[s0:s1], arr_v20)
+                self.v20_global[s0:s1].copy_(self._pin_v20_global[s0:s1], non_blocking=True)
+            else:
+                self.v20_global[s0:s1].copy_(torch.from_numpy(np.ascontiguousarray(arr_v20)))
+            view["v20_global"] = self.v20_global[s0:s1]
+            self._v20_global_staged = True
+        if pub_history_np is not None and self._pub_history_buf is not None:
+            arr_ph = np.asarray(pub_history_np, dtype=np.float32).reshape(n, self.pub_history_dim)
+            if self._pin_pub_history is not None and nb:
+                np.copyto(self._pin_pub_history.numpy()[s0:s1], arr_ph)
+                self._pub_history_buf[s0:s1].copy_(self._pin_pub_history[s0:s1], non_blocking=True)
+            else:
+                self._pub_history_buf[s0:s1].copy_(torch.from_numpy(np.ascontiguousarray(arr_ph)))
+            view["pub_history"] = self._pub_history_buf[s0:s1]
+            self._pub_history_staged = True
 
         self.option_words[m0:m1].copy_(l_buf.option_words[:m], non_blocking=nb)
         self.option_cards[m0:m1].copy_(l_buf.option_cards[:m], non_blocking=nb)
@@ -950,7 +1058,9 @@ class GpuRolloutBuffer:
             else:
                 self.inc_aux_targets_gpu = None
                 self.inc_aux_weights_gpu = None
-            if (
+            if self._pub_history_staged and self._pub_history_buf is not None:
+                self.pub_history_gpu = self._pub_history_buf[:n]
+            elif (
                 pub_history is not None
                 and self._pub_history_buf is not None
                 and self._pin_pub_history is not None
@@ -1007,7 +1117,9 @@ class GpuRolloutBuffer:
             else:
                 self.inc_aux_targets_gpu = None
                 self.inc_aux_weights_gpu = None
-            if pub_history is not None and self._pub_history_buf is not None:
+            if self._pub_history_staged and self._pub_history_buf is not None:
+                self.pub_history_gpu = self._pub_history_buf[:n]
+            elif pub_history is not None and self._pub_history_buf is not None:
                 self._pub_history_buf[:n].copy_(torch.from_numpy(np.asarray(pub_history, dtype=np.float32)))
                 self.pub_history_gpu = self._pub_history_buf[:n]
             else:
@@ -1066,6 +1178,8 @@ class GpuRolloutBuffer:
         if self.inc_aux_targets_gpu is not None and self.inc_aux_weights_gpu is not None:
             targets["inc_aux_targets"] = self.inc_aux_targets_gpu.index_select(0, idx_g)
             targets["inc_aux_weights"] = self.inc_aux_weights_gpu.index_select(0, idx_g)
+        if self.v20_global is not None and self._v20_global_staged:
+            batch["v20_global"] = self.v20_global.index_select(0, idx_g)
         if self.pub_history_gpu is not None:
             batch["pub_history"] = self.pub_history_gpu.index_select(0, idx_g)
         if self.opp_next_turn_action_gpu is not None:
@@ -1265,13 +1379,28 @@ class StratifiedPFSPLeague:
                 self.recent.pop(0)
         return snap.snap_id
 
-    def record_vs_active(self, learner_wins: float, n_games: int) -> None:
-        if self.active_snap is None or n_games <= 0:
+    def _record_vs_snap_obj(self, snap: _LeagueSnapshot, learner_wins: float, n_games: int) -> None:
+        if n_games <= 0:
             return
         wr_batch = float(learner_wins) / float(n_games)
         alpha = min(0.25, float(n_games) / float(n_games + 20))
-        self.active_snap.ewma_wr = (1.0 - alpha) * self.active_snap.ewma_wr + alpha * wr_batch
-        self.active_snap.games_played += int(n_games)
+        snap.ewma_wr = (1.0 - alpha) * snap.ewma_wr + alpha * wr_batch
+        snap.games_played += int(n_games)
+
+    def record_vs_snap(self, snap_id: int, learner_wins: float, n_games: int) -> bool:
+        """Attribute completed games to the exact `snap_id` that played them (survives rotations!)."""
+        if n_games <= 0 or snap_id <= 0:
+            return False
+        for s in self._all_snaps():
+            if int(s.snap_id) == int(snap_id):
+                self._record_vs_snap_obj(s, learner_wins, n_games)
+                return True
+        return False
+
+    def record_vs_active(self, learner_wins: float, n_games: int) -> None:
+        if self.active_snap is None or n_games <= 0:
+            return
+        self._record_vs_snap_obj(self.active_snap, learner_wins, n_games)
 
     @property
     def active_is_dominated(self) -> bool:
@@ -1286,26 +1415,42 @@ class StratifiedPFSPLeague:
         snaps = self._all_snaps()
         if not snaps:
             return None
-        weights = []
-        for s in snaps:
-            wr = min(0.95, max(0.05, s.ewma_wr))
-            # Zero-weight dominated stale snapshots (>92% WR over >=32 games) so archive never feeds stomp games (#69)!
-            if s.ewma_wr > 0.92 and s.games_played >= 32:
-                w = 0.0
-            else:
-                w = (1.0 - wr) ** self.pfsp_power
-                if wr > 0.85 and s.games_played >= 16:
-                    w *= 0.15
-                w = max(1e-4, w)
-            weights.append(w)
-        probs = np.asarray(weights, dtype=np.float64)
-        if probs.sum() <= 0.0:
-            # All snapshots dominated -> pick the newest (strongest) snapshot!
-            probs = np.zeros(len(snaps), dtype=np.float64)
-            probs[-1] = 1.0
+        # RT-10 anti-starvation guarantee: prioritize unplayed snapshots (`games_played == 0`,
+        # milestones first) so EVERY milestone & recent snapshot gets calibrated on real games!
+        unplayed = [s for s in snaps if s.games_played == 0 and s is not self.active_snap]
+        if not unplayed:
+            unplayed = [s for s in snaps if s.games_played == 0]
+        if unplayed:
+            unplayed_mile = [s for s in unplayed if s.is_milestone]
+            pool_u = unplayed_mile if unplayed_mile else unplayed
+            chosen = pool_u[int(self.rng.integers(0, len(pool_u)))]
         else:
-            probs /= probs.sum()
-        chosen = snaps[int(self.rng.choice(len(snaps), p=probs))]
+            weights = []
+            for s in snaps:
+                wr = min(0.95, max(0.05, s.ewma_wr))
+                # Zero-weight dominated stale snapshots (>92% WR over >=32 games) so archive never feeds stomp games (#69)!
+                if s.ewma_wr > 0.92 and s.games_played >= 32:
+                    w = 0.0
+                else:
+                    w = (1.0 - wr) ** self.pfsp_power + 0.05 / math.sqrt(1.0 + float(s.games_played))
+                    if wr > 0.85 and s.games_played >= 16:
+                        w *= 0.15
+                    w = max(1e-4, w)
+                weights.append(w)
+            probs = np.asarray(weights, dtype=np.float64)
+            # Downweight immediate repeat of `active_snap` when >=2 non-dominated opponents exist
+            if self.active_snap is not None and int((probs > 0.0).sum()) >= 2:
+                for idx_s, s in enumerate(snaps):
+                    if s is self.active_snap:
+                        probs[idx_s] *= 0.25
+                        break
+            if probs.sum() <= 0.0:
+                # All snapshots dominated -> pick the newest (strongest) snapshot!
+                probs = np.zeros(len(snaps), dtype=np.float64)
+                probs[-1] = 1.0
+            else:
+                probs /= probs.sum()
+            chosen = snaps[int(self.rng.choice(len(snaps), p=probs))]
         self.active_snap = chosen
         msd = opp_model.state_dict()
         for k, dst in msd.items():

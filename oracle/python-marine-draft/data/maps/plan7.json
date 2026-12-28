@@ -154,7 +154,7 @@
  "tokens": [
   [
    [
-    "card",
+    "snap",
     1
    ],
    true
@@ -175,7 +175,8 @@
   ],
   [
    [
-    "animal_silhouette_2_UNKNOWN"
+    "pouch",
+    2
    ],
    true
   ],

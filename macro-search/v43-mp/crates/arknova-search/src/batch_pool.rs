@@ -297,6 +297,7 @@ impl GumbelBatchPool {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: self.v18_housing,
+            euclid_rel_seat: false,
         };
         let mut items: Vec<(&GameState, &[ActionKey])> = Vec::with_capacity(self.slots.len());
         self.last_counts.clear();

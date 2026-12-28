@@ -103,10 +103,31 @@ func (r *Room) undoStatus(who int) UndoStatus {
 		if r.pyWorker == nil || r.State == nil || who < 0 || who >= len(r.State.Players) {
 			return UndoStatus{CanUndo: false, CanRestart: false, Reason: "当前没有可撤回的操作"}
 		}
+		curSeq := len(r.Events)
+		curGen := r.pyWorker.Gen()
+		if curGen != 0 && r.pyBuiltGen == curGen && r.undoCacheSeq == curSeq && r.undoCache != nil {
+			if cached, ok := r.undoCache[who]; ok {
+				return cached
+			}
+		}
+		if err := r.ensurePyRoomLocked(r.pyWorker); err != nil {
+			return UndoStatus{CanUndo: false, CanRestart: false, Reason: err.Error()}
+		}
+		genBefore := r.pyWorker.Gen()
 		st, err := r.pyWorker.UndoStatus(r.Code, who)
+		if shouldAutoRebuildAndRetry(r.pyWorker, genBefore, err) {
+			if rerr := r.ensurePyRoomLocked(r.pyWorker); rerr == nil {
+				st, err = r.pyWorker.UndoStatus(r.Code, who)
+			}
+		}
 		if err != nil {
 			return UndoStatus{CanUndo: false, CanRestart: false, Reason: err.Error()}
 		}
+		if r.undoCacheSeq != curSeq || r.undoCache == nil {
+			r.undoCacheSeq = curSeq
+			r.undoCache = map[int]UndoStatus{}
+		}
+		r.undoCache[who] = st
 		return st
 	}
 	step, start, objective, reason := r.targets(who)

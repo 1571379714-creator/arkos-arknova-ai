@@ -8,6 +8,9 @@ export const materialIcons:Record<string,MaterialIcon>={
  africa:badge(0,2),americas:badge(1,2),asia:badge(2,2),australia:badge(3,2),europe:badge(4,2),
  primate:badge(0,4),bear:badge(2,4),bird:badge(3,4),predator:badge(4,4),herbivore:badge(0,5),reptile:badge(1,5),pet:badge(2,5),prehistoric:badge(3,5),
  rock:badge(1,6),water:badge(2,6),science:badge(3,3),sea_animal:badge(4,6),partner:badge(1,3),university:badge(3,6),upgrade:badge(4,3),
+ animal_size_2:badge(0,6,false),animal_size_4:badge(4,5,false),
+ all_animals:icon(1419,26,136,93),all_continents:icon(1110,507,136,93),release_animal:icon(150,496,116,117),
+ size_card_2:icon(1339,369,85,116),size_card_3:icon(1433,369,85,116),size_card_4:icon(1528,369,85,116),
  animals_i:badge(0,0),animals_ii:badge(1,0),build_i:badge(2,0),build_ii:badge(3,0),cards_i:badge(4,0),cards_ii:badge(0,1),sponsors_i:badge(1,1),sponsors_ii:badge(2,1),association_i:badge(3,1),association_ii:badge(4,1),
  animals:icon(280,234,118,118),worker:icon(408,234,118,118),association:icon(408,234,118,118),build:icon(536,234,118,118),cards:icon(664,234,118,118),sponsors:icon(792,234,118,118),
  // The atlas money crop is only a blank number background. A standalone

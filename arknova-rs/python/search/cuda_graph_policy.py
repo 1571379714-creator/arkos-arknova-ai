@@ -189,11 +189,11 @@ class CudaGraphPolicyRunner:
             "value_compiled_buckets": sorted(
                 {
                     (
-                        int(k[0]),
-                        int(k[1]),
-                        k[2],
-                        int(k[8]),
-                        bool(k[9]),
+                        int(k[0]),   # b_pad
+                        int(k[1]),   # pk_pad
+                        k[2],        # cur_fb
+                        int(k[8]),   # max_seats
+                        bool(k[11]), # obs_only (RT-79: k[9] is v20_g_dim, k[10] is pub_h_dim!)
                         bool(k[-2]) if len(k) > 15 else False,
                         bool(k[-1]) if len(k) > 14 else False,
                     )
@@ -220,7 +220,10 @@ class CudaGraphPolicyRunner:
             cards, card_tok, inputs, actor_cells, p_opt_slots, moe_gates = self.model._encode_state_full(
                 sbuf, pack_len=pk_pad
             )
-            state = self.model._run_policy_trunk(inputs, moe_gates)
+            if getattr(self.model, "pol_v20_side", None) is not None:
+                state = self.model._run_policy_trunk(inputs, moe_gates, batch=sbuf)
+            else:
+                state = self.model._run_policy_trunk(inputs, moe_gates)
         else:
             cards, card_tok, inputs, actor_cells, p_opt_slots = self.model._encode_state(
                 sbuf, pack_len=pk_pad
@@ -245,7 +248,11 @@ class CudaGraphPolicyRunner:
         eff_vsearch = _resolve_effective_vsearch(self.model, use_vsearch, obs_only)
         cards, _card_tok, inputs, _actor_cells, _ = self.model._encode_state(sbuf, pack_len=pk_pad)
         if obs_only:
-            o_state = self.model.obs_value_trunk(inputs)
+            # RT-67: Always route through `_run_obs_value_trunk(inputs, batch=sbuf)` so `obs_val_v20_side` is active!
+            if hasattr(self.model, "_run_obs_value_trunk"):
+                o_state = self.model._run_obs_value_trunk(inputs, batch=sbuf)
+            else:
+                o_state = self.model.obs_value_trunk(inputs)
             v_win, v_mgn = self.model.value_from_logits(
                 self.model.obs_val_head(o_state), self.model.obs_mgn_head(o_state), batch=sbuf
             )
@@ -260,7 +267,7 @@ class CudaGraphPolicyRunner:
             )
             return v_win, v_mgn, aux_inc, None
 
-        v_state = self.model._encode_value_state(sbuf, cards, inputs)
+        v_state = self.model._encode_value_state(sbuf, cards, inputs, use_vsearch=eff_vsearch)
         if hasattr(self.model, "eval_world_value_heads"):
             v_win, v_mgn = self.model.eval_world_value_heads(
                 v_state, batch=sbuf, use_vsearch=eff_vsearch, apply_vrank=eff_vrank
@@ -307,6 +314,13 @@ class CudaGraphPolicyRunner:
             dst[:b].copy_(src)
             if b < b_pad:
                 dst[b:b_pad].copy_(src[0:1].expand(b_pad - b, *src.shape[1:]))
+        for k in ("v20_global", "pub_history"):
+            if k in sbuf:
+                src = tbatch[k][:b]
+                dst = sbuf[k]
+                dst[:b].copy_(src)
+                if b < b_pad:
+                    dst[b:b_pad].copy_(src[0:1].expand(b_pad - b, *src.shape[1:]))
 
         # 2. Packed card tensors: copy [:b, :pk], replicate row 0 into [b:b_pad, :pk],
         #    and fill tail columns [:, pk:pk_pad] with exact zero / pad_slot_kind sentinels.
@@ -363,7 +377,7 @@ class CudaGraphPolicyRunner:
         max_seats = int(tbatch["maps_dyn"].shape[1])
         n_cells = int(tbatch["maps_dyn"].shape[2])
         cell_dim = int(tbatch["maps_dyn"].shape[3])
-        return {
+        sbuf: dict[str, torch.Tensor] = {
             "scalars": torch.zeros((b_pad, n_scalars), dtype=tbatch["scalars"].dtype, device=device),
             "context": torch.zeros((b_pad, 2), dtype=tbatch["context"].dtype, device=device),
             "packed_card_ids": torch.zeros(
@@ -385,6 +399,12 @@ class CudaGraphPolicyRunner:
                 (b_pad, max_seats), dtype=tbatch["maps_bid"].dtype, device=device
             ),
         }
+        for k in ("v20_global", "pub_history"):
+            if k in tbatch:
+                sbuf[k] = torch.zeros(
+                    (b_pad, int(tbatch[k].shape[1])), dtype=tbatch[k].dtype, device=device
+                )
+        return sbuf
 
     def _get_pool_and_stream(self, device: torch.device) -> tuple[Any, torch.cuda.Stream]:
         dev_idx = device.index if device.index is not None else torch.cuda.current_device()
@@ -586,6 +606,8 @@ class CudaGraphPolicyRunner:
             bool(torch.backends.cuda.matmul.allow_tf32),
             bool(torch.backends.cudnn.allow_tf32),
         )
+        v20_g_dim = int(tbatch["v20_global"].shape[1]) if "v20_global" in tbatch else 0
+        pub_h_dim = int(tbatch["pub_history"].shape[1]) if "pub_history" in tbatch else 0
         key = (
             b_pad,
             pk_pad,
@@ -596,6 +618,8 @@ class CudaGraphPolicyRunner:
             int(tbatch["maps_dyn"].shape[3]),
             int(tbatch["scalars"].shape[1]),
             int(tbatch["maps_dyn"].shape[1]),
+            v20_g_dim,
+            pub_h_dim,
         )
         try:
             with torch.inference_mode(False), torch.no_grad():
@@ -662,6 +686,8 @@ class CudaGraphPolicyRunner:
         )
         priv_slots = int(tbatch["priv_sets"].shape[1]) if include_priv else 0
         priv_sc_dim = int(tbatch["priv_scalars"].shape[1]) if include_priv else 0
+        v20_g_dim = int(tbatch["v20_global"].shape[1]) if "v20_global" in tbatch else 0
+        pub_h_dim = int(tbatch["pub_history"].shape[1]) if "pub_history" in tbatch else 0
         eff_vsearch = _resolve_effective_vsearch(self.model, use_vsearch, obs_only)
         eff_vrank = _resolve_effective_vrank(self.model, apply_vrank, obs_only)
         return (
@@ -674,6 +700,8 @@ class CudaGraphPolicyRunner:
             int(tbatch["maps_dyn"].shape[3]),
             int(tbatch["scalars"].shape[1]),
             int(tbatch["maps_dyn"].shape[1]),
+            v20_g_dim,
+            pub_h_dim,
             bool(obs_only),
             bool(return_inc_aux),
             bool(return_aux_binary),
@@ -888,7 +916,10 @@ class CudaGraphPolicyRunner:
                 cards, card_tok, inputs, actor_cells, p_opt_slots, moe_gates = self.model._encode_state_full(
                     tbatch, pack_len=pack_len
                 )
-                state = self.model._run_policy_trunk(inputs, moe_gates)
+                if getattr(self.model, "pol_v20_side", None) is not None:
+                    state = self.model._run_policy_trunk(inputs, moe_gates, batch=tbatch)
+                else:
+                    state = self.model._run_policy_trunk(inputs, moe_gates)
             else:
                 cards, card_tok, inputs, actor_cells, p_opt_slots = self.model._encode_state(
                     tbatch, pack_len=pack_len
@@ -900,12 +931,16 @@ class CudaGraphPolicyRunner:
                 tbatch, cards, card_tok, state, actor_cells, p_opt_slots, return_entropy=False
             )
             if obs_only:
-                o_state = self.model.obs_value_trunk(inputs)
+                # RT-67: Always route through `_run_obs_value_trunk(inputs, batch=tbatch)` so `obs_val_v20_side` is active!
+                if hasattr(self.model, "_run_obs_value_trunk"):
+                    o_state = self.model._run_obs_value_trunk(inputs, batch=tbatch)
+                else:
+                    o_state = self.model.obs_value_trunk(inputs)
                 v_win, v_mgn = self.model.value_from_logits(
                     self.model.obs_val_head(o_state), self.model.obs_mgn_head(o_state), batch=tbatch
                 )
             else:
-                v_state = self.model._encode_value_state(tbatch, cards, inputs)
+                v_state = self.model._encode_value_state(tbatch, cards, inputs, use_vsearch=eff_vsearch)
                 if hasattr(self.model, "eval_world_value_heads"):
                     v_win, v_mgn = self.model.eval_world_value_heads(
                         v_state, batch=tbatch, use_vsearch=eff_vsearch, apply_vrank=eff_vrank

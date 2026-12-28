@@ -120,7 +120,7 @@ MAPS = {
         "last_worker": [("conservation", 2)],
         # Left-edge tokens, top to bottom: (effects, repeats every break).
         "tokens": [
-            ([("card", 1)], True), ([("enclosure", 2)], True), ([("money", 5)], True),
+            ([("snap", 1)], True), ([("enclosure", 2)], True), ([("money", 5)], True),
             ([("conservation", 1)], True),
             ([("worker", 1)], False), ([("money", 12)], False), ([("xtoken", 3)], False),
         ],

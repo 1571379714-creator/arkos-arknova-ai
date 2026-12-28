@@ -6,6 +6,7 @@
  import CardArt from './CardArt.svelte';
  import ReferenceArtwork from './ReferenceArtwork.svelte';
  import GameIcon from './GameIcon.svelte';
+ import {locale,t,cardNameL,abilityNameL} from './i18n';
  export let cards:ReferenceCard[]=[];
  export let options:string[]=[];
  export let selected='';
@@ -14,12 +15,12 @@
  export let onchoose:(key:string)=>void=()=>{};
  $: available=cards.filter(c=>options.some(key=>key.startsWith(c.id+':')));
 </script>
-<div class="copy-abilities" aria-label="共生能力选择">
+<div class="copy-abilities" aria-label={t($locale,'共生能力选择','Symbiosis Ability Choice')}>
  {#each available as card}
   <section class:chosen={selected===card.id} use:cardHover={card}>
-   <div class="copy-heading"><div class="copy-art"><ReferenceArtwork {card}><CardArt name={card.nameEn} tags={card.tags} kind={card.kind}/></ReferenceArtwork></div><strong>{card.name}<small>{card.id}</small></strong></div>
+   <div class="copy-heading"><div class="copy-art"><ReferenceArtwork {card}><CardArt name={card.nameEn} tags={card.tags} kind={card.kind}/></ReferenceArtwork></div><strong>{cardNameL(card,$locale)}<small>{card.id}</small></strong></div>
    <div class="copy-options">{#each effectiveAbilities(card,peaceful) as ability,index}{#if options.includes(`${card.id}:${index}`)}
-    <button disabled={disabled} aria-label={`复制 ${card.id} ${abilityNames[ability.type]||ability.type}`} on:click={()=>onchoose(`${card.id}:${index}`)}><GameIcon kind="animals" size={21}/><span>{abilityNames[ability.type]||ability.type}{ability.value?' '+ability.value:''}</span></button>
+    <button disabled={disabled} aria-label={t($locale,`复制 ${card.id} ${abilityNames[ability.type]||ability.type}`,`Copy ${card.id} ${abilityNameL(ability.type,'en')}`)} on:click={()=>onchoose(`${card.id}:${index}`)}><GameIcon kind="animals" size={21}/><span>{abilityNameL(ability.type,$locale)}{ability.value?' '+ability.value:''}</span></button>
    {/if}{/each}</div>
   </section>
  {/each}

@@ -77,6 +77,7 @@ def _build_go_backend(web18793: Path) -> Path:
         str((go_dir / "internal" / "server" / "undo.go").resolve()): str((ov_dir / "server_undo.go").resolve()),
         str((go_dir / "internal" / "server" / "training.go").resolve()): str((ov_dir / "server_training.go").resolve()),
         str((go_dir / "internal" / "server" / "match_statistics.go").resolve()): str((ov_dir / "server_match_statistics.go").resolve()),
+        str((go_dir / "internal" / "server" / "selfplay.go").resolve()): str((ov_dir / "server_selfplay.go").resolve()),
     }
     portable_overlay = bin_dir / "overlay.local.json"
     portable_overlay.write_text(json.dumps({"Replace": mapping}, indent=2), encoding="utf-8")
@@ -95,7 +96,7 @@ def _build_frontend(web18793: Path) -> Path:
     build_dir = web18793 / "web_build"
     wasm_static = REPO_ROOT / "web-wasm" / "static"
     dst_static = web_src / "static"
-    for sub in ("reference-cards", "reference-materials"):
+    for sub in ("reference-cards", "reference-materials", "card-images"):
         if (wasm_static / sub).is_dir() and not (dst_static / sub).exists():
             shutil.copytree(wasm_static / sub, dst_static / sub)
 

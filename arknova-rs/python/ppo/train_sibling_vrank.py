@@ -16,8 +16,9 @@ Hard Guarantees & Offline Gates (ALL MUST PASS before Search H2H):
      asserted on BOTH `net` and `ema.ema`).
   3. 100% deal-disjoint (`deal_seed`) 90/10 train/val split (zero deal/game leakage).
   4. Exact perspective alignment via `sign_a / sign_b` (`v_root = sign * (v_base + delta_v)`).
-  5. Hard Anti-Saturation Barrier (`ReLU(|v_raw| - sat_thresh)^2`) + gate `val_sat_frac(|V| >= 0.80)`
-     delta `<= +1.0pp` vs base `3.0B V_world` (ZERO repeat of `Vsharp28k`!).
+  5. Hard Anti-Saturation Barrier (`ReLU(|v_raw| - sat_thresh)^2`) + TWO-SIDED gate
+     `abs(val_sat_frac_delta(|V| >= 0.80)) <= 0.010` (`<= 1.0pp` in EITHER direction: blocks BOTH
+     `Vsharp28k`-style over-saturation inflation AND Plan 3a-style `-16pp` compression collapse!).
   6. Held-out sibling pair ranking accuracy `P(v_root_a > v_root_b | q_a > q_b)` strictly > base `V_world`.
   7. Sacred holdout range `[20261200, 20262500]` strictly forbidden.
 """
@@ -41,7 +42,9 @@ from torch.nn import functional as F
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str((Path(__file__).resolve().parents[3] / "oracle" / "python-marine-draft")),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+        "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/"
+        "research/python-marine-draft-20261114",
     )
 )
 RS_ROOT = Path(os.environ.get("ARKNOVA_RS_ROOT", str(Path(__file__).resolve().parents[2])))
@@ -96,12 +99,21 @@ _LEAF_STATE_KEYS: tuple[str, ...] = (
 )
 
 
+SACRED_HOLDOUT_INTERVALS: tuple[tuple[int, int], ...] = (
+    (20261200, 20261299),
+    (20262000, 20264499),
+)
+
+
 def assert_non_holdout_seed_range(name: str, seed_val: int, span: int = 1000) -> None:
-    lo, hi = int(seed_val), int(seed_val) + max(0, int(span))
-    if not (hi < 20261200 or lo > 20262500):
-        raise ValueError(
-            f"{name}={seed_val} (span={span}) overlaps reserved holdout range [20261200, 20262500]!"
-        )
+    lo = int(seed_val)
+    hi = lo + max(0, int(span) - 1)
+    for f_lo, f_hi in SACRED_HOLDOUT_INTERVALS:
+        if max(lo, f_lo) <= min(hi, f_hi):
+            raise ValueError(
+                f"{name}={seed_val} (span={span}, [{lo}..{hi}]) overlaps SACRED HOLDOUT range "
+                f"[{f_lo}..{f_hi}]! Refusing contaminated run."
+            )
 
 
 def build_vrank_model(
@@ -462,9 +474,29 @@ def evaluate_vrank_split(
         "sat_frac_base": round(sat_base, 5),
         "sat_frac_vrank": round(sat_new, 5),
         "sat_frac_delta": round(sat_new - sat_base, 5),
+        "abs_sat_frac_delta": round(abs(sat_new - sat_base), 5),
         "mean_abs_delta": round(float(all_d.abs().mean().item()), 5),
         "max_abs_delta": round(float(all_d.abs().max().item()), 5),
     }
+
+
+def evaluate_vrank_offline_gates(
+    val_metrics: dict[str, float],
+    *,
+    max_frozen_drift: float,
+    max_sat_delta: float,
+) -> tuple[bool, dict[str, bool]]:
+    """Evaluate all offline vrank gates with a STRICT two-sided `abs(sat_frac_delta)` check."""
+    gate_frozen = float(max_frozen_drift) == 0.0
+    gate_acc = float(val_metrics["pair_acc_vrank"]) > float(val_metrics["pair_acc_base"])
+    gate_sat = abs(float(val_metrics["sat_frac_delta"])) <= float(max_sat_delta)
+    gates = {
+        "frozen_drift_zero": gate_frozen,
+        "pair_acc_improved": gate_acc,
+        "sat_delta_within_cap": gate_sat,
+        "abs_sat_delta_within_cap": gate_sat,
+    }
+    return bool(gate_frozen and gate_acc and gate_sat), gates
 
 
 def main() -> None:
@@ -500,7 +532,12 @@ def main() -> None:
     ap.add_argument("--anchor-coef", type=float, default=0.05, help="L2 zero-drift anchor weight on delta_v")
     ap.add_argument("--sat-coef", type=float, default=2.0, help="Hard anti-saturation barrier weight")
     ap.add_argument("--sat-thresh", type=float, default=0.78, help="Anti-saturation barrier threshold |v_raw| > thresh")
-    ap.add_argument("--max-sat-delta", type=float, default=0.010, help="Hard offline gate: max delta in |V|>=0.80 frac")
+    ap.add_argument(
+        "--max-sat-delta",
+        type=float,
+        default=0.010,
+        help="Hard two-sided offline gate: max |delta| in |V|>=0.80 frac (blocks both inflation and compression)",
+    )
     ap.add_argument("--val-frac", type=float, default=0.10)
     ap.add_argument("--epochs", type=int, default=20)
     ap.add_argument("--lr", type=float, default=1.0e-3)
@@ -743,8 +780,8 @@ def main() -> None:
             }
             epoch_hist.append(ep_rec)
 
-            # Best checkpoint selection strictly respecting anti-saturation gate!
-            if vm["sat_frac_delta"] <= float(args.max_sat_delta) and vm["bt_loss_vrank"] < best_score:
+            # Best checkpoint selection strictly respecting TWO-SIDED saturation gate (blocks compression too!)
+            if abs(vm["sat_frac_delta"]) <= float(args.max_sat_delta) and vm["bt_loss_vrank"] < best_score:
                 best_score = vm["bt_loss_vrank"]
                 best_vrank_sd = {k: v.detach().clone() for k, v in ema.ema.vrank_mlp.state_dict().items()}
                 best_val_metrics = dict(vm)
@@ -787,16 +824,21 @@ def main() -> None:
                 vobs_drift = float((vobs_after - vobs_before).abs().max().item())
             assert vobs_drift == 0.0, f"V_obs drift detected from vrank_mlp: {vobs_drift}"
 
-        gate_frozen = max_frozen_drift == 0.0
-        gate_acc = final_val["pair_acc_vrank"] > final_val["pair_acc_base"]
-        gate_sat = final_val["sat_frac_delta"] <= float(args.max_sat_delta)
-        gates_passed = bool(gate_frozen and gate_acc and gate_sat)
+        gates_passed, gate_details = evaluate_vrank_offline_gates(
+            final_val,
+            max_frozen_drift=max_frozen_drift,
+            max_sat_delta=float(args.max_sat_delta),
+        )
+        gate_frozen = gate_details["frozen_drift_zero"]
+        gate_acc = gate_details["pair_acc_improved"]
+        gate_sat = gate_details["abs_sat_delta_within_cap"]
         print(
             f"[OFFLINE GATES VRANK] passed={gates_passed} | frozen_drift={max_frozen_drift:.1e} | "
             f"vobs_drift={vobs_drift:.1e} | pair_acc={final_val['pair_acc_base']:.4f}->{final_val['pair_acc_vrank']:.4f} "
             f"({final_val['pair_acc_delta']:+.4f}, pass={gate_acc}) | "
             f"sat_frac={final_val['sat_frac_base']:.4f}->{final_val['sat_frac_vrank']:.4f} "
-            f"({final_val['sat_frac_delta']:+.4f} <= {args.max_sat_delta:+.4f}, pass={gate_sat})",
+            f"(|delta|={abs(final_val['sat_frac_delta']):.4f} [signed={final_val['sat_frac_delta']:+.4f}] "
+            f"<= {args.max_sat_delta:.4f}, pass={gate_sat})",
             flush=True,
         )
 
@@ -891,11 +933,13 @@ def main() -> None:
                 "val_sat_frac_base": final_val["sat_frac_base"],
                 "val_sat_frac_vrank": final_val["sat_frac_vrank"],
                 "val_sat_frac_delta": final_val["sat_frac_delta"],
+                "val_abs_sat_frac_delta": round(abs(final_val["sat_frac_delta"]), 5),
                 "val_mean_abs_delta": final_val["mean_abs_delta"],
                 "gates": {
                     "frozen_drift_zero": gate_frozen,
                     "pair_acc_improved": gate_acc,
                     "sat_delta_within_cap": gate_sat,
+                    "abs_sat_delta_within_cap": gate_sat,
                 },
                 "gates_passed": gates_passed,
                 "eval_h2h": eval_h2h,

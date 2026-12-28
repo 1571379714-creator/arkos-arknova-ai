@@ -50,4 +50,5 @@
 
 .exercise-shell.bga-layout.room-screen{background:#eff1e8;padding-bottom:0}.room-screen .training-tools{display:none}.spectator-mode{color:#557267;font-size:12px}
 .room-lobby .three-seats .table-felt{padding-bottom:250px;box-sizing:border-box}
-.runtime-bot-label{font-size:11px;color:#476351;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}@media(max-width:900px){.runtime-bot-label{display:none}}
+.runtime-bot-label{font-size:11px;color:#476351;max-width:min(420px,28vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}@media(max-width:900px){.runtime-bot-label{display:none}}
+@media(max-width:740px){.room-lobby .three-seats .table-felt{padding-bottom:0}.opponent-zoo{inset:max(10px,env(safe-area-inset-top)) 8px max(10px,env(safe-area-inset-bottom)) 8px;padding:14px}}

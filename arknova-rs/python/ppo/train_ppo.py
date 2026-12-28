@@ -41,7 +41,7 @@ from torch.nn import functional as F
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str((Path(__file__).resolve().parents[3] / "oracle" / "python-marine-draft")),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/research/python-marine-draft-20261114",
     )
 )
 RS_ROOT = Path(os.environ.get("ARKNOVA_RS_ROOT", str(Path(__file__).resolve().parents[2])))
@@ -67,6 +67,7 @@ from python.ppo.model_ppo import (
     FastArkNovaPPONet,
     INC_AUX_DIM,
     ModelEMA,
+    V20_SIDE_PREFIXES,
     align_pack_len,
     apply_upg_explore_mask_to_logp,
     apply_w2_1w_mask_to_logp,
@@ -74,6 +75,8 @@ from python.ppo.model_ppo import (
     configure_rocm_sdpa,
     graft_hl_gauss_critic,
     graft_option_film,
+    graft_v20,
+    slice_v20_batch_to_v18,
     hl_gauss_ce_loss,
     hl_gauss_targets,
     load_ppo_checkpoint,
@@ -933,7 +936,9 @@ class PipelinedPpoCollector:
         rgsc_min_turn: int = 12,
         rgsc_max_turn: int = 30,
         rgsc_max_buf: int = 16384,
+        rgsc_selfplay_only: bool = True,
         collect_history: bool = False,
+        enc_v20: bool = False,
     ):
         assert num_pools in (1, 2), f"num_pools must be 1 or 2, got {num_pools}"
         self.num_pools = int(num_pools)
@@ -955,9 +960,11 @@ class PipelinedPpoCollector:
         self.rgsc_min_turn = int(rgsc_min_turn)
         self.rgsc_max_turn = int(rgsc_max_turn)
         self.rgsc_max_buf = max(1, int(rgsc_max_buf))
+        self.rgsc_selfplay_only = bool(rgsc_selfplay_only)
         self.collect_history = bool(collect_history)
+        self.enc_v20 = bool(enc_v20)
         rgsc_buf_per_pool = max(1, self.rgsc_max_buf // max(1, self.num_pools))
-        use_v18 = self.encoder_version >= 18
+        use_v18 = (self.encoder_version >= 18) or self.enc_v20
         init_frac = self.pool_fraction if init_pool_active else 0.0
         self._pool_fracs = self._compute_pool_fracs(init_frac)
         self._active_group_fracs: list[tuple[int, float]] = []
@@ -989,17 +996,23 @@ class PipelinedPpoCollector:
                 rgsc_max_buf=rgsc_buf_per_pool,
             )
             hist_kw = dict(collect_history=self.collect_history)
+            v20_kw = dict(rgsc_selfplay_only=self.rgsc_selfplay_only, enc_v20=self.enc_v20)
             try:
-                return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw, **hist_kw)
+                return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw, **hist_kw, **v20_kw)
             except TypeError:
-                if self.collect_history:
+                if self.enc_v20:
                     raise
                 try:
-                    return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw)
+                    return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw, **hist_kw)
                 except TypeError:
-                    if self.rgsc_restart_prob > 0.0:
+                    if self.collect_history:
                         raise
-                    return arknova_rs.PpoVecEnv(**base_kw)
+                    try:
+                        return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw)
+                    except TypeError:
+                        if self.rgsc_restart_prob > 0.0:
+                            raise
+                        return arknova_rs.PpoVecEnv(**base_kw)
 
         self.pools = [_make_pool(p) for p in range(self.num_pools)]
         self._has_rgsc = bool(self.pools and hasattr(self.pools[0], "record_v_world") and hasattr(self.pools[0], "rgsc_stats"))
@@ -1010,6 +1023,7 @@ class PipelinedPpoCollector:
                 encoder_version=self.encoder_version,
                 privileged=self.privileged,
                 pin_memory=pin,
+                enc_v20=self.enc_v20,
             )
             for _ in range(self.num_pools)
         ]
@@ -1020,6 +1034,7 @@ class PipelinedPpoCollector:
                 privileged=False,  # Opponent policy NEVER needs priv_*!
                 option_cap=max(4096, self.envs_per_pool * 24),
                 pin_memory=pin,
+                enc_v20=self.enc_v20,
             )
             for _ in range(self.num_pools)
         ]
@@ -1029,6 +1044,7 @@ class PipelinedPpoCollector:
             privileged=self.privileged,
             option_cap=64,  # encode_all_for_bootstrap_into skips options!
             pin_memory=pin,
+            enc_v20=self.enc_v20,
         )
         # Pre-allocated reusable GPU staging buffers for zero-alloc opponent & bootstrap inference!
         self.o_gpu_stages = [
@@ -1040,6 +1056,8 @@ class PipelinedPpoCollector:
                 include_options=True,
                 opt_cap=max(4096, self.envs_per_pool * 24),
                 pack_len_align=self.pack_len_align,
+                enc_v20=self.enc_v20,
+                collect_history=self.collect_history,
             )
             for _ in range(self.num_pools)
         ]
@@ -1050,6 +1068,8 @@ class PipelinedPpoCollector:
             privileged=self.privileged,
             include_options=False,
             pack_len_align=self.pack_len_align,
+            enc_v20=self.enc_v20,
+            collect_history=self.collect_history,
         )
         # Pre-allocated pinned D2H/H2D staging buffers for async action, value & mask transfers!
         self.d2h_act_l = [torch.empty((self.envs_per_pool,), dtype=torch.int32, pin_memory=pin) for _ in range(self.num_pools)]
@@ -1208,7 +1228,14 @@ class PipelinedPpoCollector:
     ) -> None:
         is_cuda = self.device.type == "cuda"
         gpu_o, pk_o_eff = self.o_gpu_stages[p].stage_from_pinned(
-            self.o_bufs[p], n=n_o, m=m_o, pack_len=pack_o, include_priv=False, include_options=True
+            self.o_bufs[p],
+            n=n_o,
+            m=m_o,
+            pack_len=pack_o,
+            include_priv=False,
+            include_options=True,
+            v20_global_np=meta.get("opp_v20_global"),
+            pub_history_np=meta.get("opp_pub_history"),
         )
         if isinstance(opp_net, dict):
             opp_groups = meta.get("opp_groups") or []
@@ -1234,13 +1261,18 @@ class PipelinedPpoCollector:
                     "option_build_cat": gpu_o["option_build_cat"][m0:m1],
                     "owner": gpu_o["owner"][m0:m1],
                 }
+                if "v20_global" in gpu_o:
+                    sub_gpu["v20_global"] = gpu_o["v20_global"][n0:n1]
+                if "pub_history" in gpu_o:
+                    sub_gpu["pub_history"] = gpu_o["pub_history"][n0:n1]
                 g_cg = opp_graph_runners.get(int(oid)) if isinstance(opp_graph_runners, dict) else None
                 if g_cg is not None:
                     with torch.no_grad():
                         logp_g, _, _ = g_cg.forward_act(sub_gpu, pack_len=pk_o_eff, need_value=False)
                 else:
                     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
-                        logp_g, _, _ = g_net.forward_act(sub_gpu, pack_len=pk_o_eff, need_value=False)
+                        sub_in = slice_v20_batch_to_v18(sub_gpu) if (not getattr(g_net, "enc_v20", False) and "v20_global" in sub_gpu) else sub_gpu
+                        logp_g, _, _ = g_net.forward_act(sub_in, pack_len=pk_o_eff, need_value=False)
                 act_g, _, _ = g_net.sample_actions(logp_g, sub_gpu["owner"].long(), sub_gpu["counts"])
                 self.d2h_act_o[p][n0:n1].copy_(act_g, non_blocking=is_cuda)
             return
@@ -1264,7 +1296,8 @@ class PipelinedPpoCollector:
                 logp_o, _, _ = opp_cg.forward_act(gpu_o, pack_len=pk_o_eff, need_value=False)
         else:
             with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
-                logp_o, _, _ = pool_opp.forward_act(gpu_o, pack_len=pk_o_eff, need_value=False)
+                opp_in = slice_v20_batch_to_v18(gpu_o) if (not getattr(pool_opp, "enc_v20", False) and "v20_global" in gpu_o) else gpu_o
+                logp_o, _, _ = pool_opp.forward_act(opp_in, pack_len=pk_o_eff, need_value=False)
         act_o_gpu, _, _ = pool_opp.sample_actions(logp_o, gpu_o["owner"].long(), gpu_o["counts"])
         self.d2h_act_o[p][:n_o].copy_(act_o_gpu, non_blocking=is_cuda)
 
@@ -1313,6 +1346,8 @@ class PipelinedPpoCollector:
             include_options=True,
             opt_cap=max(4096, self.envs_per_pool * 24),
             pack_len_align=self.pack_len_align,
+            enc_v20=self.enc_v20,
+            collect_history=self.collect_history,
         )
         try:
             for r in range(r_cnt):
@@ -1323,6 +1358,8 @@ class PipelinedPpoCollector:
                             gpu_l, pk_l_eff = tmp_l_stage.stage_from_pinned(
                                 self.l_bufs[p], n=n_l, m=m_l, pack_len=pack_l,
                                 include_priv=self.privileged, include_options=True,
+                                v20_global_np=meta.get("v20_global"),
+                                pub_history_np=meta.get("pub_history"),
                             )
                             if rollout_graph_runner is not None:
                                 logp_l, _, _ = rollout_graph_runner.forward_act(
@@ -1402,7 +1439,12 @@ class PipelinedPpoCollector:
         if n_l > 0:
             # Direct zero-copy async DMA from pinned buffer straight into VRAM rollout slot!
             s0, s1, gpu_l = rollout_buf.stage_from_pinned(
-                self.l_bufs[p], n=n_l, m=m_l, pack_len=pack_l
+                self.l_bufs[p],
+                n=n_l,
+                m=m_l,
+                pack_len=pack_l,
+                v20_global_np=meta.get("v20_global"),
+                pub_history_np=meta.get("pub_history"),
             )
             pk_l_eff = int(gpu_l["packed_card_ids"].shape[1])
             if hasattr(learner_net, "set_step_context"):
@@ -1831,13 +1873,29 @@ class PipelinedPpoCollector:
             if n_o == 0 and n_l == self.envs_per_pool:
                 b_n, b_meta = n_l, meta
                 gb, pk_b = self.boot_gpu_stage.stage_from_pinned(
-                    self.l_bufs[p], n=n_l, m=0, pack_len=pack_l, include_priv=self.privileged, include_options=False
+                    self.l_bufs[p],
+                    n=n_l,
+                    m=0,
+                    pack_len=pack_l,
+                    include_priv=self.privileged,
+                    include_options=False,
+                    v20_global_np=b_meta.get("v20_global"),
+                    pub_history_np=b_meta.get("pub_history"),
                 )
             else:
                 b_n, b_pk, b_meta = self.pools[p].encode_all_for_bootstrap_into(self.boot_buf.rust_dict)
                 gb, pk_b = self.boot_gpu_stage.stage_from_pinned(
-                    self.boot_buf, n=b_n, m=0, pack_len=b_pk, include_priv=self.privileged, include_options=False
+                    self.boot_buf,
+                    n=b_n,
+                    m=0,
+                    pack_len=b_pk,
+                    include_priv=self.privileged,
+                    include_options=False,
+                    v20_global_np=b_meta.get("v20_global"),
+                    pub_history_np=b_meta.get("pub_history"),
                 )
+            if hasattr(learner_net, "set_bootstrap_context") and "episode_id" in b_meta:
+                learner_net.set_bootstrap_context(b_meta["episode_id"][:b_n])
             with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
                 need_learner_aux = do_aux_boot and aux_target_net is None
                 need_learner_inc = do_inc_boot and inc_aux_target_net is None
@@ -2073,7 +2131,7 @@ class PipelinedPpoCollector:
 
 
 _VAL_PREFIXES = ("value_trunk", "val_head", "mgn_head", "priv_", "obs_", "aux_", "vp_skip")
-_OBS_PREFIXES = ("obs_value_trunk", "obs_val_head", "obs_mgn_head", "aux_inc_obs")
+_OBS_PREFIXES = ("obs_value_trunk", "obs_val_v20_side", "obs_val_head", "obs_mgn_head", "aux_inc_obs")
 
 
 def attach_obs_value_heads(
@@ -2127,6 +2185,7 @@ def build_ppo_optimizer(
     train_obs_value: bool,
     train_inc_aux_pol: bool = False,
     split_pol_val: bool = False,
+    v20_lr_mult: float = 1.0,
 ) -> tuple[torch.optim.Optimizer, bool]:
     """Build AdamW optimizer with explicit `decay` / `no_decay` splitting (`ndim < 2` + positional priors)."""
     for pname, p in model.named_parameters():
@@ -2136,15 +2195,23 @@ def build_ppo_optimizer(
             p.requires_grad_(bool(train_inc_aux_pol))
 
     wd = float(weight_decay)
+    v20_m = float(v20_lr_mult)
+    split_v20 = abs(v20_m - 1.0) >= 1e-9
     opt_params: list[dict[str, Any]] = []
-    if abs(float(val_lr_mult) - 1.0) >= 1e-9 or bool(split_pol_val):
+    if abs(float(val_lr_mult) - 1.0) >= 1e-9 or bool(split_pol_val) or split_v20:
         pol_d, pol_nd, val_d, val_nd = [], [], [], []
+        v20p_d, v20p_nd, v20v_d, v20v_nd = [], [], [], []
         for n, p in model.named_parameters():
             if not p.requires_grad:
                 continue
             is_val = n.startswith(_VAL_PREFIXES)
             is_nd = _is_no_decay_param(n, p)
-            if is_val:
+            if split_v20 and n.startswith(("pol_v20_side.", "value_trunk_v20_side.")):
+                if is_val:
+                    (v20v_nd if is_nd else v20v_d).append(p)
+                else:
+                    (v20p_nd if is_nd else v20p_d).append(p)
+            elif is_val:
                 (val_nd if is_nd else val_d).append(p)
             else:
                 (pol_nd if is_nd else pol_d).append(p)
@@ -2156,6 +2223,14 @@ def build_ppo_optimizer(
             opt_params.append({"params": val_d, "lr": lr * float(val_lr_mult), "lr_mult": float(val_lr_mult), "role": "val", "weight_decay": wd})
         if val_nd:
             opt_params.append({"params": val_nd, "lr": lr * float(val_lr_mult), "lr_mult": float(val_lr_mult), "role": "val", "weight_decay": 0.0})
+        if v20p_d:
+            opt_params.append({"params": v20p_d, "lr": lr * v20_m, "lr_mult": v20_m, "role": "v20_pol", "weight_decay": wd})
+        if v20p_nd:
+            opt_params.append({"params": v20p_nd, "lr": lr * v20_m, "lr_mult": v20_m, "role": "v20_pol", "weight_decay": 0.0})
+        if v20v_d:
+            opt_params.append({"params": v20v_d, "lr": lr * float(val_lr_mult) * v20_m, "lr_mult": float(val_lr_mult) * v20_m, "role": "v20_val", "weight_decay": wd})
+        if v20v_nd:
+            opt_params.append({"params": v20v_nd, "lr": lr * float(val_lr_mult) * v20_m, "lr_mult": float(val_lr_mult) * v20_m, "role": "v20_val", "weight_decay": 0.0})
     else:
         dec_p, nodec_p = [], []
         for n, p in model.named_parameters():
@@ -2208,6 +2283,23 @@ def _collect_model_health_stats(model: FastArkNovaPPONet) -> dict[str, float]:
     ce_g: list[torch.Tensor] = []
     film_g: list[torch.Tensor] = []
     map_n: list[torch.Tensor] = []
+    opt_film_s_rms = 0.0
+    opt_film_o_rms = 0.0
+    opt_film_s_max = 0.0
+    opt_film_o_max = 0.0
+    v20_pol_w: list[torch.Tensor] = []
+    v20_val_w: list[torch.Tensor] = []
+    v20_pol_proj_w: list[torch.Tensor] = []
+    v20_val_proj_w: list[torch.Tensor] = []
+    v20_pol_norm_w: list[torch.Tensor] = []
+    v20_val_norm_w: list[torch.Tensor] = []
+    v20_pol_max = 0.0
+    v20_val_max = 0.0
+    v20_cc_rms = 0.0
+    v20_mc_rms = 0.0
+    v20_od_rms = 0.0
+    has_opt_film = bool(getattr(model, "use_option_film", False))
+    has_v20 = bool(getattr(model, "enc_v20", False)) or bool(getattr(model, "use_v20_public_history", False))
     for name, p in model.named_parameters():
         if name.startswith("hex_gnn.") and name.endswith(".gamma"):
             hex_g.append(p.detach().float().pow(2).mean())
@@ -2217,11 +2309,67 @@ def _collect_model_health_stats(model: FastArkNovaPPONet) -> dict[str, float]:
             film_g.append(p.detach().float().pow(2).mean())
         elif name == "map_out_norm.weight":
             map_n.append(p.detach().float().pow(2).mean())
+        elif has_opt_film and name == "pol_state_gate.weight":
+            pf = p.detach().float()
+            opt_film_s_rms = float(pf.pow(2).mean().sqrt().item())
+            opt_film_s_max = float(pf.abs().max().item())
+        elif has_opt_film and name == "pol_opt_gate.weight":
+            pf = p.detach().float()
+            opt_film_o_rms = float(pf.pow(2).mean().sqrt().item())
+            opt_film_o_max = float(pf.abs().max().item())
+        elif has_v20 and name.startswith("pol_v20_side.") and name.endswith(".weight"):
+            pf = p.detach().float()
+            # RT-80: separate 1D _RMSNorm.weight (unit-init 1.0, which blinded the old RMS at ~0.577)
+            # from 2D linear projections, and track the zero-init output projection (`pol_v20_side.3.weight`)
+            # directly in `v20_pol_side_rms` so Step-0 starts cleanly at 0.0.
+            if p.ndim >= 2:
+                v20_pol_proj_w.append(pf.pow(2).mean())
+                if name.endswith(".3.weight") or (
+                    getattr(model, "pol_v20_side", None) is not None
+                    and p is model.pol_v20_side[-1].weight
+                ):
+                    v20_pol_w.append(pf.pow(2).mean())
+                    v20_pol_max = max(v20_pol_max, float(pf.abs().max().item()))
+            else:
+                v20_pol_norm_w.append(pf.pow(2).mean())
+        elif has_v20 and name.startswith("value_trunk_v20_side.") and name.endswith(".weight"):
+            pf = p.detach().float()
+            if p.ndim >= 2:
+                v20_val_proj_w.append(pf.pow(2).mean())
+                if name.endswith(".3.weight") or (
+                    getattr(model, "value_trunk_v20_side", None) is not None
+                    and p is model.value_trunk_v20_side[-1].weight
+                ):
+                    v20_val_w.append(pf.pow(2).mean())
+                    v20_val_max = max(v20_val_max, float(pf.abs().max().item()))
+            else:
+                v20_val_norm_w.append(pf.pow(2).mean())
+        elif has_v20 and name == "card_context.weight" and p.shape[1] > 9:
+            v20_cc_rms = float(p.detach().float()[:, 9:].pow(2).mean().sqrt().item())
+        elif has_v20 and name == "map_cell.weight" and p.shape[1] >= 21:
+            v20_mc_rms = float(p.detach().float()[:, 13:21].pow(2).mean().sqrt().item())
+        elif has_v20 and name == "opt_dense.weight" and getattr(model, "_opt_num_dim", 15) > 15:
+            v20_od_rms = float(p.detach().float()[:, 15 : int(model._opt_num_dim)].pow(2).mean().sqrt().item())
     out: dict[str, float] = {}
     out["hex_gamma_rms"] = float(torch.stack(hex_g).mean().sqrt().item()) if hex_g else 0.0
     out["ce_gamma_rms"] = float(torch.stack(ce_g).mean().sqrt().item()) if ce_g else 0.0
     out["film_w_rms"] = float(torch.stack(film_g).mean().sqrt().item()) if film_g else 0.0
     out["map_norm_rms"] = float(torch.stack(map_n).mean().sqrt().item()) if map_n else 0.0
+    out["opt_film_s_rms"] = opt_film_s_rms
+    out["opt_film_o_rms"] = opt_film_o_rms
+    out["opt_film_s_max"] = opt_film_s_max
+    out["opt_film_o_max"] = opt_film_o_max
+    out["v20_pol_side_rms"] = float(torch.stack(v20_pol_w).mean().sqrt().item()) if v20_pol_w else 0.0
+    out["v20_pol_side_max"] = v20_pol_max
+    out["v20_pol_proj_rms"] = float(torch.stack(v20_pol_proj_w).mean().sqrt().item()) if v20_pol_proj_w else 0.0
+    out["v20_pol_norm_rms"] = float(torch.stack(v20_pol_norm_w).mean().sqrt().item()) if v20_pol_norm_w else 0.0
+    out["v20_val_side_rms"] = float(torch.stack(v20_val_w).mean().sqrt().item()) if v20_val_w else 0.0
+    out["v20_val_side_max"] = v20_val_max
+    out["v20_val_proj_rms"] = float(torch.stack(v20_val_proj_w).mean().sqrt().item()) if v20_val_proj_w else 0.0
+    out["v20_val_norm_rms"] = float(torch.stack(v20_val_norm_w).mean().sqrt().item()) if v20_val_norm_w else 0.0
+    out["v20_cc_rms"] = v20_cc_rms
+    out["v20_mc_rms"] = v20_mc_rms
+    out["v20_od_rms"] = v20_od_rms
     return out
 
 
@@ -2300,6 +2448,7 @@ def ppo_update(
     clutch_turn_weighting: bool = False,
     clutch_high_turn: int = 25,
     freeze_policy: bool = False,
+    v20_slice_lr_mult: float = 1.0,
 ) -> dict[str, Any]:
     """Run `epochs` PPO/SPO updates directly from GPU VRAM rollout buffer (zero H2D!).
 
@@ -2346,6 +2495,7 @@ def ppo_update(
         else None
     )
     last_inputs_sample: torch.Tensor | None = None
+    last_v20_sample: dict[str, torch.Tensor] | None = None
     moe_usage_acc = (
         torch.zeros(model.moe_experts, dtype=torch.float32, device=dev)
         if getattr(model, "use_policy_moe", False)
@@ -2558,7 +2708,8 @@ def ppo_update(
                     loss_in = loss_in + float(moe_balance_coef) * mb_moe_bal
                 if anchor_net is not None and anchor_kl_coef > 0.0:
                     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
-                        anc_logp, _, _ = anchor_net.forward_act(batch, pack_len=mb_pk, need_value=False)
+                        anc_in = slice_v20_batch_to_v18(batch) if (not getattr(anchor_net, "enc_v20", False) and "v20_global" in batch) else batch
+                        anc_logp, _, _ = anchor_net.forward_act(anc_in, pack_len=mb_pk, need_value=False)
                     anc_row_mask = None
                     if anchor_kl_exclude_upgrade and CTX_UPGRADE_IDS:
                         ctx0_anc = batch["context"][:, 0].long()
@@ -2754,7 +2905,21 @@ def ppo_update(
                 kl_stopped = True
                 break
 
+            _do_v20_slice = float(v20_slice_lr_mult) > 1.0 + 1e-9 and bool(getattr(model, "enc_v20", False))
+            _od_end = int(getattr(model, "_opt_num_dim", 34))
+            if _do_v20_slice:
+                _prev_cc = model.card_context.weight.data[:, 9:18].clone()
+                _prev_mc = model.map_cell.weight.data[:, 13:21].clone()
+                _prev_od = model.opt_dense.weight.data[:, 15:_od_end].clone()
+
             optimizer.step()
+
+            if _do_v20_slice:
+                _sk = float(v20_slice_lr_mult) - 1.0
+                with torch.no_grad():
+                    model.card_context.weight.data[:, 9:18].add_(model.card_context.weight.data[:, 9:18] - _prev_cc, alpha=_sk)
+                    model.map_cell.weight.data[:, 13:21].add_(model.map_cell.weight.data[:, 13:21] - _prev_mc, alpha=_sk)
+                    model.opt_dense.weight.data[:, 15:_od_end].add_(model.opt_dense.weight.data[:, 15:_od_end] - _prev_od, alpha=_sk)
 
             grad_steps += 1
             ep_kl_cnt += 1
@@ -2807,6 +2972,13 @@ def ppo_update(
                     stat_acc[20].add_(out["state_rms"].detach().float())
                 elif "inputs_detached" in out and out["inputs_detached"] is not None:
                     last_inputs_sample = out["inputs_detached"][:64]
+                    if getattr(model, "pol_v20_side", None) is not None:
+                        _v20_s: dict[str, torch.Tensor] = {}
+                        if "v20_global" in batch:
+                            _v20_s["v20_global"] = batch["v20_global"][:64].detach()
+                        if "pub_history" in batch:
+                            _v20_s["pub_history"] = batch["pub_history"][:64].detach()
+                        last_v20_sample = _v20_s
 
             # Fix P0-3: Single-epoch windowed soft KL early-stop (`ep > 0` gate REMOVED; breaks entire epoch!)
             if target_kl > 0.0 and eff_pol_active and win_kl_cnt >= kl_stride:
@@ -2840,11 +3012,16 @@ def ppo_update(
                     if trunk_param is not None
                     else last_inputs_sample.float()
                 )
-                st_probe = model.policy_trunk(x_probe)
+                st_probe = model._run_policy_trunk(x_probe, None, batch=last_v20_sample)
                 measured_state_rms = float(st_probe.float().pow(2).mean().sqrt().item())
                 if isinstance(model.policy_trunk, torch.nn.Sequential) and len(model.policy_trunk) >= 4:
-                    res_probe = model.policy_trunk[:-3](x_probe)
-                    trunk_res_rms = float(res_probe.float().pow(2).mean().sqrt().item())
+                    h_res = model.policy_trunk[0](x_probe)
+                    if getattr(model, "pol_v20_side", None) is not None:
+                        side_in = model._build_v20_side_input(last_v20_sample, x_probe.shape[0], x_probe.device, x_probe.dtype)
+                        h_res = h_res + model.pol_v20_side(side_in).to(x_probe.dtype)
+                    for _layer in model.policy_trunk[1:-3]:
+                        h_res = _layer(h_res)
+                    trunk_res_rms = float(h_res.float().pow(2).mean().sqrt().item())
             else:
                 measured_state_rms = float(last_inputs_sample.float().pow(2).mean().sqrt().item())
     dt = time.perf_counter() - t0
@@ -2879,6 +3056,17 @@ def ppo_update(
         "ce_gamma_rms": health["ce_gamma_rms"],
         "film_w_rms": health["film_w_rms"],
         "map_norm_rms": health["map_norm_rms"],
+        "opt_film_s_rms": health["opt_film_s_rms"],
+        "opt_film_o_rms": health["opt_film_o_rms"],
+        "opt_film_s_max": health["opt_film_s_max"],
+        "opt_film_o_max": health["opt_film_o_max"],
+        "v20_pol_side_rms": health["v20_pol_side_rms"],
+        "v20_pol_side_max": health["v20_pol_side_max"],
+        "v20_val_side_rms": health["v20_val_side_rms"],
+        "v20_val_side_max": health["v20_val_side_max"],
+        "v20_cc_rms": health["v20_cc_rms"],
+        "v20_mc_rms": health["v20_mc_rms"],
+        "v20_od_rms": health["v20_od_rms"],
         "moe_row_ent": float(st_raw[16] / pol_den),
         "moe_usage": [round(float(x / pol_den), 4) for x in moe_usage_acc.cpu().tolist()] if moe_usage_acc is not None else [],
         "clip_frac": float(st_raw[7] / pol_den),
@@ -2918,7 +3106,7 @@ class OppMapPFSPTracker:
 
     def update(self, audits: list[dict[str, Any]]) -> None:
         for g in audits:
-            if g.get("is_selfplay", True) or g.get("truncated", False):
+            if g.get("is_selfplay", True) or g.get("truncated", False) or g.get("is_rgsc_restart", False):
                 continue
             om = str(g.get("opp_map_name", ""))
             if om not in self.wr_ema:
@@ -3227,6 +3415,8 @@ class MixedOpponentOrchestrator:
         cg_batch_buckets: tuple[int, ...],
         shared_cg_pool: Any | None = None,
         shared_cg_stream: torch.cuda.Stream | None = None,
+        enc_v20: bool = False,
+        use_v20_public_history: bool = False,
     ):
         assert len(ext_ckpt_paths) == len(ext_fracs), "ext_ckpt_paths and ext_fracs must have equal length"
         self.device = device
@@ -3275,6 +3465,20 @@ class MixedOpponentOrchestrator:
                 raise ValueError(f"External opponent {path} encoder_version={net.encoder_version} != {encoder_version}")
             if int(net.max_seats) != int(max_seats):
                 raise ValueError(f"External opponent {path} max_seats={net.max_seats} != {max_seats}")
+            if (enc_v20 or use_v20_public_history) and (
+                bool(getattr(net, "enc_v20", False)) != bool(enc_v20)
+                or bool(getattr(net, "use_v20_public_history", False)) != bool(use_v20_public_history)
+            ):
+                # Exact 0.00e+00 Step-0 parity zero-init v20 wrapper so legacy v18 champions
+                # serve natively as heterogeneous external opponents inside v20+pub_history runs!
+                net, _ = graft_v20(
+                    net,
+                    device,
+                    enc_v20=bool(enc_v20),
+                    use_v20_public_history=bool(use_v20_public_history),
+                )
+            if enc_v20 or use_v20_public_history:
+                net.strict_v20_inputs = True
             net.fixed_board_id = None
             net.cfg["fixed_board_id"] = None
             net.eval()
@@ -3333,13 +3537,15 @@ class MixedOpponentOrchestrator:
         audits: list[dict[str, Any]],
         league: StratifiedPFSPLeague | None,
         pfsp_rot_gen: int,
+        gen_to_snap: dict[int, int] | None = None,
     ) -> list[str]:
-        """Update per-group rolling WR & PFSP league (strictly gated by `opp_snap_id == pfsp_rot_gen`!)."""
-        pfsp_wins = 0.0
-        pfsp_games = 0
+        """Update per-group rolling WR & exact per-snapshot PFSP league stats (survives rotations!)."""
+        pfsp_by_snap: dict[int, list[float]] = {}
+        pfsp_active_wins = 0.0
+        pfsp_active_games = 0
         retired_msgs: list[str] = []
         for g in audits:
-            if g.get("is_selfplay", True) or g.get("truncated", False):
+            if g.get("is_selfplay", True) or g.get("truncated", False) or g.get("is_rgsc_restart", False):
                 continue
             oid = int(g.get("opp_id", 0))
             if oid not in self.wr_windows:
@@ -3350,9 +3556,18 @@ class MixedOpponentOrchestrator:
             self.wr_windows[oid].append(y)
             self.total_games[oid] += 1
             if oid == 1:
-                if int(g.get("opp_snap_id", 0)) == int(pfsp_rot_gen) and pfsp_rot_gen > 0:
-                    pfsp_wins += y
-                    pfsp_games += 1
+                gid = int(g.get("opp_snap_id", 0))
+                if gen_to_snap is not None and gid in gen_to_snap:
+                    sid = int(gen_to_snap[gid])
+                    acc = pfsp_by_snap.get(sid)
+                    if acc is None:
+                        pfsp_by_snap[sid] = [y, 1.0]
+                    else:
+                        acc[0] += y
+                        acc[1] += 1.0
+                elif gid == int(pfsp_rot_gen) and pfsp_rot_gen > 0:
+                    pfsp_active_wins += y
+                    pfsp_active_games += 1
             elif oid >= 2 and self.ext_retire_wr > 0.0 and not self.ext_retired.get(oid, False):
                 if (
                     self.total_games[oid] >= self.ext_retire_min_games
@@ -3364,8 +3579,11 @@ class MixedOpponentOrchestrator:
                         retired_msgs.append(
                             f"[EXT-OPP RETIRED] opp_id={oid} ({self.group_labels[oid]}) rolling_wr={r_wr:.3f} >= {self.ext_retire_wr:.3f} over {len(self.wr_windows[oid])}g"
                         )
-        if league is not None and pfsp_games > 0:
-            league.record_vs_active(pfsp_wins, pfsp_games)
+        if league is not None:
+            for sid, (sw, sg) in pfsp_by_snap.items():
+                league.record_vs_snap(sid, sw, int(sg))
+            if pfsp_active_games > 0:
+                league.record_vs_active(pfsp_active_wins, pfsp_active_games)
         return retired_msgs
 
     def opp_cg_stats(self) -> tuple[int, int]:
@@ -3523,7 +3741,7 @@ def _summarize_audits(audits: list[dict[str, Any]]) -> dict[str, Any]:
             proj += float(st["projects_supported"])
             turns += float(st["turns"])
             vp += float(st["score"])
-        if not is_sp:
+        if (not is_sp) and (not is_rgsc_g):
             vs_opp_games += 1
             w = g["winners"]
             y = 0.5 if len(w) > 1 else (1.0 if l_seat in w else 0.0)
@@ -3620,6 +3838,9 @@ def main() -> None:
     ap.add_argument("--m5-large", action="store_true", default=False, help="Arkos 2.0 M5-Large preset (~42M: count_set q=16, hex_gnn 64x3, trunk 1280x4, state 448, v19, Policy MoE K=4 r=48, CrossEntityBridge, inc_aux)")
     ap.add_argument("--m5-v3-wide", action="store_true", default=False, help="Arkos 2.0 v3 M5-v3-Wide Dense preset (29.62M: 1280x4 pol / 768x3 val, CountSetV3 16m+8c, HexGNN pure-rings + HexStateFiLM + map_out_norm, CE-V2 25tok, decoupled aux_binary + inc_aux, H_uow)")
     ap.add_argument("--m5-v4-20m", action="store_true", default=False, help="Arkos 2.0 v4 M5-v4-20M Dense preset (20.03M: 1024x4 pol / 640x3 val, CountSetV3 12m+4c, HexGNN 64x2 3-hop pure-rings + HexStateFiLM + map_out_norm + v19, no CE/MoE, decoupled aux_binary + inc_aux, H_uow; +75%% faster than M5-v3-Wide)")
+    ap.add_argument("--m6-pro", action="store_true", default=False, help="Arkos 2.1 M6-Pro Dense preset (32.99M: 1280x4 pol / 896x3 val, state=448, card=160, CountSetV3 14m+6c, HexGNN 80x3 3-hop pure-rings + HexStateFiLM + OptionFiLM + 51-bin HL-Gauss (val_enc_grad_scale=0.10), no CE/MoE, 0d3da9a reg recipe)")
+    ap.add_argument("--m6-pro-ce-lite", action="store_true", default=False, help="Arkos 2.1 M6-Pro + CE-V2-Lite preset (~33.6M: M6-Pro plus 1-layer 192d CrossEntityBridgeV2 without back_attn)")
+    ap.add_argument("--ban-upgrade-card", type=str, default="", choices=["", "none", "build", "sponsors", "association", "cards", "animals"], help="Hard branchless mask banning 1 upgrade card (propagates to model, EMA, PFSP snapshots, and saved meta; n_keep>=1 safe)")
     ap.add_argument("--use-cross-entity", action="store_true", default=False, help="Enable CrossEntityBridge (Cards <-> Map <-> Context)")
     ap.add_argument("--cross-entity-version", type=int, default=1, choices=[1, 2], help="1=legacy 13/21-tok, 2=v3 25-tok 8-sector RBF + post-proj RMSNorm")
     ap.add_argument("--cross-entity-dim", type=int, default=192)
@@ -3658,7 +3879,7 @@ def main() -> None:
     ap.add_argument("--branch-lam-max", type=float, default=1.5, help="PI multiplier & active gain ceiling lambda_max")
     ap.add_argument("--branch-phi-log", type=float, default=0.20, help="Non-vanishing barrier phi_log in L_branch_5way (#91)")
     ap.add_argument("--branch-coma-guard-usum", type=float, default=3.45, help="Hard coma guard: zero u_j and decay lam*=0.90 if non-plan11 U_sum < threshold")
-    ap.add_argument("--uow-floor-tau", type=float, default=0.0, help="2-CP UOW upgrade share floor tau_uow (e.g. 0.70 -> caps 2CPw<=30%; 0=off; set 0.70 by --m5-v3-wide)")
+    ap.add_argument("--uow-floor-tau", type=float, default=0.0, help="2-CP UOW upgrade share floor tau_uow (e.g. 0.70 -> caps 2CPw<=30%%; 0=off; set 0.70 by --m5-v3-wide)")
     ap.add_argument("--uow-floor-eta", type=float, default=0.10, help="L_uow_floor PI upward step size eta_up")
     ap.add_argument("--uow-floor-eta-down", type=float, default=0.35, help="L_uow_floor PI downward unwind step size eta_down")
     ap.add_argument("--uow-floor-kp", type=float, default=0.60, help="L_uow_floor PI proportional damping gain k_p")
@@ -3812,7 +4033,7 @@ def main() -> None:
     ap.add_argument("--eval-every-m", type=float, default=0.0, help="Periodic dev eval interval in M decisions (0=off)")
     ap.add_argument("--eval-rung", type=str, default="27M")
     ap.add_argument("--eval-deals", type=int, default=100)
-    ap.add_argument("--dev-seed-base", type=int, default=20261300)
+    ap.add_argument("--dev-seed-base", type=int, default=20265000)
     ap.add_argument("--log-every", type=int, default=5)
     ap.add_argument("--resume", type=str, default="")
     ap.add_argument("--init-from", type=str, default="", help="Warm-start model & EMA weights from ckpt EMA, resetting optimizer/step/dec to 0")
@@ -3823,16 +4044,23 @@ def main() -> None:
     ap.add_argument("--init-pol-lr-mult", type=float, default=1.0, help="Initial policy LR multiplier during warm-start critic alignment (e.g. 0.2)")
     ap.add_argument("--init-pol-warmup-m", type=float, default=0.0, help="M decisions to linearly ramp policy LR multiplier from init-pol-lr-mult to 1.0")
     # Arkos 2.1 TOP-2 upgrades (all default OFF -> 0.00e+00 identical to M5-v4-20M!)
+    ap.add_argument("--enc-v20", action="store_true", default=False, help="Enable v20 Rust encoder (SET_EXTRA=18, MAP_DYN=21, OPT_NUMBERS=27, V20_GLOBAL=70)")
+    ap.add_argument("--graft-v20", action="store_true", default=False, help="Zero-init graft v20 representation channels & parallel side-adapters onto --init-from legacy v18/v19 checkpoint (exact 0.00e+00 Step-0 parity)")
+    ap.add_argument("--use-v20-public-history", action="store_true", default=False, help="Feed 128d PublicHistoryTracker into v20 side-adapters (auto-enables collect_history=True & enc_v20=True)")
+    ap.add_argument("--v20-lr-mult", type=float, default=1.0, help="Differential LR multiplier for newly grafted pol_v20_side & value_trunk_v20_side modules")
+    ap.add_argument("--v20-slice-lr-mult", type=float, default=1.0, help="Differential AdamW step multiplier for zero-padded v20 input suffix slices (card_context/map_cell/opt_dense)")
+    ap.add_argument("--no-rgsc-selfplay-only", action="store_true", default=False, help="Allow Turn-stratified TTL=1 RGSC midgame restarts on VsOpponent slots too (legacy behavior; default restricts RGSC restarts to SelfPlay slots only)")
     ap.add_argument("--graft-option-film", action="store_true", default=False, help="Zero-init graft use_option_film=True (+130K) onto --init-from checkpoint (exact whitelist check)")
     ap.add_argument("--clutch-turn-weighting", action="store_true", default=False, help="Enable Clutch-Turn key-frame policy surrogate weighting (w in [0.85, 1.80], exact mean==1.0)")
     ap.add_argument("--clutch-high-turn", type=int, default=25, help="Turn threshold for Clutch-Turn endgame high-weight tier")
     ap.add_argument("--graft-hl-gauss", action="store_true", default=False, help="Cleanly graft 51-bin HL-Gauss val_head/mgn_head onto --init-from MSE checkpoint (strict whitelist)")
     ap.add_argument("--hl-critic-warmup-m", type=float, default=0.0, help="M decisions of pure Critic warmup (val_enc_grad_scale=0.0, pol_lr=0.0) before smooth ramp")
     ap.add_argument("--hl-critic-ramp-m", type=float, default=5.0, help="M decisions to linearly ramp val_enc_grad_scale and pol_lr after --hl-critic-warmup-m")
-    ap.add_argument("--rgsc-restart-prob", type=float, default=0.0, help="CRN-RGSC mid/endgame restart probability (0.0=OFF, PoC-A=0.30)")
-    ap.add_argument("--rgsc-min-turn", type=int, default=12, help="CRN-RGSC PRB minimum total turns (inclusive)")
-    ap.add_argument("--rgsc-max-turn", type=int, default=30, help="CRN-RGSC PRB maximum total turns (inclusive)")
-    ap.add_argument("--rgsc-max-buf", type=int, default=16384, help="CRN-RGSC total fixed-capacity PRB size across pools")
+    ap.add_argument("--allow-zero-hl-warmup", action="store_true", default=False, help="Explicitly allow --hl-critic-warmup-m 0.0 with --graft-hl-gauss (unsafe cold-start critic!)")
+    ap.add_argument("--rgsc-restart-prob", type=float, default=0.0, help="Turn-stratified TTL=1 RGSC mid/endgame restart probability (0.0=OFF, recommended=0.30; single-trajectory, no paired CRN)")
+    ap.add_argument("--rgsc-min-turn", type=int, default=12, help="Turn-stratified TTL=1 RGSC buffer minimum per-player turns_taken (inclusive)")
+    ap.add_argument("--rgsc-max-turn", type=int, default=30, help="Turn-stratified TTL=1 RGSC buffer maximum per-player turns_taken (inclusive)")
+    ap.add_argument("--rgsc-max-buf", type=int, default=16384, help="Turn-stratified TTL=1 RGSC total fixed-capacity buffer size across pools")
     args = ap.parse_args()
     if args.m5_base:
         # Apply Arkos 2.0 M5-Base preset defaults (CLI explicit flags override preset!)
@@ -3917,6 +4145,7 @@ def main() -> None:
         _set_v3("--aux-boot-weight", "aux_boot_weight", 0.25)
         _set_v3("--inc-aux-world-coef", "inc_aux_world_coef", 0.20)
         _set_v3("--obs-val-coef", "obs_val_coef", 0.0)
+        _set_v3("--inc-aux-obs-coef", "inc_aux_obs_coef", 0.0)
         _set_v3("--uow-floor-tau", "uow_floor_tau", 0.70)
         args.hex_use_3hop = True
         args.hex_pure_rings = True
@@ -3962,11 +4191,12 @@ def main() -> None:
         _set_v4("--value-head", "value_head", "hl_gauss" if args.graft_hl_gauss else "mse")
         _set_v4("--val-enc-grad-scale", "val_enc_grad_scale", 0.10 if args.graft_hl_gauss else 0.50)
         _set_v4("--logit-z-coef", "logit_z_coef", 0.0015)
-        _set_v4("--intra-logit-z-weight", "intra_logit_z_weight", 0.25)
-        _set_v4("--aux-coef", "aux_coef", 0.10)
+        _set_v4("--intra-logit-z-weight", "intra_logit_z_weight", 0.05)
+        _set_v4("--aux-coef", "aux_coef", 0.02)
         _set_v4("--aux-boot-weight", "aux_boot_weight", 0.25)
-        _set_v4("--inc-aux-world-coef", "inc_aux_world_coef", 0.20)
+        _set_v4("--inc-aux-world-coef", "inc_aux_world_coef", 0.05)
         _set_v4("--obs-val-coef", "obs_val_coef", 0.0)
+        _set_v4("--inc-aux-obs-coef", "inc_aux_obs_coef", 0.0)
         _set_v4("--uow-floor-tau", "uow_floor_tau", 0.0)
         args.hex_use_3hop = True
         args.hex_pure_rings = True
@@ -3984,6 +4214,65 @@ def main() -> None:
         args.no_inc_aux_pol = True
         args.decouple_uow_ent = True
 
+    if args.m6_pro and args.m6_pro_ce_lite:
+        raise ValueError("Cannot specify both --m6-pro and --m6-pro-ce-lite!")
+    if args.m6_pro or args.m6_pro_ce_lite:
+        # Apply locked Arkos 2.1 M6-Pro Dense preset (32.99M noCE / ~33.6M CE-V2-Lite; explicit CLI flags override!)
+        argv_set = {a.split("=", 1)[0] for a in sys.argv[1:] if a.startswith("--")}
+        def _set_m6(flag: str, attr: str, val: Any) -> None:
+            if flag not in argv_set:
+                setattr(args, attr, val)
+        _set_m6("--card-dim", "card_dim", 160)
+        _set_m6("--set-encoder", "set_encoder", "count_set")
+        _set_m6("--set-attention", "set_attention", 1)
+        _set_m6("--set-queries", "set_queries", 20)
+        _set_m6("--set-count-queries", "set_count_queries", 6)
+        _set_m6("--count-set-q-bias-init", "count_set_q_bias_init", -1.5)
+        _set_m6("--syn-mix-mult", "syn_mix_mult", 4)
+        _set_m6("--attention-heads", "attention_heads", 4)
+        _set_m6("--map-cell-dim", "map_cell_dim", 80)
+        _set_m6("--hex-gnn-layers", "hex_gnn_layers", 3)
+        _set_m6("--trunk-hidden", "trunk_hidden", 1280)
+        _set_m6("--trunk-blocks", "trunk_blocks", 4)
+        _set_m6("--state-dim", "state_dim", 448)
+        _set_m6("--val-trunk-hidden", "val_trunk_hidden", 896)
+        _set_m6("--val-trunk-blocks", "val_trunk_blocks", 3)
+        _set_m6("--option-dim", "option_dim", 256)
+        _set_m6("--pol-hidden", "pol_hidden", 320)
+        _set_m6("--value-head", "value_head", "hl_gauss")
+        _set_m6("--val-enc-grad-scale", "val_enc_grad_scale", 0.10)
+        _set_m6("--logit-z-coef", "logit_z_coef", 0.0015)
+        _set_m6("--intra-logit-z-weight", "intra_logit_z_weight", 0.05)
+        _set_m6("--aux-coef", "aux_coef", 0.02)
+        _set_m6("--aux-boot-weight", "aux_boot_weight", 0.25)
+        _set_m6("--inc-aux-world-coef", "inc_aux_world_coef", 0.05)
+        _set_m6("--obs-val-coef", "obs_val_coef", 0.0)
+        _set_m6("--uow-floor-tau", "uow_floor_tau", 0.0)
+        args.hex_use_3hop = True
+        args.hex_pure_rings = True
+        args.no_map_layer_scale = True
+        if "--map-use-norm" not in argv_set:
+            args.map_use_norm = False
+        args.map_out_norm = True
+        args.use_hex_state_film = True
+        args.use_option_film = True
+        if args.m6_pro_ce_lite:
+            _set_m6("--cross-entity-version", "cross_entity_version", 2)
+            _set_m6("--cross-entity-dim", "cross_entity_dim", 192)
+            _set_m6("--cross-entity-layers", "cross_entity_layers", 1)
+            args.use_cross_entity = True
+            if not args.cross_entity_back_attn:
+                args.no_cross_entity_back_attn = True
+        else:
+            args.use_cross_entity = False
+        args.use_v19_map_features = True
+        args.use_policy_moe = False
+        args.use_aux_heads = True
+        args.no_aux_scalars = True
+        args.use_inc_aux = True
+        args.no_inc_aux_pol = True
+        args.decouple_uow_ent = True
+
     if args.resume and args.init_from:
         raise ValueError("Cannot specify both --resume and --init-from!")
     if args.fixed_opp_ckpts.strip() and args.opp_ladder_ckpts.strip():
@@ -3992,8 +4281,23 @@ def main() -> None:
         raise ValueError("Cannot combine --ext-opp-ckpts (coexisting mode) with legacy --fixed-opp-ckpts / --opp-ladder-ckpts!")
     if args.win_speed_mode == "win_only" and args.win_speed_coef > 0.0 and args.pool_fraction < 1.0 - 1e-6:
         raise ValueError("--win-speed-mode win_only is non-zero-sum and requires --pool-fraction 1.0 (100% VsOpponent, zero SelfPlay sign-flip)!")
-    if args.dev_seed_base in (20261209, 20261219, 20262000):
-        raise ValueError("Seeds 20261209, 20261219, and 20262000 are STRICTLY RESERVED for held-out gates!")
+    _dev_span = max(1, int(args.eval_deals), int(args.opp_ladder_eval_deals))
+    _train_span = max(1, int(args.num_pools) * int(args.envs_per_pool))
+    for _s_name, _s_lo, _s_span in (
+        ("--seed", int(args.seed), _train_span),
+        ("--dev-seed-base", int(args.dev_seed_base), _dev_span),
+    ):
+        _s_hi = _s_lo + _s_span - 1
+        for _f_lo, _f_hi in ((20261200, 20261299), (20262000, 20264499)):
+            if max(_s_lo, _f_lo) <= min(_s_hi, _f_hi):
+                raise ValueError(
+                    f"{_s_name}={_s_lo} (span={_s_span}, [{_s_lo}..{_s_hi}]) overlaps SACRED HOLDOUT range "
+                    f"[{_f_lo}..{_f_hi}]! Refusing contaminated run."
+                )
+
+    if float(getattr(args, "obs_val_coef", 0.0)) <= 0.0 and float(getattr(args, "inc_aux_obs_coef", 0.0)) > 0.0:
+        print(f"[INFO] Zeroing dead --inc-aux-obs-coef={args.inc_aux_obs_coef} because --obs-val-coef={args.obs_val_coef} <= 0 (RT-13)")
+        args.inc_aux_obs_coef = 0.0
 
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -4050,6 +4354,7 @@ def main() -> None:
         resume_branch_lam: dict[str, float] | None = None
         resume_uow_floor: dict[str, float] | None = None
         obs_freshly_attached = False
+        hl_auto_freeze_pol = False
         if args.resume:
             model, meta, ckpt_raw = load_ppo_checkpoint(args.resume, torch.device("cpu"), use_ema=False, return_raw=True)
             if args.use_obs_value and (not model.use_obs_value or model.obs_value_trunk is None):
@@ -4065,7 +4370,22 @@ def main() -> None:
                 if fixed_board_id is None:
                     model.fixed_board_id = None
                     model.cfg["fixed_board_id"] = None
-            ema = ModelEMA(model, decay=args.ema_decay, obs_warmup=obs_freshly_attached)
+            _res_fast_pfx: tuple[str, ...] = ()
+            _res_fast_slices: tuple[tuple[str, tuple[slice, ...]], ...] = ()
+            if bool(getattr(model, "enc_v20", False)):
+                _res_fast_pfx = tuple(f"{pfx}." for pfx in V20_SIDE_PREFIXES)
+                _res_fast_slices = (
+                    ("card_context.weight", (slice(None), slice(9, int(model._set_extra_dim)))),
+                    ("map_cell.weight", (slice(None), slice(13, int(model._dyn_cell_dim)))),
+                    ("opt_dense.weight", (slice(None), slice(15, int(model._opt_num_dim)))),
+                )
+            ema = ModelEMA(
+                model,
+                decay=args.ema_decay,
+                obs_warmup=obs_freshly_attached,
+                extra_fast_prefixes=_res_fast_pfx,
+                extra_fast_slices=_res_fast_slices,
+            )
             if "ema" in ckpt_raw:
                 inc_ema = ema.ema.load_state_dict(ckpt_raw["ema"], strict=(not obs_freshly_attached))
                 if obs_freshly_attached:
@@ -4076,6 +4396,8 @@ def main() -> None:
                 if "obs_ema_updates" in ckpt_raw:
                     ema.obs_updates = int(ckpt_raw["obs_ema_updates"])
                     ema.obs_warmup = True
+                if "ema_slice_updates" in ckpt_raw:
+                    ema.slice_updates = int(ckpt_raw["ema_slice_updates"])
             if fixed_board_id is None:
                 ema.ema.fixed_board_id = None
                 ema.ema.cfg["fixed_board_id"] = None
@@ -4092,8 +4414,15 @@ def main() -> None:
             # Clear any probe ban mask when warm-starting a Free5 student!
             src_model.ban_upgrade_word_id = -1
             src_model.ban_upgrade_card = ""
+            v20_grafted = False
             opt_film_grafted = False
             hl_critic_grafted = False
+            if args.graft_v20:
+                src_model, v20_grafted = graft_v20(
+                    src_model,
+                    enc_v20=True,
+                    use_v20_public_history=bool(args.use_v20_public_history),
+                )
             if args.graft_option_film:
                 src_model, opt_film_grafted = graft_option_film(src_model)
             if args.graft_hl_gauss:
@@ -4106,6 +4435,15 @@ def main() -> None:
                     margin_sigma_ratio=float(getattr(src_model, "margin_sigma_ratio", 0.75)),
                     val_enc_grad_scale=hl_tgt_gs,
                 )
+                if hl_critic_grafted and float(args.hl_critic_warmup_m) <= 0.0 and (not bool(args.allow_zero_hl_warmup)):
+                    args.hl_critic_warmup_m = 10.0
+                    hl_auto_freeze_pol = True
+                    print(
+                        f"[GRAFT-HL GUARD] Freshly grafted 51-bin HL-Gauss critic with --hl-critic-warmup-m=0.0! "
+                        f"Auto-setting --hl-critic-warmup-m=10.0 (+ramp={args.hl_critic_ramp_m:.1f}M, freeze_policy=True) "
+                        f"to prevent cold-critic GAE policy corruption (pass --allow-zero-hl-warmup to override).",
+                        flush=True,
+                    )
             elif float(args.val_enc_grad_scale) >= 0.0:
                 src_model.val_enc_grad_scale = float(args.val_enc_grad_scale)
                 src_model.cfg["val_enc_grad_scale"] = float(args.val_enc_grad_scale)
@@ -4122,10 +4460,19 @@ def main() -> None:
                 model.fixed_board_id = fixed_board_id
                 model.cfg["fixed_board_id"] = fixed_board_id
             ema_fast_pfx: tuple[str, ...] = ()
+            ema_fast_slices: tuple[tuple[str, tuple[slice, ...]], ...] = ()
+            if v20_grafted or bool(getattr(model, "enc_v20", False)):
+                ema_fast_pfx = ema_fast_pfx + tuple(f"{pfx}." for pfx in V20_SIDE_PREFIXES)
+                if bool(getattr(model, "enc_v20", False)):
+                    ema_fast_slices = (
+                        ("card_context.weight", (slice(None), slice(9, int(model._set_extra_dim)))),
+                        ("map_cell.weight", (slice(None), slice(13, int(model._dyn_cell_dim)))),
+                        ("opt_dense.weight", (slice(None), slice(15, int(model._opt_num_dim)))),
+                    )
             if hl_critic_grafted:
                 ema_fast_pfx = ema_fast_pfx + ("val_head.", "mgn_head.")
             if opt_film_grafted:
-                ema_fast_pfx = ema_fast_pfx + ("pol_state_gate.", "pol_opt_gate.")
+                ema_fast_pfx = ema_fast_pfx + ("pol_state_gate.", "pol_opt_gate.", "pol_opt_gate_norm.")
             ema_init_u = int(args.ema_init_updates) if int(args.ema_init_updates) >= 0 else 1000
             ema = ModelEMA(
                 model,
@@ -4133,6 +4480,7 @@ def main() -> None:
                 init_updates=ema_init_u,
                 obs_warmup=obs_freshly_attached,
                 extra_fast_prefixes=ema_fast_pfx,
+                extra_fast_slices=ema_fast_slices,
             )
             ema.ema.fixed_board_id = fixed_board_id
             ema.ema.cfg["fixed_board_id"] = fixed_board_id
@@ -4144,6 +4492,8 @@ def main() -> None:
                 else (f" | kept_obs_value={model.use_obs_value}")
             )
             graft_tags = []
+            if v20_grafted:
+                graft_tags.append(f"graft_v20(hist={bool(getattr(model, 'use_v20_public_history', False))})")
             if opt_film_grafted:
                 graft_tags.append("graft_option_film(zero_init=True)")
             if hl_critic_grafted:
@@ -4216,11 +4566,40 @@ def main() -> None:
                 cross_entity_layers=int(args.cross_entity_layers),
                 cross_entity_back_attn=(bool(args.cross_entity_back_attn) or (not args.no_cross_entity_back_attn)),
                 decouple_uow_ent=bool(args.decouple_uow_ent),
+                enc_v20=bool(args.enc_v20 or args.use_v20_public_history),
+                use_v20_public_history=bool(args.use_v20_public_history),
             ).to(device)
             ema_init_u = max(0, int(args.ema_init_updates)) if int(args.ema_init_updates) >= 0 else 0
             ema = ModelEMA(model, decay=args.ema_decay, init_updates=ema_init_u)
             total_dec = 0
             update_idx = 0
+
+        # Apply optional hard branchless upgrade ban (`--ban-upgrade-card`) to model & EMA.
+        # Must happen BEFORE `_compile_net_submodules`, `CudaGraphRolloutRunner`, and PFSP `copy.deepcopy(ema.ema)`!
+        ban_card_arg = str(getattr(args, "ban_upgrade_card", "") or "").strip().lower()
+        if ban_card_arg == "none":
+            model.ban_upgrade_word_id = -1
+            model.ban_upgrade_card = ""
+            ema.ema.ban_upgrade_word_id = -1
+            ema.ema.ban_upgrade_card = ""
+        elif ban_card_arg:
+            ban_wid = int(encode.WORD_INDEX.get(ban_card_arg, -1))
+            if ban_wid < 0:
+                raise ValueError(f"Unknown --ban-upgrade-card={ban_card_arg!r}")
+            model.ban_upgrade_word_id = ban_wid
+            model.ban_upgrade_card = ban_card_arg
+            ema.ema.ban_upgrade_word_id = ban_wid
+            ema.ema.ban_upgrade_card = ban_card_arg
+        elif args.resume:
+            # Preserve checkpoint's saved ban on EMA too (loaded onto `model` by `load_ppo_checkpoint`).
+            ema.ema.ban_upgrade_word_id = int(getattr(model, "ban_upgrade_word_id", -1))
+            ema.ema.ban_upgrade_card = str(getattr(model, "ban_upgrade_card", ""))
+        if int(getattr(model, "ban_upgrade_word_id", -1)) >= 0:
+            print(
+                f"[BAN-UPGRADE] Active hard mask: card={model.ban_upgrade_card!r} "
+                f"(word_id={model.ban_upgrade_word_id}) -> propagated to model, EMA, and PFSP snapshots!",
+                flush=True,
+            )
 
         # Effective online V_obs training switch:
         #   - Active only when model has `obs_value_trunk`, `obs_val_coef > 0`, AND (`--use-obs-value` or resuming a V_obs run).
@@ -4249,16 +4628,21 @@ def main() -> None:
             train_obs_value=train_obs_value,
             train_inc_aux_pol=bool(model.use_inc_aux and args.inc_aux_pol_coef > 0.0),
             split_pol_val=need_split_pol_val,
+            v20_lr_mult=float(args.v20_lr_mult),
         )
         anchor_net: FastArkNovaPPONet | None = None
         if args.anchor_ckpt.strip() and float(args.anchor_kl_start) > 0.0:
             anchor_net, _anc_meta = load_ppo_checkpoint(args.anchor_ckpt.strip(), device, use_ema=True)
+            if fixed_board_id is None:
+                anchor_net.fixed_board_id = None
+                anchor_net.cfg["fixed_board_id"] = None
+                assert anchor_net.fixed_board_id is None and anchor_net.cfg.get("fixed_board_id") is None
             anchor_net.eval()
             for _p in anchor_net.parameters():
                 _p.requires_grad_(False)
             print(
                 f"[ANCHOR-KL] Loaded frozen anchor {args.anchor_ckpt.strip()} "
-                f"(kl={args.anchor_kl_start:.4f} -> 0 @ {args.anchor_kl_end_m:.1f}M)",
+                f"(kl={args.anchor_kl_start:.4f} -> 0 @ {args.anchor_kl_end_m:.1f}M, fixed_bid={anchor_net.fixed_board_id})",
                 flush=True,
             )
         if ckpt_raw is not None and "optimizer" in ckpt_raw:
@@ -4352,6 +4736,8 @@ def main() -> None:
                 cg_batch_buckets=cg_b_buckets,
                 shared_cg_pool=shared_cg_pool,
                 shared_cg_stream=shared_cg_stream,
+                enc_v20=bool(getattr(model, "enc_v20", False)),
+                use_v20_public_history=bool(getattr(model, "use_v20_public_history", False)),
             )
             if resume_mixed_opp_state is not None:
                 mixed_opp_orch.load_state_dict(resume_mixed_opp_state)
@@ -4425,6 +4811,17 @@ def main() -> None:
         )
         eff_has_w2_1w = bool(args.w2_1w_prob > 0.0)
         eff_has_upg_explore = bool(args.upg_explore_prob > 0.0)
+        eff_enc_v20 = bool(
+            args.enc_v20
+            or args.graft_v20
+            or args.use_v20_public_history
+            or getattr(model, "enc_v20", False)
+        )
+        eff_collect_history = bool(
+            args.use_v20_public_history or getattr(model, "use_v20_public_history", False)
+        )
+        if (eff_enc_v20 or eff_collect_history) and hasattr(model, "strict_v20_inputs"):
+            model.strict_v20_inputs = True
         rollout_buf = GpuRolloutBuffer(
             max_steps=max_steps,
             device=device,
@@ -4434,6 +4831,9 @@ def main() -> None:
             collect_inc_aux=eff_collect_inc_aux,
             has_w2_1w=eff_has_w2_1w,
             has_upg_explore=eff_has_upg_explore,
+            collect_history=eff_collect_history,
+            enc_v20=eff_enc_v20,
+            collect_v20=eff_enc_v20,
         )
         init_opp_map_w: list[float] | None = None
         if args.opp_map_weights.strip():
@@ -4487,6 +4887,9 @@ def main() -> None:
             rgsc_min_turn=int(args.rgsc_min_turn),
             rgsc_max_turn=int(args.rgsc_max_turn),
             rgsc_max_buf=int(args.rgsc_max_buf),
+            rgsc_selfplay_only=(not bool(args.no_rgsc_selfplay_only)),
+            collect_history=eff_collect_history,
+            enc_v20=eff_enc_v20,
         )
         rollout_cg_runner: CudaGraphRolloutRunner | None = (
             CudaGraphRolloutRunner(
@@ -4521,8 +4924,9 @@ def main() -> None:
 
         n_params = sum(p.numel() for p in model.parameters())
         map_desc = map_pool[0] if len(map_pool) == 1 else f"{len(map_pool)}maps(fixed_bid={model.fixed_board_id})"
+        enc_tag = f"v20(hist={eff_collect_history})" if eff_enc_v20 else f"v{args.encoder_version}"
         print(
-            f"[ROUTE1-PPO INIT] params={n_params:,} | enc=v{args.encoder_version} | maps={map_desc} | "
+            f"[ROUTE1-PPO INIT] params={n_params:,} | enc={enc_tag} | maps={map_desc} | "
             f"envs={args.num_pools}x{args.envs_per_pool}x{args.horizon}={max_steps:,}/upd | "
             f"mb={args.minibatch_size} ep={args.epochs}(vep={args.value_epochs},vlrm={args.val_lr_mult:.2f},tkl={args.target_kl:.3f}) | "
             f"pk_align={args.pack_len_align} comp_opts={args.compile_score_opts} cg={use_rollout_cg} obs_v={train_obs_value}(dw={args.obs_distill_weight:.2f}) | "
@@ -4542,12 +4946,23 @@ def main() -> None:
             else (1 << 60)
         )
         pfsp_rot_gen = 0
+        pfsp_gen_to_snap: dict[int, int] = {}
+
+        def _bind_pfsp_gen(chosen_snap: Any) -> None:
+            nonlocal pfsp_rot_gen
+            pfsp_rot_gen += 1
+            if chosen_snap is not None:
+                pfsp_gen_to_snap[pfsp_rot_gen] = int(chosen_snap.snap_id)
+                if len(pfsp_gen_to_snap) > 64:
+                    oldest_g = min(pfsp_gen_to_snap.keys())
+                    pfsp_gen_to_snap.pop(oldest_g, None)
+            collector.set_opp_snap_id(1, pfsp_rot_gen)
+
         if mixed_opp_orch is not None:
             init_groups = mixed_opp_orch.compute_active_groups(total_dec, league.size)
             if mixed_opp_orch.pfsp_net is not None and league.size > 0 and any(oid == 1 for oid, _ in init_groups):
-                league.sample_and_load_opponent(mixed_opp_orch.pfsp_net, device)
-                pfsp_rot_gen += 1
-                collector.set_opp_snap_id(1, pfsp_rot_gen)
+                _chosen0 = league.sample_and_load_opponent(mixed_opp_orch.pfsp_net, device)
+                _bind_pfsp_gen(_chosen0)
             if init_groups:
                 collector.set_group_fractions(init_groups, immediate=True)
             if args.compile_opp and device.type == "cuda":
@@ -4762,9 +5177,8 @@ def main() -> None:
                     pfsp_is_active = any(oid == 1 for oid, _ in active_groups)
                     if pfsp_is_active and mixed_opp_orch.pfsp_net is not None:
                         if pfsp_rot_gen == 0 or updates_since_rotate >= args.pool_rotate_every or league.active_is_dominated:
-                            league.sample_and_load_opponent(mixed_opp_orch.pfsp_net, device)
-                            pfsp_rot_gen += 1
-                            collector.set_opp_snap_id(1, pfsp_rot_gen)
+                            _ch = league.sample_and_load_opponent(mixed_opp_orch.pfsp_net, device)
+                            _bind_pfsp_gen(_ch)
                             updates_since_rotate = 0
                     collector.set_group_fractions(active_groups, immediate=False)
                 elif ext_opp_mgr is not None:
@@ -4783,15 +5197,13 @@ def main() -> None:
                     and league.size > 0
                 ):
                     if collector.active_pool_frac == 0.0:
-                        league.sample_and_load_opponent(opp_net, device)
-                        pfsp_rot_gen += 1
-                        collector.set_opp_snap_id(1, pfsp_rot_gen)
+                        _ch = league.sample_and_load_opponent(opp_net, device)
+                        _bind_pfsp_gen(_ch)
                         collector.set_pool_fraction(args.pool_fraction)
                         updates_since_rotate = 0
                     elif updates_since_rotate >= args.pool_rotate_every or league.active_is_dominated:
-                        league.sample_and_load_opponent(opp_net, device)
-                        pfsp_rot_gen += 1
-                        collector.set_opp_snap_id(1, pfsp_rot_gen)
+                        _ch = league.sample_and_load_opponent(opp_net, device)
+                        _bind_pfsp_gen(_ch)
                         updates_since_rotate = 0
 
                 cur_lr_base = lr_schedule(
@@ -4809,7 +5221,7 @@ def main() -> None:
                 pol_warm_scale = 1.0
                 cur_freeze_policy = False
                 if float(args.hl_critic_warmup_m) > 0.0:
-                    hl_p0 = float(args.init_pol_lr_mult) if float(args.init_pol_lr_mult) < 1.0 else 0.0
+                    hl_p0 = 0.0 if hl_auto_freeze_pol else (float(args.init_pol_lr_mult) if float(args.init_pol_lr_mult) < 1.0 else 0.0)
                     eff_val_gs, hl_pol_scale, cur_freeze_policy = compute_hl_critic_warmup_schedule(
                         total_dec,
                         warmup_m=float(args.hl_critic_warmup_m),
@@ -5016,6 +5428,17 @@ def main() -> None:
                     upg_explore_prob=cur_upg_explore,
                     build2_force_prob=cur_build2_force,
                     track_build2=(args.build2_force_prob > 0.0),
+                    collect_history=eff_collect_history,
+                )
+                cur_anchor_kl_coef = (
+                    float(args.anchor_kl_start) * max(0.0, 1.0 - float(total_dec) / max(1.0, float(args.anchor_kl_end_m) * 1e6))
+                    if (
+                        anchor_net is not None
+                        and float(args.anchor_kl_start) > 0.0
+                        and float(args.anchor_kl_end_m) > 0.0
+                        and float(total_dec) < float(args.anchor_kl_end_m) * 1e6
+                    )
+                    else 0.0
                 )
                 u_stats = ppo_update(
                     model,
@@ -5058,15 +5481,12 @@ def main() -> None:
                     inc_aux_world_coef=(float(args.inc_aux_world_coef) if eff_collect_inc_aux else 0.0),
                     inc_aux_obs_coef=(float(args.inc_aux_obs_coef) if (eff_collect_inc_aux and train_obs_value) else 0.0),
                     inc_aux_pol_coef=(float(args.inc_aux_pol_coef) if eff_collect_inc_aux else 0.0),
-                    anchor_net=(anchor_net if (anchor_net is not None and float(total_dec) < float(args.anchor_kl_end_m) * 1e6) else None),
-                    anchor_kl_coef=(
-                        float(args.anchor_kl_start) * max(0.0, 1.0 - float(total_dec) / max(1.0, float(args.anchor_kl_end_m) * 1e6))
-                        if (anchor_net is not None and float(args.anchor_kl_start) > 0.0 and float(args.anchor_kl_end_m) > 0.0)
-                        else 0.0
-                    ),
+                    anchor_net=(anchor_net if cur_anchor_kl_coef > 0.0 else None),
+                    anchor_kl_coef=cur_anchor_kl_coef,
                     anchor_kl_exclude_upgrade=bool(args.anchor_kl_exclude_upgrade),
                     clutch_turn_weighting=bool(args.clutch_turn_weighting),
                     clutch_high_turn=int(args.clutch_high_turn),
+                    v20_slice_lr_mult=float(args.v20_slice_lr_mult),
                     freeze_policy=bool(cur_freeze_policy),
                 )
                 is_kl_abort = u_stats.get("kl_abort", 0.0) > 0.5
@@ -5168,7 +5588,9 @@ def main() -> None:
                         collector.set_opp_map_weights(opp_map_pfsp_tracker.weights())
 
                 if mixed_opp_orch is not None:
-                    retire_msgs = mixed_opp_orch.record_audits(audits, league, pfsp_rot_gen)
+                    retire_msgs = mixed_opp_orch.record_audits(
+                        audits, league, pfsp_rot_gen, gen_to_snap=pfsp_gen_to_snap
+                    )
                     for rm in retire_msgs:
                         print(rm, flush=True)
                     if args.pool_fraction > 0.0 and total_dec >= args.pool_start_decisions:
@@ -5178,19 +5600,26 @@ def main() -> None:
                         league.add_ema_snapshot(ema.ema, total_dec, milestone=True)
                         next_mile_dec += int(args.pool_milestone_every_m * 1e6)
                 elif ext_opp_mgr is None:
-                    # Exact `opp_snap_id == pfsp_rot_gen` attribution (zero `grace=2` cross-snap leak!)
-                    pfsp_w = 0.0
-                    pfsp_g = 0
+                    # Exact per-snapshot attribution via `pfsp_gen_to_snap` (zero cross-snap leak AND zero dropped rotation-straddler games!)
+                    pfsp_by_snap: dict[int, list[float]] = {}
                     for g in audits:
-                        if g.get("is_selfplay", True) or g.get("truncated", False):
+                        if g.get("is_selfplay", True) or g.get("truncated", False) or g.get("is_rgsc_restart", False):
                             continue
-                        if int(g.get("opp_id", 1)) == 1 and int(g.get("opp_snap_id", 0)) == pfsp_rot_gen and pfsp_rot_gen > 0:
-                            ls = int(g.get("learner_seat", 0))
-                            ws = g.get("winners", [])
-                            pfsp_w += 0.5 if len(ws) > 1 else (1.0 if ls in ws else 0.0)
-                            pfsp_g += 1
-                    if pfsp_g > 0:
-                        league.record_vs_active(pfsp_w, pfsp_g)
+                        if int(g.get("opp_id", 1)) == 1:
+                            gid = int(g.get("opp_snap_id", 0))
+                            sid = pfsp_gen_to_snap.get(gid)
+                            if sid is not None:
+                                ls = int(g.get("learner_seat", 0))
+                                ws = g.get("winners", [])
+                                y = 0.5 if len(ws) > 1 else (1.0 if ls in ws else 0.0)
+                                acc = pfsp_by_snap.get(sid)
+                                if acc is None:
+                                    pfsp_by_snap[sid] = [y, 1.0]
+                                else:
+                                    acc[0] += y
+                                    acc[1] += 1.0
+                    for sid, (sw, sg) in pfsp_by_snap.items():
+                        league.record_vs_snap(sid, sw, int(sg))
                     if args.pool_fraction > 0.0 and total_dec >= args.pool_start_decisions:
                         if league.size == 0 or (update_idx % args.pool_snap_every == 0):
                             league.add_ema_snapshot(ema.ema, total_dec, milestone=False)
@@ -5289,7 +5718,8 @@ def main() -> None:
                         "avg_opts": round(r_stats["avg_opts"], 2),
                         "lr": cur_lr,
                         "ent_coef": cur_ent,
-                        "mgn_coef": round(cur_mgn_coef, 4),
+                        "margin_reward_coef": round(cur_mgn_coef, 4),
+                        "mgn_coef": round(float(args.mgn_coef), 4),
                         "win_speed_coef": round(cur_win_speed, 4),
                         "spon2_force_prob": round(cur_spon2_force, 4),
                         "spon2_free_rate": round(spon2_free_picks_accum / max(1, spon2_free_total_accum), 4) if spon2_free_total_accum > 0 else -1.0,
@@ -5331,6 +5761,19 @@ def main() -> None:
                         "ce_gamma_rms": round(float(u_stats.get("ce_gamma_rms", 0.0)), 4),
                         "film_w_rms": round(float(u_stats.get("film_w_rms", 0.0)), 6),
                         "map_norm_rms": round(float(u_stats.get("map_norm_rms", 0.0)), 4),
+                        "opt_film_s_rms": round(float(u_stats.get("opt_film_s_rms", 0.0)), 6),
+                        "opt_film_o_rms": round(float(u_stats.get("opt_film_o_rms", 0.0)), 6),
+                        "opt_film_s_max": round(float(u_stats.get("opt_film_s_max", 0.0)), 6),
+                        "opt_film_o_max": round(float(u_stats.get("opt_film_o_max", 0.0)), 6),
+                        "v20_pol_side_rms": round(float(u_stats.get("v20_pol_side_rms", 0.0)), 6),
+                        "v20_pol_side_max": round(float(u_stats.get("v20_pol_side_max", 0.0)), 6),
+                        "v20_val_side_rms": round(float(u_stats.get("v20_val_side_rms", 0.0)), 6),
+                        "v20_val_side_max": round(float(u_stats.get("v20_val_side_max", 0.0)), 6),
+                        "v20_cc_rms": round(float(u_stats.get("v20_cc_rms", 0.0)), 6),
+                        "v20_mc_rms": round(float(u_stats.get("v20_mc_rms", 0.0)), 6),
+                        "v20_od_rms": round(float(u_stats.get("v20_od_rms", 0.0)), 6),
+                        "anchor_kl": round(float(u_stats.get("anchor_kl", 0.0)), 5),
+                        "anchor_kl_coef": round(float(cur_anchor_kl_coef), 5),
                         "uow_worker": uow_wrk_accum,
                         "uow_upgrade": uow_upg_accum,
                         "uow_wrk_pct": uow_wrk_pct,
@@ -5442,6 +5885,16 @@ def main() -> None:
                         if (args.epochs > 1 or kl_tag)
                         else ""
                     )
+                    akl_str = (
+                        f" akl={float(u_stats.get('anchor_kl', 0.0)):.4f}(c={cur_anchor_kl_coef:.3f})"
+                        if (cur_anchor_kl_coef > 0.0 or float(u_stats.get("anchor_kl", 0.0)) > 0.0)
+                        else ""
+                    )
+                    of_str = (
+                        f" of={float(u_stats.get('opt_film_s_rms', 0.0)):.3f}/{float(u_stats.get('opt_film_o_rms', 0.0)):.3f}"
+                        if bool(getattr(model, "use_option_film", False))
+                        else ""
+                    )
                     print(
                         f"u={update_idx:5d} dec={total_dec/1e6:6.2f}M | "
                         f"e2e={win_decs:7,.0f} dec/s (roll={r_stats['rollout_s']*1e3:5.1f}ms "
@@ -5450,7 +5903,7 @@ def main() -> None:
                         f"lm={u_stats['loss_mgn']:.3f}(ev={r_stats['ev_mgn']:+.2f}){obs_str}{sat_str} "
                         f"gn={u_stats['grad_norm']:.2f}/{u_stats['grad_norm_val']:.2f} "
                         f"ent={u_stats['entropy']:.3f}(bc={u_stats['bcat_ent']:.2f},z={u_stats['logit_z']:.2f}) "
-                        f"kl={u_stats['approx_kl']:.4f}{ep_str}{rgsc_str}{aud_str}",
+                        f"kl={u_stats['approx_kl']:.4f}{akl_str}{of_str}{ep_str}{rgsc_str}{aud_str}",
                         flush=True,
                     )
                     win_t0 = t_upd1

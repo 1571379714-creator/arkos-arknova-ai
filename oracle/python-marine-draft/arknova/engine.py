@@ -694,41 +694,31 @@ def _turn_apply(state, frame, option):
 
 
 def _repeat_options(state, frame):
-    """Multiplier token: the action just executed may be executed a second time."""
+    """Multiplier token: the action just executed may be executed a second time with independent X-token boost."""
     p = frame.player
     turn = state.turn
-    if state.ruleset == "marine" and not turn["xtoken"]:
+    if not turn["xtoken"]:
         return _action_strength_options(state, p, turn["action"], turn["base_strength"]) + [E.SKIP]
-    if turn["xtoken"]:
-        can = state.players[p].xtokens < T.MAX_XTOKENS
-    else:
-        can = ACTIONS[turn["action"]][0](state, p, turn["strength"])
+    can = state.players[p].xtokens < T.MAX_XTOKENS
     return ([Option(("repeat",), f"Use the x2 token: {turn['action']} again")] if can else []) + [E.SKIP]
 
 
 def _repeat_apply(state, frame, option):
     pop(state, frame)
-    if state.ruleset == "marine":
-        if option.key[0] == "skip":
+    if option.key[0] == "skip":
+        if state.ruleset == "marine":
             state.turn["multiplier_left"] = 0
-            return
+        return
+    if state.ruleset == "marine":
         E.remove_action_token(state, frame.player, state.turn["action"], "multiplier")
         state.turn["multiplier_left"] -= 1
-        if state.turn["xtoken"]:
-            E.gain(state, frame.player, "xtoken", 1)
-            return
-        strength = state.turn["base_strength"] + _pay_action_boost(state, frame.player, option.key)
-        state.turn["strength"] = strength
-        state.turn.pop("pavilion_x_paid", None)
-        ACTIONS[state.turn["action"]][1](state, frame.player, strength)
-        return
-    if option.key[0] != "repeat":
-        return
     if state.turn["xtoken"]:
         E.gain(state, frame.player, "xtoken", 1)
-    else:
-        state.turn.pop("pavilion_x_paid", None)
-        ACTIONS[state.turn["action"]][1](state, frame.player, state.turn["strength"])
+        return
+    strength = state.turn["base_strength"] + _pay_action_boost(state, frame.player, option.key)
+    state.turn["strength"] = strength
+    state.turn.pop("pavilion_x_paid", None)
+    ACTIONS[state.turn["action"]][1](state, frame.player, strength)
 
 
 def _turn_end(state, frame):

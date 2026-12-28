@@ -369,7 +369,7 @@ def _paid_options(state, frame):
     people = state.map_for(frame.player).get("people", ())
     if frame.data.get("free_people"):
         return [Option(("play", c), f"Play {cards.name(state, c)} for free")
-                for c in player.hand if c in people and can_play(state, frame.player, c)] + [E.SKIP]
+                for c in player.hand if (c in people or c == "282") and can_play(state, frame.player, c)] + [E.SKIP]
     return [Option(("play", c), f"Play {cards.name(state, c)} for {_level(state, frame.player, c)} money")
             for c in player.hand
             if can_play(state, frame.player, c) and player.money >= _level(state, frame.player, c)] + [E.SKIP]

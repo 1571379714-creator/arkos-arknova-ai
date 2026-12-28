@@ -210,6 +210,9 @@ div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :
  }
 }
 @media(max-width:640px){
+ div.exercise-shell.bga-layout .bga-action-bar{--action-bar-base-height:76px}
+ div.exercise-shell.bga-layout .bga-action-bar .control,
+ div.exercise-shell.bga-layout .bga-action-bar.controls-expanded .control{max-height:none!important;overflow:visible!important}
  div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker{display:grid!important;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;width:100%!important}
  div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker .action-choice{
   width:100%!important;min-width:0!important;height:66px!important;min-height:66px!important;padding:4px 2px!important;display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:1px;
@@ -218,6 +221,8 @@ div.exercise-shell.bga-layout .bga-action-bar:not(.controls-expanded) .control :
  div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker .action-choice .picture svg{width:20px!important;height:20px!important}
  div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker .action-choice b{font-size:11px!important;line-height:14px!important}
  div.exercise-shell.bga-layout .bga-action-bar .control .match-action-picker .action-choice small{font-size:10px!important;line-height:12px!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .root-action-detail>button{flex:1 1 auto;min-height:36px!important}
+ div.exercise-shell.bga-layout .bga-action-bar .control .boost-buttons button{min-width:32px;width:32px;height:32px}
  div.exercise-shell.bga-layout .bga-action-bar .control .building-supply .building-choice{width:auto!important;min-width:70px!important;flex:1 1 74px;max-width:106px;height:auto!important;min-height:54px!important;padding:4px 3px!important}
  div.exercise-shell.bga-layout .bga-action-bar .control .building-supply .building-art{width:100%!important;max-width:64px}
  div.exercise-shell.bga-layout .bga-action-bar .control .card-choice-wrap{width:calc(50% - 4px)!important;min-width:136px!important;max-width:100%;flex:1 1 140px!important}

@@ -970,11 +970,7 @@ pub fn paid_options(
         let mdef = data.map(state.map_id_for(p));
         if mdef.is_lagoon {
             for &c in &player.hand {
-                // `board["people"]` in Lagoon excludes Promo #282 (`sponsors.py:371`)
-                if c != data.special.c282
-                    && data.card(c).is_person_sponsor
-                    && can_play(state, p, c, data)
-                {
+                if data.card(c).is_person_sponsor && can_play(state, p, c, data) {
                     out.push(ActionKey::SponsorPlay {
                         card: c,
                         discount: false,

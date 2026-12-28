@@ -183,8 +183,10 @@ def _pavilions(state, frame):
 
 
 def _expedition_options(state, frame):
+    from . import promo
     return [E.SKIP, Option(("dive",))] + [Option(("discard_person", cid))
-                                         for cid in state.players[frame.player].zoo_cards if cid in PERSON_SPONSORS]
+                                         for cid in state.players[frame.player].zoo_cards
+                                         if promo.person_sponsor(state, cid)]
 
 
 def _expedition_apply(state, frame, option):
@@ -316,6 +318,9 @@ def _relocate_apply(state, frame, option):
         zoo.buildings[new_id].cells = frozenset(new_cells)
         zoo.cell_owner.update((cell, new_id) for cell in new_cells)
     zoo._sync_masks()
+    from . import map_rules
+    for b in zoo.buildings:
+        map_rules._outdoor(state, frame.player, b)
     E.coverage_rewards(state, frame.player, (), added_cells=zoo.cell_owner.keys() - before, physical_coverage=False)
 
 

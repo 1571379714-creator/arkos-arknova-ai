@@ -793,6 +793,12 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                     .transpose()?
                     .unwrap_or(v0))
             };
+            let get_u32 = |k: &str, v0: u32| -> PyResult<u32> {
+                Ok(d.get_item(k)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or(v0))
+            };
             let get_bool = |k: &str, v0: bool| -> PyResult<bool> {
                 Ok(d.get_item(k)?
                     .map(|v| v.extract())
@@ -916,6 +922,7 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                     def.force_expand_all_upgrades,
                 )?,
                 upgrade_prior_weight,
+                time_budget_ms: get_u32("time_budget_ms", def.time_budget_ms)?,
             }))
         }
         other => Err(PyValueError::new_err(format!("unknown agent kind: {other}"))),

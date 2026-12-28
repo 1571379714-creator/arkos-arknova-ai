@@ -48,67 +48,44 @@ enum TargetStat {
 
 fn ability_targets(
     state: &GameState,
-    p: u8,
+    _p: u8,
     stat: TargetStat,
     minimum: i32,
     data: &GameData,
 ) -> SmallVec<[u8; MAX_PLAYERS]> {
-    if state.is_marine() {
-        let c225 = data.special.c225;
-        let mut eligible: SmallVec<[(u8, i32); MAX_PLAYERS]> = SmallVec::new();
-        for (q, pl) in state.players.iter().enumerate() {
-            if !pl.has_card(c225) {
-                let v = match stat {
-                    TargetStat::Appeal => pl.appeal,
-                    TargetStat::Conservation => pl.conservation,
-                };
-                eligible.push((q as u8, v));
-            }
+    let c225 = data.special.c225;
+    let mut eligible: SmallVec<[(u8, i32); MAX_PLAYERS]> = SmallVec::new();
+    for (q, pl) in state.players.iter().enumerate() {
+        if !pl.has_card(c225) {
+            let v = match stat {
+                TargetStat::Appeal => pl.appeal,
+                TargetStat::Conservation => pl.conservation,
+            };
+            eligible.push((q as u8, v));
         }
-        let top = eligible.iter().map(|&(_, v)| v).max().unwrap_or(-1);
-        let mut out = SmallVec::new();
-        for (q, v) in eligible {
-            if v == top && top >= minimum {
-                out.push(q);
-            }
-        }
-        return out;
     }
-    let mut vals: SmallVec<[i32; MAX_PLAYERS]> = SmallVec::new();
-    for pl in &state.players {
-        vals.push(match stat {
-            TargetStat::Appeal => pl.appeal,
-            TargetStat::Conservation => pl.conservation,
-        });
-    }
-    let top = vals.iter().copied().max().unwrap_or(-1);
+    let top = eligible.iter().map(|&(_, v)| v).max().unwrap_or(-1);
     let mut out = SmallVec::new();
-    if top < minimum {
-        return out;
-    }
-    for (q, &v) in vals.iter().enumerate() {
-        let q_u8 = q as u8;
-        if v == top && q_u8 != p && E::affected(state, q_u8, data) {
-            out.push(q_u8);
+    for (q, v) in eligible {
+        if v == top && top >= minimum {
+            out.push(q);
         }
     }
     out
 }
 
 pub fn offer_pilfer(state: &mut GameState, thief: u8, target: u8, data: &GameData) {
-    if state.is_marine() {
-        if thief == target || !E::affected(state, target, data) {
-            return;
-        }
-        let victim = &state.players[target as usize];
-        if victim.hand.is_empty() {
-            pilfer_transfer(state, thief, target, false);
-            return;
-        }
-        if victim.money < 5 {
-            pilfer_transfer(state, thief, target, true);
-            return;
-        }
+    if thief == target || !E::affected(state, target, data) {
+        return;
+    }
+    let victim = &state.players[target as usize];
+    if victim.hand.is_empty() {
+        pilfer_transfer(state, thief, target, false);
+        return;
+    }
+    if victim.money < 5 {
+        pilfer_transfer(state, thief, target, true);
+        return;
     }
     state.push(Frame::AbPilfer {
         player: target,
@@ -121,7 +98,16 @@ pub fn pilfer_transfer(state: &mut GameState, thief: u8, victim: u8, give_card: 
         let n = state.players[victim as usize].hand.len();
         let idx = state.rng.randrange(n);
         let transferred = state.players[victim as usize].hand.remove(idx);
-        E::to_hand(state, thief, transferred, !state.is_marine());
+        let public = !state.is_marine();
+        E::to_hand(state, thief, transferred, public);
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::PilferTransfer {
+                thief,
+                victim,
+                card: transferred,
+                public,
+            }
+        });
     } else {
         let paid = state.players[victim as usize].money.min(5);
         state.players[victim as usize].money -= paid;
@@ -415,14 +401,23 @@ pub fn execute_ability(
                     if state.final_deck.is_empty() && !state.final_discard.is_empty() {
                         std::mem::swap(&mut state.final_deck, &mut state.final_discard);
                         state.rng.shuffle(&mut state.final_deck);
+                        crate::public_events::emit_if(state.probing_venom, || {
+                            crate::public_events::PublicEvent::FinalDeckReshuffled
+                        });
                     }
                     if let Some(c) = state.final_deck.pop() {
+                        crate::public_events::emit_if(state.probing_venom, || {
+                            crate::public_events::PublicEvent::FinalDeckPopped
+                        });
                         drawn.push(c);
                     }
                 }
             } else {
                 for _ in 0..2 {
                     if let Some(c) = state.final_deck.pop() {
+                        crate::public_events::emit_if(state.probing_venom, || {
+                            crate::public_events::PublicEvent::FinalDeckPopped
+                        });
                         drawn.push(c);
                     }
                 }
@@ -508,23 +503,10 @@ pub fn execute_ability(
                 {
                     continue;
                 }
-                if state.is_marine() {
-                    let slots: SmallVec<[ActionKind; 5]> =
-                        state.players[q].slots.iter().copied().take(count).collect();
-                    for act in slots {
-                        E::add_action_token(state, q_u8, act, TokenKind::Venom);
-                    }
-                } else {
-                    let slots: SmallVec<[ActionKind; 5]> = state.players[q].slots.clone();
-                    let mut left = count;
-                    for act in slots {
-                        if left == 0 {
-                            break;
-                        }
-                        if E::add_action_token(state, q_u8, act, TokenKind::Venom) {
-                            left -= 1;
-                        }
-                    }
+                let slots: SmallVec<[ActionKind; 5]> =
+                    state.players[q].slots.iter().copied().take(count).collect();
+                for act in slots {
+                    E::add_action_token(state, q_u8, act, TokenKind::Venom);
                 }
             }
         }
@@ -539,26 +521,13 @@ pub fn execute_ability(
                 }
                 let left = usize::from(state.players[q].appeal > my_app)
                     + usize::from(state.players[q].conservation > my_cons);
-                if state.is_marine() {
-                    if left > 0 {
-                        let len = state.players[q].slots.len();
-                        let start = len.saturating_sub(left);
-                        let slots: SmallVec<[ActionKind; 5]> =
-                            state.players[q].slots[start..].iter().copied().collect();
-                        for act in slots {
-                            E::add_action_token(state, q_u8, act, TokenKind::Constriction);
-                        }
-                    }
-                } else {
-                    let slots: SmallVec<[ActionKind; 5]> = state.players[q].slots.clone();
-                    let mut rem = left;
-                    for act in slots.into_iter().rev() {
-                        if rem == 0 {
-                            break;
-                        }
-                        if E::add_action_token(state, q_u8, act, TokenKind::Constriction) {
-                            rem -= 1;
-                        }
+                if left > 0 {
+                    let len = state.players[q].slots.len();
+                    let start = len.saturating_sub(left);
+                    let slots: SmallVec<[ActionKind; 5]> =
+                        state.players[q].slots[start..].iter().copied().collect();
+                    for act in slots {
+                        E::add_action_token(state, q_u8, act, TokenKind::Constriction);
                     }
                 }
             }
@@ -629,12 +598,30 @@ pub fn ab_resist_apply(state: &mut GameState, option: &ActionKey) {
     };
     let kept = keep[0];
     state.players[p as usize].final_cards.push(kept);
-    for c in cards {
-        if c != kept {
-            if state.is_marine() {
+    if state.is_marine() {
+        for &c in &cards {
+            if c != kept {
                 state.final_discard.push(c);
-            } else {
+            }
+        }
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::FinalDiscardToPile {
+                player: p,
+                cards: cards.iter().copied().filter(|&c| c != kept).collect(),
+            }
+        });
+    } else {
+        for &c in &cards {
+            if c != kept {
                 state.final_deck.insert(0, c);
+                let fd_len = state.final_deck.len();
+                crate::public_events::emit_if(state.probing_venom, || {
+                    crate::public_events::PublicEvent::FinalDiscardToBottom {
+                        player: p,
+                        card: c,
+                        final_deck_len_after: fd_len,
+                    }
+                });
             }
         }
     }
@@ -680,6 +667,12 @@ pub fn ab_dig_apply(state: &mut GameState, option: &ActionKey, data: &GameData) 
             let pos = hand.iter().position(|&c| c == cid).unwrap();
             hand.remove(pos);
             state.discard.push(cid);
+            crate::public_events::emit_if(state.probing_venom, || {
+                crate::public_events::PublicEvent::PublicLeaveHand {
+                    player: p,
+                    card: cid,
+                }
+            });
             if let Some(d) = drawn {
                 E::to_hand(state, p, d, false);
             }

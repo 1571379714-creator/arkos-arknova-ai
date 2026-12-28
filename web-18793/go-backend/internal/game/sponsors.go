@@ -782,7 +782,7 @@ func (s *State) sponsorCoverageEffects(p *Player, cells []Hex) ([]RuntimeEffect,
 					}
 					touch := false
 					for _, cell := range boardReadOnly(p) {
-						if cell.Terrain == c.Terrain && !covered(p, cell.Hex) && adjacent(h, cell.Hex) {
+						if liveTerrain(p, cell) == c.Terrain && adjacent(h, cell.Hex) {
 							touch = true
 						}
 					}

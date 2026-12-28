@@ -61,6 +61,7 @@ mod tests {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: false,
+            euclid_rel_seat: false,
         };
         let b = encode_batch(&[(st, opts)], cfg, data);
         let mut h: u64 = 0xCBF2_9CE4_8422_2325;
@@ -327,6 +328,7 @@ mod tests {
                         compact_option_cells: true,
                         omit_option_effects: true,
                         v18_housing: true,
+                        euclid_rel_seat: false,
                     },
                     gd,
                 );
@@ -554,6 +556,7 @@ mod tests {
                                     compact_option_cells: true,
                                     omit_option_effects: true,
                                     v18_housing: true,
+                                    euclid_rel_seat: false,
                                 },
                                 gd,
                             );

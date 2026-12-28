@@ -765,7 +765,7 @@ func (s *State) accommodate(p *Player, d Definition, c Command) error {
 				return fmt.Errorf("动物不能跨不同类型特殊馆拆分")
 			}
 			kind = thisKind
-			capacity := map[string]int{"small_aquarium": 2, "large_aquarium": 5, "tunnel": 2, "reptile_house": 7, "large_bird_aviary": 5, "petting_zoo": 3}[e.Kind]
+			capacity := map[string]int{"small_aquarium": 2, "large_aquarium": 5, "tunnel": 2, "reptile_house": 5, "large_bird_aviary": 5, "petting_zoo": 3}[e.Kind]
 			if capacity == 0 {
 				return fmt.Errorf("这不是特殊动物馆")
 			}

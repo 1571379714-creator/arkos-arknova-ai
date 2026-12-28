@@ -1901,7 +1901,7 @@
    },
    {
     "position": 2,
-    "required": 4,
+    "required": 3,
     "rewards": [
      {
       "reward": "conservation",
@@ -3851,7 +3851,7 @@
   "human": false,
   "enclosure": {
    "rock": 0,
-   "water": 0
+   "water": 1
   },
   "tags": [
    "bear",
@@ -3900,7 +3900,7 @@
    ],
    "size": 4,
    "rock": 0,
-   "water": 0,
+   "water": 1,
    "min_border": 0,
    "needs_adjacency": true
   }
@@ -4337,8 +4337,8 @@
     "icon_only": false
    }
   ],
-  "appeal": 0,
-  "conservation": 0,
+  "appeal": 1,
+  "conservation": 1,
   "reputation": 0
  },
  {
@@ -7500,7 +7500,7 @@
   "enclosure": {
    "standard_size": 2,
    "rock": 0,
-   "water": 0,
+   "water": 1,
    "special": [
     {
      "type": "Reptile House",

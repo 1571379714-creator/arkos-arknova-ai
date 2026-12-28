@@ -223,12 +223,24 @@ def _appeal_per_icon(card_ids_to_icon):
 _appeal_per_icon({"208": "science", "241": "water", **{c: i for c, i in CATEGORY_CARD.items()}})
 
 
+def _is_active_terrain(zoo, cell, terrain, *, uncovered_only=False):
+    if cell not in zoo.mapdef.cells or zoo.mapdef.cells[cell].terrain != terrain:
+        return False
+    if not uncovered_only or cell not in zoo.cell_owner:
+        return True
+    return terrain == "water" and zoo.buildings[zoo.cell_owner[cell]].kind == "tunnel"
+
+
 def _terrain_counts(state, p, terrain):
     zoo = state.players[p].zoo
     if state.ruleset != "marine":
         return mapinfo.connected_terrain(zoo, terrain)
-    cells = [c for c in mapinfo.terrain_cells(zoo, terrain) if c not in zoo.cell_owner]
-    connected = sum(mapinfo.next_to_building(zoo, c) for c in cells)
+    cells = [c for c in mapinfo.terrain_cells(zoo, terrain)
+             if _is_active_terrain(zoo, c, terrain, uncovered_only=True)]
+    connected = sum(
+        (c in zoo.cell_owner) or mapinfo.next_to_building(zoo, c)
+        for c in cells
+    )
     return connected, len(cells) - connected
 
 
@@ -262,11 +274,15 @@ def explorer_immediate(state, p):
     E.gain(state, p, "money", 2 * _distinct(state, p, T.CONTINENTS + T.ANIMAL_CATEGORIES))
 
 
-def _marine_immediate_gain(kind, value_fn):
+def _revised_immediate_gain(kind, value_fn):
     def immediate(state, p):
-        if state.ruleset == "marine":
-            E.gain(state, p, kind, value_fn(state, p))
+        E.gain(state, p, kind, value_fn(state, p))
     return immediate
+
+
+def _register_both(primary, secondary, card_id, fn):
+    primary[card_id] = fn
+    secondary[card_id] = fn
 
 
 def _small_animal_count(state, p):
@@ -279,16 +295,25 @@ def _large_animal_count(state, p):
 
 _MARINE_UNIV_MONEY = {0: 0, 1: 2, 2: 5}
 for _cid, _icon in (("210", "americas"), ("211", "europe"), ("212", "australia"), ("213", "asia"), ("214", "africa")):
-    E.MARINE_IMMEDIATE[_cid] = _marine_immediate_gain("appeal", lambda s, p, i=_icon: _icons(s, p).get(i, 0))
-E.MARINE_IMMEDIATE["203"] = _marine_immediate_gain("money", lambda s, p: _MARINE_UNIV_MONEY.get(len(s.players[p].universities), 10))
-E.MARINE_IMMEDIATE["204"] = _marine_immediate_gain("money", lambda s, p: 2 * _icons(s, p).get("science", 0))
-E.MARINE_IMMEDIATE["206"] = _marine_immediate_gain("appeal", lambda s, p: 2 * s.players[p].projects_supported)
-E.MARINE_IMMEDIATE["209"] = _marine_immediate_gain("xtoken", lambda s, p: 1)
-E.MARINE_IMMEDIATE["220"] = _marine_immediate_gain("money", lambda s, p: 3)
-E.MARINE_IMMEDIATE["224"] = _marine_immediate_gain("xtoken", lambda s, p: 1)
-E.MARINE_IMMEDIATE["228"] = _marine_immediate_gain("money", lambda s, p: 2 * _small_animal_count(s, p))
-E.MARINE_IMMEDIATE["229"] = _marine_immediate_gain("appeal", _small_animal_count)
-E.MARINE_IMMEDIATE["230"] = _marine_immediate_gain("appeal", lambda s, p: 2 * _large_animal_count(s, p))
+    _register_both(E.IMMEDIATE, E.MARINE_IMMEDIATE, _cid, _revised_immediate_gain("appeal", lambda s, p, i=_icon: _icons(s, p).get(i, 0)))
+for _cid, _kind, _fn in (
+    ("203", "money", lambda s, p: _MARINE_UNIV_MONEY.get(len(s.players[p].universities), 10)),
+    ("204", "money", lambda s, p: 2 * _icons(s, p).get("science", 0)),
+    ("206", "appeal", lambda s, p: 2 * s.players[p].projects_supported),
+    ("209", "xtoken", lambda s, p: 1),
+    ("220", "money", lambda s, p: 3),
+    ("224", "xtoken", lambda s, p: 1),
+    ("228", "money", lambda s, p: 2 * _small_animal_count(s, p)),
+    ("229", "appeal", _small_animal_count),
+    ("230", "appeal", lambda s, p: 2 * _large_animal_count(s, p)),
+):
+    _register_both(E.IMMEDIATE, E.MARINE_IMMEDIATE, _cid, _revised_immediate_gain(_kind, _fn))
+
+# #225 Quarantine Lab gains 1 X immediately in Marine/BGA print (marine_sponsors handles Marine port).
+E.IMMEDIATE["225"] = _revised_immediate_gain("xtoken", lambda s, p: 1)
+
+
+# #261 Guided School Tours now carries appeal=1, conservation=1 directly in cards.json / cards_base.json.
 
 
 # ---- income ----------------------------------------------------------------------
@@ -338,8 +363,7 @@ def side_entrance_income(state, p):
 
 def _covered_next_to(zoo, building, terrain, *, uncovered_only=False):
     return sum(1 for c in building.cells
-               if any(n in zoo.mapdef.cells and zoo.mapdef.cells[n].terrain == terrain
-                      and (not uncovered_only or n not in zoo.cell_owner)
+               if any(_is_active_terrain(zoo, n, terrain, uncovered_only=uncovered_only)
                       for n in neighbors(c)))
 
 
@@ -428,10 +452,7 @@ def _empty_components_conservation(zoo):
 @E.register(E.ENDGAME, "260")
 def native_farm_animals_endgame(state, p):
     zoo = state.players[p].zoo
-    if state.ruleset == "marine":
-        E.score(state, p, "conservation", _empty_components_conservation(zoo))
-    else:
-        E.score(state, p, "conservation", len(mapinfo.empty_spaces(zoo)) // 6)
+    E.score(state, p, "conservation", _empty_components_conservation(zoo))
 
 
 @E.register(E.ENDGAME, "264")
@@ -439,12 +460,11 @@ def new_world_monkeys_endgame(state, p):
     E.score(state, p, "conservation", mapinfo.bonus_spaces(state.players[p].zoo)[1] // 2)
 
 
-def _marine_endgame_score(kind, value_fn):
+def _revised_endgame_score(kind, value_fn):
     def endgame(state, p):
-        if state.ruleset == "marine":
-            amount = value_fn(state, p)
-            if amount:
-                E.score(state, p, kind, amount)
+        amount = value_fn(state, p)
+        if amount:
+            E.score(state, p, kind, amount)
     return endgame
 
 
@@ -458,11 +478,11 @@ for _cid, _fn in (
     ("220", lambda s, p: int(s.players[p].reputation >= 9)),
     ("221", lambda s, p: int(not mapinfo.empty_border_spaces(s.players[p].zoo))),
 ):
-    E.MARINE_ENDGAME[_cid] = _marine_endgame_score("conservation", _fn)
+    _register_both(E.ENDGAME, E.MARINE_ENDGAME, _cid, _revised_endgame_score("conservation", _fn))
 
-E.MARINE_ENDGAME["214"] = _marine_endgame_score("appeal", lambda s, p: s.players[p].xtokens)
-E.MARINE_ENDGAME["217"] = _marine_endgame_score("appeal", lambda s, p: 5 if s.players[p].zoo.is_fully_covered() else 0)
-E.MARINE_ENDGAME["219"] = _marine_endgame_score(
+_register_both(E.ENDGAME, E.MARINE_ENDGAME, "214", _revised_endgame_score("appeal", lambda s, p: s.players[p].xtokens))
+_register_both(E.ENDGAME, E.MARINE_ENDGAME, "217", _revised_endgame_score("appeal", lambda s, p: 5 if s.players[p].zoo.is_fully_covered() else 0))
+_register_both(E.ENDGAME, E.MARINE_ENDGAME, "219", _revised_endgame_score(
     "appeal",
     lambda s, p: min(6, 2 * min(_icons(s, p).get("water", 0), _icons(s, p).get("rock", 0))),
-)
+))

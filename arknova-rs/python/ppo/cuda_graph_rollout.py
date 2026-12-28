@@ -111,7 +111,7 @@ class CudaGraphRolloutRunner:
             cards, card_tok, inputs, actor_cells, _, moe_gates = self.model._encode_state_full(
                 sbuf, pack_len=pk_pad
             )
-            state = self.model._run_policy_trunk(inputs, moe_gates)
+            state = self.model._run_policy_trunk(inputs, moe_gates, batch=sbuf)
             if not need_value:
                 return cards, card_tok, state, actor_cells, None, None
             v_state = self.model._encode_value_state(sbuf, cards, inputs)
@@ -136,6 +136,19 @@ class CudaGraphRolloutRunner:
         for k in fixed_keys:
             src = tbatch[k][:b]
             dst = sbuf[k]
+            dst[:b].copy_(src)
+            if b < b_pad:
+                dst[b:b_pad].copy_(src[0:1].expand(b_pad - b, *src.shape[1:]))
+        for opt_k in ("v20_global", "pub_history"):
+            if opt_k not in sbuf:
+                continue
+            if opt_k not in tbatch:
+                raise ValueError(
+                    f"CudaGraphRolloutRunner: missing required '{opt_k}' in tbatch "
+                    "(refusing silent zero-padding!)"
+                )
+            dst = sbuf[opt_k]
+            src = tbatch[opt_k][:b]
             dst[:b].copy_(src)
             if b < b_pad:
                 dst[b:b_pad].copy_(src[0:1].expand(b_pad - b, *src.shape[1:]))
@@ -212,6 +225,22 @@ class CudaGraphRolloutRunner:
                     sbuf[pk_name] = torch.zeros(
                         (b_pad, *src.shape[1:]), dtype=src.dtype, device=device
                     )
+            if bool(getattr(self.model, "enc_v20", False)):
+                if "v20_global" not in tbatch:
+                    raise ValueError(
+                        "CudaGraphRolloutRunner: enc_v20=True model missing required 'v20_global' in tbatch "
+                        "(refusing silent zero-padding!)"
+                    )
+                vsrc = tbatch["v20_global"]
+                sbuf["v20_global"] = torch.zeros((b_pad, *vsrc.shape[1:]), dtype=vsrc.dtype, device=device)
+            if bool(getattr(self.model, "use_v20_public_history", False)):
+                if "pub_history" not in tbatch:
+                    raise ValueError(
+                        "CudaGraphRolloutRunner: use_v20_public_history=True model missing required 'pub_history' "
+                        "in tbatch (refusing silent zero-padding!)"
+                    )
+                hsrc = tbatch["pub_history"]
+                sbuf["pub_history"] = torch.zeros((b_pad, *hsrc.shape[1:]), dtype=hsrc.dtype, device=device)
 
             self._fill_static_bucket(sbuf, tbatch, b, pk, b_pad, pk_pad, include_priv)
 
@@ -313,6 +342,8 @@ class CudaGraphRolloutRunner:
             int(tbatch["maps_dyn"].shape[3]),
             int(tbatch["scalars"].shape[1]),
             int(tbatch["maps_dyn"].shape[1]),
+            int(tbatch["v20_global"].shape[1]) if (getattr(self.model, "enc_v20", False) and "v20_global" in tbatch) else (int(getattr(self.model, "v20_global_dim", 70)) if getattr(self.model, "enc_v20", False) else 0),
+            int(tbatch["pub_history"].shape[1]) if (getattr(self.model, "use_v20_public_history", False) and "pub_history" in tbatch) else (int(getattr(self.model, "v20_history_dim", 128)) if getattr(self.model, "use_v20_public_history", False) else 0),
         )
         with torch.inference_mode(False), torch.no_grad():
             if key not in self._buckets:

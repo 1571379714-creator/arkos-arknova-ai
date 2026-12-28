@@ -2176,7 +2176,7 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                 unreachable!()
             };
             if matches!(option, ActionKey::Search(_)) {
-                E::search_icon(state, p, icon, false, data);
+                E::search_icon(state, p, icon, true, data);
             }
         }
         Frame::MarineMark { .. } => {

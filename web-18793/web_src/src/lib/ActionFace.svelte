@@ -1,26 +1,30 @@
 <script lang="ts">
  import {onMount} from 'svelte';
  import {visualStyle,initializeVisualStyle} from './visual-style';
+ import {actionCardImageSrc} from './reference-art';
  import ActionArt from './ActionArt.svelte';import GameIcon from './GameIcon.svelte';
- import type {ReferenceCard} from './reference-types';import {label} from './types';import {actionFace} from './action-card';
+ import type {ReferenceCard} from './reference-types';import {actionFace} from './action-card';
+ import {locale,labelL,trServer} from './i18n';
  export let card:ReferenceCard;export let upgraded=false;export let power:number|undefined=undefined;
- let failedSource='';
+ let failedSources:Record<string,boolean>={};
  onMount(initializeVisualStyle);
  $: face=actionFace(card,upgraded);
- $: referenceSource=`/reference-cards/actions/${face.kind}_${face.variant}_${upgraded?2:1}.webp`;
- $: reference=$visualStyle==='reference'&&failedSource!==referenceSource;
- $: accessibleText=[`${label(face.kind)}${face.variant||''} ${upgraded?'II':'I'} 面效果`,...face.lines,face.tableLabel,face.values.map((value,i)=>`强度${i+1}：${value}`).join('；'),face.extra,face.fullExtra,power===undefined?'':`当前强度 ${power}`].filter(Boolean).join('。');
+ $: localizedActionSource=actionCardImageSrc(face.kind,face.variant,upgraded,$locale);
+ $: legacyActionSource=`/reference-cards/actions/${face.kind}_${face.variant}_${upgraded?2:1}.webp`;
+ $: referenceSource=$visualStyle==='image'&&!failedSources[localizedActionSource]?localizedActionSource:legacyActionSource;
+ $: reference=($visualStyle==='image'||$visualStyle==='reference')&&!failedSources[referenceSource];
+ $: accessibleText=[`${labelL(face.kind,$locale)}${face.variant||''} ${upgraded?'II':'I'}`,...face.lines.map(l=>trServer(l,$locale)),trServer(face.tableLabel,$locale),face.values.map((value,i)=>`${i+1}: ${value}`).join('; '),trServer(face.extra,$locale),trServer(face.fullExtra,$locale),power===undefined?'':`X=${power}`].filter(Boolean).join('. ');
 </script>
 <span class="action-face" class:upgraded class:reference aria-label={accessibleText}>
  {#if reference}
-  {#key referenceSource}<img class="reference-face" src={referenceSource} alt="" on:error={()=>failedSource=referenceSource}/>{/key}
+  {#key referenceSource}<img class="reference-face" src={referenceSource} alt="" on:error={()=>{failedSources={...failedSources,[referenceSource]:true}}}/>{/key}
  {:else}
  <span class="face-art"><ActionArt kind={face.kind} {upgraded}/></span>
- <span class="face-title"><GameIcon kind={face.kind} size={18} framed={false}/>{label(face.kind)}{face.variant||''}<i>{upgraded?'II':'I'}</i></span>
- <span class="face-body">{#each face.lines as text}<span>{text}</span>{/each}</span>
- <span class="face-table-label">{face.tableLabel}</span>
+ <span class="face-title"><GameIcon kind={face.kind} size={18} framed={false}/>{labelL(face.kind,$locale)}{face.variant||''}<i>{upgraded?'II':'I'}</i></span>
+ <span class="face-body">{#each face.lines as text}<span>{trServer(text,$locale)}</span>{/each}</span>
+ <span class="face-table-label">{trServer(face.tableLabel,$locale)}</span>
  <span class="face-strengths">{#each face.values as value,i}<span class:current={power!==undefined&&Math.min(5,power)===i+1}><small>{i+1}</small><b>{value}</b></span>{/each}</span>
- <span class="face-extra" class:variant={!!face.extra} class:empty={!face.extra}>{#if face.extra}<GameIcon kind="wave" size={16}/><span>{face.extra}</span>{/if}</span>
+ <span class="face-extra" class:variant={!!face.extra} class:empty={!face.extra}>{#if face.extra}<GameIcon kind="wave" size={16}/><span>{trServer(face.extra,$locale)}</span>{/if}</span>
  {/if}
 </span>
 <style>

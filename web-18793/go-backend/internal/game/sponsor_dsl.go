@@ -332,10 +332,11 @@ func (s *State) sponsorNumber(player int, raw json.RawMessage, vars map[string]i
 		case "uncovered_terrain_hexes", "uncovered_buildable_hexes", "uncovered_placement_bonus_hexes", "uncovered_bonus_hexes":
 			occupied := occupiedHexes(p)
 			for _, c := range boardReadOnly(p) {
-				if occupied[c.Hex] {
-					continue
-				}
-				if e.Collection == "uncovered_terrain_hexes" && c.Terrain != e.Terrain {
+				if e.Collection == "uncovered_terrain_hexes" {
+					if liveTerrain(p, c) != e.Terrain {
+						continue
+					}
+				} else if occupied[c.Hex] {
 					continue
 				}
 				if e.Collection == "uncovered_buildable_hexes" && c.Terrain != "land" {

@@ -10,7 +10,7 @@ func animalHousingAllocations(p *Player, d Definition, existing bool, exclude in
 			if building.ID == exclude || specialFamily(building.Kind) != special.Type || !animalTerrainSatisfied(p, building.Cells, d.Animal) {
 				continue
 			}
-			capacity := map[string]int{"small_aquarium": 2, "large_aquarium": 5, "tunnel": 2, "reptile_house": 7, "large_bird_aviary": 5, "petting_zoo": 3}[building.Kind]
+			capacity := map[string]int{"small_aquarium": 2, "large_aquarium": 5, "tunnel": 2, "reptile_house": 5, "large_bird_aviary": 5, "petting_zoo": 3}[building.Kind]
 			space := capacity - enclosureLoad(building)
 			if existing {
 				space = enclosureLoad(building)

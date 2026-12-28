@@ -6,7 +6,7 @@
 
 use arknova_core::data::game_data;
 use arknova_core::public_history::PUB_HISTORY_DIM;
-use arknova_encode::{PackedOptionBuffers, PackedStateBuffers};
+use arknova_encode::{PackedOptionBuffers, PackedStateBuffers, V20_GLOBAL_DIM};
 use arknova_search::{
     BootstrapMeta, DelayedTerminal, FinalAuxTargets, InitialEncodeMeta, OppBreakEvent,
     OppGroupSlice, OppTurnEvent, PpoAuditGame, PpoEnvConfig, PpoError, PpoVecEnv as RustPpoVecEnv,
@@ -27,7 +27,7 @@ pub(crate) fn map_ppo_err(e: PpoError) -> PyErr {
     }
 }
 
-struct SendSlice<T> {
+pub(crate) struct SendSlice<T> {
     ptr: *mut T,
     len: usize,
 }
@@ -36,7 +36,7 @@ unsafe impl<T> Sync for SendSlice<T> {}
 
 impl<T> SendSlice<T> {
     #[inline]
-    unsafe fn as_mut_slice<'a>(&mut self) -> &'a mut [T] {
+    pub(crate) unsafe fn as_mut_slice<'a>(&mut self) -> &'a mut [T] {
         if self.len == 0 {
             &mut []
         } else {
@@ -45,14 +45,24 @@ impl<T> SendSlice<T> {
     }
 
     #[inline]
-    fn byte_range(&self) -> (usize, usize) {
+    pub(crate) fn byte_range(&self) -> (usize, usize) {
         let start = self.ptr as usize;
         let bytes = self.len.saturating_mul(std::mem::size_of::<T>());
         (start, start.saturating_add(bytes))
     }
 }
 
-fn extract_rw<'py, T: Element>(
+pub(crate) fn extract_opt_rw<'py, T: Element>(
+    dict: &Bound<'py, PyDict>,
+    key: &str,
+) -> PyResult<Option<(PyReadwriteArrayDyn<'py, T>, SendSlice<T>)>> {
+    if dict.get_item(key)?.is_none() {
+        return Ok(None);
+    }
+    extract_rw::<T>(dict, key).map(Some)
+}
+
+pub(crate) fn extract_rw<'py, T: Element>(
     dict: &Bound<'py, PyDict>,
     key: &str,
 ) -> PyResult<(PyReadwriteArrayDyn<'py, T>, SendSlice<T>)> {
@@ -366,6 +376,7 @@ fn opp_groups_to_pylist<'py>(
 fn initial_meta_to_tuple<'py>(py: Python<'py>, m: InitialEncodeMeta) -> PyResult<StepTuple<'py>> {
     let d = PyDict::new(py);
     let n_l = m.n_l;
+    let n_o = m.n_o;
     d.set_item("learner_slots", PyArray1::from_vec(py, m.learner_slots))?;
     d.set_item("opp_slots", PyArray1::from_vec(py, m.opp_slots))?;
     d.set_item("opp_groups", opp_groups_to_pylist(py, m.opp_groups)?)?;
@@ -385,6 +396,24 @@ fn initial_meta_to_tuple<'py>(py: Python<'py>, m: InitialEncodeMeta) -> PyResult
         d.set_item(
             "pub_history",
             PyArray1::from_vec(py, ph).reshape([n_l, PUB_HISTORY_DIM])?,
+        )?;
+    }
+    if let Some(oph) = m.opp_pub_history {
+        d.set_item(
+            "opp_pub_history",
+            PyArray1::from_vec(py, oph).reshape([n_o, PUB_HISTORY_DIM])?,
+        )?;
+    }
+    if let Some(vg) = m.v20_global {
+        d.set_item(
+            "v20_global",
+            PyArray1::from_vec(py, vg).reshape([n_l, V20_GLOBAL_DIM])?,
+        )?;
+    }
+    if let Some(ovg) = m.opp_v20_global {
+        d.set_item(
+            "opp_v20_global",
+            PyArray1::from_vec(py, ovg).reshape([n_o, V20_GLOBAL_DIM])?,
         )?;
     }
     if let Some(bcs) = m.boot_cur_stats {
@@ -410,6 +439,18 @@ fn bootstrap_meta_to_tuple<'py>(
     )?;
     d.set_item("episode_id", PyArray1::from_vec(py, m.episode_id))?;
     d.set_item("turn_number", PyArray1::from_vec(py, m.turn_number))?;
+    if let Some(ph) = m.pub_history {
+        d.set_item(
+            "pub_history",
+            PyArray1::from_vec(py, ph).reshape([n_envs, PUB_HISTORY_DIM])?,
+        )?;
+    }
+    if let Some(vg) = m.v20_global {
+        d.set_item(
+            "v20_global",
+            PyArray1::from_vec(py, vg).reshape([n_envs, V20_GLOBAL_DIM])?,
+        )?;
+    }
     if let Some(bcs) = m.boot_cur_stats {
         d.set_item("boot_cur_stats", PyArray1::from_vec(py, bcs).reshape([n_envs, 6])?)?;
     }
@@ -423,6 +464,7 @@ fn step_meta_to_tuple<'py>(py: Python<'py>, m: StepMeta) -> PyResult<StepTuple<'
     let d = PyDict::new(py);
     let prev_n_l = m.prev_slots.len();
     let n_l = m.n_l;
+    let n_o = m.n_o;
     let has_inc_aux = m.step_break_occ.is_some();
     let has_hist = m.step_pub_history.is_some();
     d.set_item("prev_slots", PyArray1::from_vec(py, m.prev_slots))?;
@@ -490,6 +532,24 @@ fn step_meta_to_tuple<'py>(py: Python<'py>, m: StepMeta) -> PyResult<StepTuple<'
         nxt.set_item(
             "pub_history",
             PyArray1::from_vec(py, nph).reshape([n_l, PUB_HISTORY_DIM])?,
+        )?;
+    }
+    if let Some(oph) = m.next_opp_pub_history {
+        nxt.set_item(
+            "opp_pub_history",
+            PyArray1::from_vec(py, oph).reshape([n_o, PUB_HISTORY_DIM])?,
+        )?;
+    }
+    if let Some(nvg) = m.next_v20_global {
+        nxt.set_item(
+            "v20_global",
+            PyArray1::from_vec(py, nvg).reshape([n_l, V20_GLOBAL_DIM])?,
+        )?;
+    }
+    if let Some(ovg) = m.next_opp_v20_global {
+        nxt.set_item(
+            "opp_v20_global",
+            PyArray1::from_vec(py, ovg).reshape([n_o, V20_GLOBAL_DIM])?,
         )?;
     }
     if let Some(nbcs) = m.next_boot_cur_stats {
@@ -571,7 +631,10 @@ impl PyPpoVecEnv {
         rgsc_min_turn=12,
         rgsc_max_turn=30,
         rgsc_max_buf=16384,
-        collect_history=false
+        collect_history=false,
+        rgsc_selfplay_only=true,
+        enc_v20=false,
+        randomize_simultaneous_order=true
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -596,6 +659,9 @@ impl PyPpoVecEnv {
         rgsc_max_turn: u16,
         rgsc_max_buf: usize,
         collect_history: bool,
+        rgsc_selfplay_only: bool,
+        enc_v20: bool,
+        randomize_simultaneous_order: bool,
     ) -> PyResult<Self> {
         if n_envs == 0 {
             return Err(PyValueError::new_err("n_envs must be > 0"));
@@ -655,6 +721,9 @@ impl PyPpoVecEnv {
             rgsc_max_turn,
             rgsc_max_buf,
             collect_history,
+            rgsc_selfplay_only,
+            enc_v20,
+            randomize_simultaneous_order,
         };
         let gd = game_data();
         let inner = py.detach(|| RustPpoVecEnv::new(cfg, gd));

@@ -5,6 +5,8 @@
  import CardHover from '$lib/CardHover.svelte';
  import CardRules from '$lib/CardRules.svelte';
  import VisualStyleSwitch from '$lib/VisualStyleSwitch.svelte';
+ import LocaleSwitch from '$lib/LocaleSwitch.svelte';
+ import {locale,t,mapNameL} from '$lib/i18n';
  import {initializeVisualStyle} from '$lib/visual-style';
  import GameIcon from '$lib/GameIcon.svelte';
  import {label, type State, type Catalog, type Player} from '$lib/types';
@@ -138,15 +140,16 @@
  });
 </script>
 
-<svelte:head><title>方舟动物园 · 机器人训练观测台</title><meta name="description" content="实时查看本地机器人训练对局、真实动物园局面与实验结果。"/></svelte:head>
+<svelte:head><title>{t($locale,'方舟动物园 · 机器人训练观测台','Ark Nova · Bot Training Observatory')}</title><meta name="description" content="实时查看本地机器人训练对局、真实动物园局面与实验结果。"/></svelte:head>
 
 <div class="training-dashboard" data-cursor={cursor} data-run={selectedRun}>
  <header class="training-header">
   <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36"><path d="M7 27V14l11-8 11 8v13M13 27V17h10v10M4 27h28M18 6V2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 10 6 6M26 10l4-4" stroke="currentColor" stroke-width="2"/></svg></div>
-  <div class="brand-text"><strong>方舟动物园 <span>/ 训练观测台</span></strong><small>BOT TRAINING OBSERVATORY</small></div>
+  <div class="brand-text"><strong>{t($locale,'方舟动物园','Ark Nova')} <span>{t($locale,'/ 训练观测台','/ Training Observatory')}</span></strong><small>BOT TRAINING OBSERVATORY</small></div>
   <div class="header-spacer"></div>
-  <span class="read-only">{data?.selfplay?'本机 AI 自战':'只读观测'}</span><span class="connection" class:offline={!!error||stale}><i></i>{data?.selfplay?({idle:'等待开始',running:'正在自战',stopping:'正在停止',stopped:'已停止',completed:'自然终局',failed:'出错停止'} as Record<string,string>)[data.selfplay.phase]:data?.observer?.state||runLabel}</span>
-  <div class="last-sync"><small>最后同步</small><span>{time(data?.updatedAt)||'—'}</span></div>
+  <LocaleSwitch/>
+  <span class="read-only">{data?.selfplay?t($locale,'本机 AI 自战','Local Self-Play'):t($locale,'只读观测','Read-Only')}</span><span class="connection" class:offline={!!error||stale}><i></i>{data?.selfplay?({idle:t($locale,'等待开始','Idle'),running:t($locale,'正在自战','Running'),stopping:t($locale,'正在停止','Stopping'),stopped:t($locale,'已停止','Stopped'),completed:t($locale,'自然终局','Completed'),failed:t($locale,'出错停止','Failed')} as Record<string,string>)[data.selfplay.phase]:data?.observer?.state||runLabel}</span>
+  <div class="last-sync"><small>{t($locale,'最后同步','Last Sync')}</small><span>{time(data?.updatedAt)||'—'}</span></div>
  </header>
 
  <main class="training-main">

@@ -23,13 +23,14 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 ORACLE_ROOT = Path(
-    str((Path(__file__).resolve().parents[3] / "oracle" / "python-marine-draft"))
+    "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/research/python-marine-draft-20261114"
 )
-RS_ROOT = Path("/root/arknova-rs")
+RS_ROOT = Path(__file__).resolve().parents[2]
 CKPT_PATH = ORACLE_ROOT / "experiments/cloud_phase0_v17_20261203/ema_286M.pt"
 
 sys.path.insert(0, str(ORACLE_ROOT))
 sys.path.insert(0, str(RS_ROOT))
+sys.path.insert(0, str(RS_ROOT / "py_ext"))
 
 import arknova_rs
 from arknova import engine as G

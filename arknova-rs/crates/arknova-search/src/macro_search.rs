@@ -23,7 +23,9 @@
 //!    `MacroH2HRunner` with zero-copy packed `next_batch_into` (non-mutating `BufferTooSmall` retry)
 //!    and legacy `next_batch` parity
 
-use crate::buckets::{select_v5_build_candidates, stratified_build_candidates};
+use crate::buckets::{
+    select_v5_build_candidates_k, stratified_build_candidates_prior_merged,
+};
 use crate::endgame::advance_forced;
 use crate::gumbel::{is_strategic_frame, GumbelConfig, GumbelSearch};
 use crate::ppo_env::PpoError;
@@ -58,8 +60,9 @@ fn hybrid_rank_outcomes_and_margins(
     ([o0, o1], [d0, -d0], [r0, r1])
 }
 use arknova_encode::v17::{
-    count_present_set_slots, encode_batch, encode_batch_packed_into, EncodeConfig, EncodedBatch,
-    PackedOptionBuffers, PackedStateBuffers,
+    count_present_set_slots, encode_batch_packed_into, encode_batch_packed_v20_into,
+    encode_batch_v20, EncodeConfig, EncodedBatch, EncodedBatchV20, PackedOptionBuffers,
+    PackedStateBuffers,
 };
 use arknova_encode::vocab as EV;
 use rayon::prelude::*;
@@ -85,6 +88,9 @@ pub struct MacroConfig {
     pub skip_p1_thresh: f32,
     pub endgame_skip_p1_thresh: f32,
     pub min_cand_prob: f32,
+    /// Max hex-placement candidates retained per `ActBuild` building category bucket (default `1`
+    /// for backward `v4.3` parity; set `>= 2` to compare multiple hex sites of the same building).
+    pub build_per_bucket: usize,
     pub frame_scope: u8,
     pub prior_weight: f32,
     pub use_privileged_value: bool,
@@ -102,6 +108,8 @@ pub struct MacroConfig {
     pub opp_minimax_w: f32,
     pub traj_val_turn: i32,
     pub traj_val_weight: f32,
+    /// 3-ply actor follow-up candidates (`2P` only). Requires `>= 2` to activate 3-ply expansion
+    /// (`macro_search.rs` gates on `eff_me_next_cands >= 2`); `0` or `1` runs 2-ply.
     pub me_next_cands: usize,
     pub me_next_p_thresh: f32,
     pub me_max_w: f32,
@@ -123,21 +131,30 @@ pub struct MacroConfig {
     pub verify_stage3_t_thresh: f32,
     /// Gen-4.1: Optional dedicated skip_p1 threshold on high-leverage Frame::Turn (`0.0` = use `skip_p1_thresh`).
     pub turn_skip_p1_thresh: f32,
-    /// Gen-4.2: Terminal trajectory-anchor handling (`0` = v4.1 legacy blend into exact terminal;
-    /// `1` = skip anchor blend whenever branch reaches `state.over`;
-    /// `2` = disable trajectory anchors completely in endgame + skip anchor when `state.over`).
+    /// Gen-4.2: Terminal trajectory-anchor handling:
+    /// - `1` (Clean default in V43): ALWAYS return exact terminal value `tv` (0% `anchor1` contamination)
+    ///   whenever a rollout reaches `state.over`, never overridden by `soft_term_anchor_turns`.
+    /// - `2`: same as `1`, plus disables trajectory anchors completely in endgame.
+    /// - `0` (Legacy): blends `anchor1`/`anchor2` into exact terminal states (directly if
+    ///   `soft_term_anchor_turns == 0` [v4.1], or via the Soft-Rao-Blackwell ramp if `> 0` [pre-Clean v4.3]).
     pub terminal_anchor_mode: u8,
     /// Gen-4.2: Enable Public-Info v2 (`PublicKnowledgeTracker` + reverse-epoch Hall-safe
     /// `constrained_determinize_v2_with_belief` + root `public_hand` ghost-card sanitization).
     pub use_public_info_v2: bool,
-    /// Tier-1 T1-2 (`MacroSearch v4.3`, default OFF = 0): horizon-gated Soft-Rao-Blackwell
-    /// terminal anchor ramp (turns post-anchor; `0.0` weight when `end_by.is_some()` at root).
+    /// Legacy Soft-Rao-Blackwell terminal anchor ramp (default `0` = OFF). Only active when
+    /// `terminal_anchor_mode == 0` AND `soft_term_anchor_turns > 0` (retained solely for H2H
+    /// reproduction of pre-Clean `v4.3` / `18793/18796` via `--legacy-soft-term-anchor-turns 2`).
     pub soft_term_anchor_turns: u16,
-    /// Tier-1 T1-2 (default OFF = false): KataGo Dynamic Score Center (`root_vp_lead`) on
-    /// terminal VP-margin `tanh((final_margin - root_vp_lead) / score_center_scale)`.
+    /// Tier-1 T1-2 (default OFF = false): KataGo Dynamic Score Center (`root_vp_lead`) on BOTH
+    /// terminal VP-margin `tanh((final_margin - root_vp_lead) / score_center_scale)` AND
+    /// non-terminal leaf/anchor/beam VP-margin (via `last_value_score_centers()`, sign-flipped
+    /// for opponent-to-move leaves).
     pub dynamic_score_center: bool,
-    /// Tier-1 T1-2 (default 20.0): denominator scale for centered terminal margin `tanh`.
+    /// Tier-1 T1-2 (default 20.0): denominator scale for centered VP-margin `tanh`.
     pub score_center_scale: f32,
+    /// Legacy A/B toggle (default OFF = false): when `true`, restores the pre-T0 bug where
+    /// non-terminal leaves always received `score_center = 0.0` even when `dynamic_score_center = true`.
+    pub legacy_nonterm_score_center_zero: bool,
     /// Tier-1 T1-3 (default OFF = false): mini-batched Top-Two Paired-CRN racing replacing
     /// rigid Stage 2/3 verification blocks while strictly preserving CRN world pairing.
     pub top_two_racing: bool,
@@ -195,12 +212,16 @@ pub struct MacroConfig {
     // ---- Route 1 + Route 2: Root-Only Learned BeliefNet + S2 Adaptive World Allocation (ALL default OFF) ----
     /// Enable root-only public BeliefNet query (`MacroPhase::NeedRootBelief`) to weight determinizations.
     pub use_learned_belief: bool,
-    /// Inverse temperature for learned opponent Zone 5 final-card sampling (`<= 0.0` disables).
+    /// Inverse-temperature multiplier for learned opponent Zone 5 final-card sampling (`<= 0.0` disables).
+    /// Larger values are SHARPER (`exp(((lw - mean_lw) * belief_final_temp).clamp(-6, 6))`: `0.80` > `0.50`).
     pub belief_final_temp: f32,
-    /// Minimum opponent `turns_taken` before learned Zone 5 final-card weighting activates (always active post-discard).
+    /// Minimum opponent `turns_taken` before learned Zone 5 final-card weighting activates (default `13`,
+    /// avoiding the `T <= 12` negative-NLL zone; always active once `final_card_discarded`).
     pub belief_final_min_turn: i32,
-    /// Sampling strength for learned opponent Zone 2 hidden non-public hand tag weighting (`<= 0.0` disables).
+    /// Sampling strength for learned opponent Zone 2 hidden non-public hand tag weighting (`0.0` = OFF).
     pub belief_hand_beta: f32,
+    /// Hidden-hand belief sampling mode (`Off` [default] or deprecated `Legacy` for H2H reproduction).
+    pub belief_hand_mode: determinize::BeliefHandMode,
     /// Enable S2 adaptive Stage-1 world allocation from root public `|V_world - V_obs|` uncertainty gap.
     pub s2_adaptive_worlds: bool,
     pub s2_gap_lo: f32,
@@ -233,6 +254,10 @@ pub struct MacroConfig {
     pub v6_cond_deepen_opp_sub_fork: bool,
     pub v6_cond_deepen_me_next: usize,
     pub v6_cond_deepen_me_sub_fork: bool,
+    /// Opt-in `enc_v20` additive suffix encoder (`18/21/34` strides + `70d` `v20_global`).
+    pub enc_v20: bool,
+    /// Opt-in per-batch `128d` strictly-public opponent action history across ALL batch kinds.
+    pub collect_history: bool,
 }
 
 impl Default for MacroConfig {
@@ -251,6 +276,7 @@ impl Default for MacroConfig {
             skip_p1_thresh: 0.92,
             endgame_skip_p1_thresh: 0.985,
             min_cand_prob: 0.015,
+            build_per_bucket: 1,
             frame_scope: 1,
             prior_weight: 0.01,
             use_privileged_value: true,
@@ -286,6 +312,7 @@ impl Default for MacroConfig {
             soft_term_anchor_turns: 0,
             dynamic_score_center: false,
             score_center_scale: 20.0,
+            legacy_nonterm_score_center_zero: false,
             top_two_racing: false,
             race_batch_worlds: 8,
             race_t_stop: 2.4,
@@ -325,8 +352,9 @@ impl Default for MacroConfig {
             time_budget_ms: 0,
             use_learned_belief: false,
             belief_final_temp: 0.0,
-            belief_final_min_turn: 6,
+            belief_final_min_turn: 13,
             belief_hand_beta: 0.0,
+            belief_hand_mode: determinize::BeliefHandMode::Off,
             s2_adaptive_worlds: false,
             s2_gap_lo: 0.08,
             s2_gap_hi: 0.22,
@@ -354,6 +382,8 @@ impl Default for MacroConfig {
             v6_cond_deepen_opp_sub_fork: true,
             v6_cond_deepen_me_next: 2,
             v6_cond_deepen_me_sub_fork: true,
+            enc_v20: false,
+            collect_history: false,
         }
     }
 }
@@ -646,6 +676,7 @@ pub struct SiblingDrainBatch {
 
 struct VSearchSample {
     state: GameState,
+    pub_history: [f32; PUB_HISTORY_DIM],
     game_id: i32,
     deal_seed: u64,
     seat: u8,
@@ -668,6 +699,9 @@ pub struct VSearchDrainBatch {
     pub batch_size: usize,
     pub pack_len: usize,
     pub enc_cfg: EncodeConfig,
+    pub enc_v20: bool,
+    pub v20_global: Vec<f32>,
+    pub pub_history: Vec<f32>,
     pub scalars: Vec<f32>,
     pub context: Vec<i16>,
     pub packed_card_ids: Vec<i16>,
@@ -976,11 +1010,51 @@ enum BeamNodeStatus {
     Evaluated(f32),
 }
 
+#[inline]
+fn step_with_opt_hist(
+    state: &mut GameState,
+    opt: &ActionKey,
+    hist: &mut Option<PublicHistoryTracker>,
+    data: &GameData,
+) {
+    if let Some(h) = hist.as_mut() {
+        let actor = engine::to_move(state);
+        let snap = PublicPreSnap::capture(state, actor);
+        engine::step_trusted(state, opt, data);
+        h.record_public_action_snap(actor, &snap, opt, state, data);
+    } else {
+        engine::step_trusted(state, opt, data);
+    }
+}
+
+fn advance_forced_with_opt_hist(
+    state: &mut GameState,
+    hist: &mut Option<PublicHistoryTracker>,
+    data: &GameData,
+) -> Vec<ActionKey> {
+    if let Some(h) = hist.as_mut() {
+        while !state.over {
+            let opts = engine::legal_options(state, data);
+            if opts.len() != 1 {
+                return opts;
+            }
+            let actor = engine::to_move(state);
+            let snap = PublicPreSnap::capture(state, actor);
+            engine::step_trusted(state, &opts[0], data);
+            h.record_public_action_snap(actor, &snap, &opts[0], state, data);
+        }
+        Vec::new()
+    } else {
+        advance_forced(state, data)
+    }
+}
+
 struct BeamNode {
     world_idx: usize,
     world_id: u32,
     root_cand_pos: usize,
     state: GameState,
+    history: Option<PublicHistoryTracker>,
     opts: Vec<ActionKey>,
     actor: u8,
     prior_prob: f32,
@@ -1010,6 +1084,7 @@ struct MacroCand {
 struct PendingSubProbe {
     root_idx: usize,
     mid_state: GameState,
+    mid_history: Option<PublicHistoryTracker>,
     mid_opts: Vec<ActionKey>,
     done: bool,
 }
@@ -1024,6 +1099,7 @@ struct RolloutBranch {
     opp_forked: bool,
     me_forked: bool,
     state: GameState,
+    history: Option<PublicHistoryTracker>,
     opts: Vec<ActionKey>,
     steps: usize,
     rollout_done: bool,
@@ -1112,6 +1188,12 @@ pub struct MacroSearch {
     root_s2_gap: Option<f32>,
     root_opp_intent: Option<[f32; 5]>,
     root_pub_history: [f32; PUB_HISTORY_DIM],
+    /// When `true`, `NeedRootPolicy` emits explicit `root_pub_history` while in-tree rollouts
+    /// still advance `root_history` dynamically (`RT-68`: never freeze tree history!).
+    override_root_pub_history: bool,
+    /// Live root `PublicHistoryTracker` cloned & stepped inside rollout/sub-probe/beam branches
+    /// whenever `cfg.collect_history == true` (`RT-04`/`RT-68`: zero frozen-root paradox, 100% H2H/Single parity!).
+    root_history: Option<PublicHistoryTracker>,
     belief_final_weighted_worlds: u64,
     belief_hand_weighted_worlds: u64,
     s2_worlds_chosen: u64,
@@ -1126,11 +1208,14 @@ pub struct MacroSearch {
     v6_setup_funnel_triggered: bool,
     v6_action_draft_full_expanded: bool,
     v6_endgame_beam_used: bool,
+    v6_endgame_beam_verified: bool,
     v6_endgame_beam_nodes: u64,
     v6_endgame_beam_terminals: u64,
     beam_nodes: Vec<BeamNode>,
     beam_root_children: Vec<(usize, u32, usize)>,
-    beam_world_node_counts: Vec<usize>,
+    /// Per-`(world_idx * m + root_cand_pos)` node count so `cpos=0` can NEVER starve sibling candidates!
+    beam_cand_node_counts: Vec<usize>,
+    beam_per_cand_max_nodes: usize,
     v6_cond_deepen_done: bool,
     v6_cond_deepen_triggered: bool,
     result: Option<MacroResult>,
@@ -1138,7 +1223,14 @@ pub struct MacroSearch {
 
 impl MacroSearch {
     pub fn start(true_state: &GameState, root_options: Vec<ActionKey>, cfg: MacroConfig) -> Self {
-        Self::start_inner(true_state.clone(), root_options, cfg, None, [0.0; PUB_HISTORY_DIM])
+        Self::start_inner(
+            true_state.clone(),
+            root_options,
+            cfg,
+            None,
+            [0.0; PUB_HISTORY_DIM],
+            None,
+        )
     }
 
     /// Start a `MacroSearch` with optional Public-Info v2 `PublicKnowledgeTracker`.
@@ -1169,6 +1261,29 @@ impl MacroSearch {
         root_pub_history: [f32; PUB_HISTORY_DIM],
         data: &GameData,
     ) -> Self {
+        Self::start_with_knowledge_and_tracker(
+            true_state,
+            root_options,
+            cfg,
+            knowledge,
+            root_pub_history,
+            None,
+            data,
+        )
+    }
+
+    /// Start a `MacroSearch` with optional `PublicKnowledgeTracker`, root encoded history, AND live
+    /// `PublicHistoryTracker` to advance dynamically across every in-tree rollout / sub-probe / beam step!
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_knowledge_and_tracker(
+        true_state: &GameState,
+        root_options: Vec<ActionKey>,
+        cfg: MacroConfig,
+        knowledge: Option<&PublicKnowledgeTracker>,
+        root_pub_history: [f32; PUB_HISTORY_DIM],
+        root_history: Option<&PublicHistoryTracker>,
+        data: &GameData,
+    ) -> Self {
         let mut root_copy = true_state.clone();
         let kept_pk = if cfg.use_public_info_v2 {
             if let Some(pk) = knowledge {
@@ -1185,7 +1300,19 @@ impl MacroSearch {
         } else {
             None
         };
-        Self::start_inner(root_copy, root_options, cfg, kept_pk, root_pub_history)
+        let kept_hist = if cfg.collect_history {
+            root_history.cloned()
+        } else {
+            None
+        };
+        Self::start_inner(
+            root_copy,
+            root_options,
+            cfg,
+            kept_pk,
+            root_pub_history,
+            kept_hist,
+        )
     }
 
     fn start_inner(
@@ -1194,6 +1321,7 @@ impl MacroSearch {
         mut cfg: MacroConfig,
         knowledge: Option<PublicKnowledgeTracker>,
         root_pub_history: [f32; PUB_HISTORY_DIM],
+        root_history: Option<PublicHistoryTracker>,
     ) -> Self {
         let n_p = true_state.n_players();
         // Auto-clamp 2-player adversarial reply / follow-up branching when `n_players >= 3`
@@ -1299,6 +1427,8 @@ impl MacroSearch {
             root_s2_gap: None,
             root_opp_intent: None,
             root_pub_history,
+            override_root_pub_history: false,
+            root_history,
             belief_final_weighted_worlds: 0,
             belief_hand_weighted_worlds: 0,
             s2_worlds_chosen: 0,
@@ -1311,11 +1441,13 @@ impl MacroSearch {
             v6_setup_funnel_triggered: false,
             v6_action_draft_full_expanded: false,
             v6_endgame_beam_used: false,
+            v6_endgame_beam_verified: false,
             v6_endgame_beam_nodes: 0,
             v6_endgame_beam_terminals: 0,
             beam_nodes: Vec::new(),
             beam_root_children: Vec::new(),
-            beam_world_node_counts: Vec::new(),
+            beam_cand_node_counts: Vec::new(),
+            beam_per_cand_max_nodes: 2,
             v6_cond_deepen_done: false,
             v6_cond_deepen_triggered: false,
             result: None,
@@ -1606,6 +1738,7 @@ impl MacroSearch {
             final_min_turn: self.cfg.belief_final_min_turn,
             opp_hand_tag_logw: self.root_opp_hand_logw.as_ref(),
             hand_beta: self.cfg.belief_hand_beta,
+            hand_mode: self.cfg.belief_hand_mode,
         };
         if lb.is_active() {
             Some(lb)
@@ -1681,6 +1814,11 @@ impl MacroSearch {
     }
 
     #[inline]
+    pub fn set_override_root_pub_history(&mut self, v: bool) {
+        self.override_root_pub_history = v;
+    }
+
+    #[inline]
     pub fn root_pub_history(&self) -> &[f32; PUB_HISTORY_DIM] {
         &self.root_pub_history
     }
@@ -1706,6 +1844,26 @@ impl MacroSearch {
         }
     }
 
+    #[inline]
+    fn push_encoded_hist(
+        &self,
+        hist_opt: &Option<PublicHistoryTracker>,
+        st: &GameState,
+        opp_fallback: &[f32; PUB_HISTORY_DIM],
+        out_hist: &mut Vec<f32>,
+    ) {
+        let st_actor = st.stack.last().map_or(self.actor, |f| f.player());
+        if let Some(h) = hist_opt.as_ref() {
+            let mut arr = [0.0f32; PUB_HISTORY_DIM];
+            h.encode_for_actor(st_actor, st, &mut arr);
+            out_hist.extend_from_slice(&arr);
+        } else if st_actor == self.actor {
+            out_hist.extend_from_slice(&self.root_pub_history);
+        } else {
+            out_hist.extend_from_slice(opp_fallback);
+        }
+    }
+
     pub fn collect_pending_policy<'a>(
         &'a self,
         slot_idx: usize,
@@ -1714,12 +1872,42 @@ impl MacroSearch {
         out_counts: &mut Vec<usize>,
         cap: usize,
     ) {
+        let zeros = [0.0f32; PUB_HISTORY_DIM];
+        self.collect_pending_policy_with_hist(
+            slot_idx,
+            out_items,
+            out_targets,
+            out_counts,
+            None,
+            &zeros,
+            cap,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn collect_pending_policy_with_hist<'a>(
+        &'a self,
+        slot_idx: usize,
+        out_items: &mut Vec<(&'a GameState, &'a [ActionKey])>,
+        out_targets: &mut Vec<(usize, usize)>,
+        out_counts: &mut Vec<usize>,
+        mut out_hist: Option<&mut Vec<f32>>,
+        opp_fallback: &[f32; PUB_HISTORY_DIM],
+        cap: usize,
+    ) {
         match self.phase {
             MacroPhase::NeedRootPolicy => {
                 if out_items.is_empty() || out_items.len() < cap {
                     out_items.push((&self.true_state, self.root_options.as_slice()));
                     out_targets.push((slot_idx, usize::MAX));
                     out_counts.push(self.root_options.len());
+                    if let Some(ref mut oh) = out_hist {
+                        if self.override_root_pub_history {
+                            oh.extend_from_slice(&self.root_pub_history);
+                        } else {
+                            self.push_encoded_hist(&self.root_history, &self.true_state, opp_fallback, oh);
+                        }
+                    }
                 }
             }
             MacroPhase::NeedMacroSubPolicy => {
@@ -1731,6 +1919,9 @@ impl MacroSearch {
                         out_items.push((&pr.mid_state, pr.mid_opts.as_slice()));
                         out_targets.push((slot_idx, pi));
                         out_counts.push(pr.mid_opts.len());
+                        if let Some(ref mut oh) = out_hist {
+                            self.push_encoded_hist(&pr.mid_history, &pr.mid_state, opp_fallback, oh);
+                        }
                     }
                 }
             }
@@ -1743,6 +1934,9 @@ impl MacroSearch {
                         out_items.push((&br.state, br.opts.as_slice()));
                         out_targets.push((slot_idx, bi));
                         out_counts.push(br.opts.len());
+                        if let Some(ref mut oh) = out_hist {
+                            self.push_encoded_hist(&br.history, &br.state, opp_fallback, oh);
+                        }
                     }
                 }
             }
@@ -1755,6 +1949,9 @@ impl MacroSearch {
                         out_items.push((&nd.state, nd.opts.as_slice()));
                         out_targets.push((slot_idx, ni));
                         out_counts.push(nd.opts.len());
+                        if let Some(ref mut oh) = out_hist {
+                            self.push_encoded_hist(&nd.history, &nd.state, opp_fallback, oh);
+                        }
                     }
                 }
             }
@@ -1762,6 +1959,27 @@ impl MacroSearch {
         }
     }
 
+    /// Signed KataGo Dynamic Score Center for a non-terminal leaf evaluated from `to_move(state)`.
+    /// Matches terminal leaf `tanh((final_margin - root_vp_lead) / score_center_scale)` identically
+    /// even when `apply_leaf_value` / `apply_beam_value` negates `-raw_val` for `to_move != actor` in 2P!
+    #[inline]
+    fn nonterm_score_center_for(&self, state: &GameState) -> f32 {
+        if !self.cfg.dynamic_score_center || self.cfg.legacy_nonterm_score_center_zero {
+            return 0.0;
+        }
+        let leaf_actor = if state.over {
+            self.actor
+        } else {
+            engine::to_move(state)
+        };
+        if leaf_actor == self.actor {
+            self.root_vp_lead
+        } else {
+            -self.root_vp_lead
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn collect_pending_value<'a>(
         &'a self,
         slot_idx: usize,
@@ -1769,6 +1987,34 @@ impl MacroSearch {
         out_items: &mut Vec<(&'a GameState, &'a [ActionKey])>,
         out_targets: &mut Vec<(usize, usize)>,
         out_counts: &mut Vec<usize>,
+        out_score_centers: &mut Vec<f32>,
+        cap: usize,
+    ) {
+        let zeros = [0.0f32; PUB_HISTORY_DIM];
+        self.collect_pending_value_with_hist(
+            slot_idx,
+            empty_opts,
+            out_items,
+            out_targets,
+            out_counts,
+            None,
+            &zeros,
+            out_score_centers,
+            cap,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn collect_pending_value_with_hist<'a>(
+        &'a self,
+        slot_idx: usize,
+        empty_opts: &'a [ActionKey],
+        out_items: &mut Vec<(&'a GameState, &'a [ActionKey])>,
+        out_targets: &mut Vec<(usize, usize)>,
+        out_counts: &mut Vec<usize>,
+        mut out_hist: Option<&mut Vec<f32>>,
+        opp_fallback: &[f32; PUB_HISTORY_DIM],
+        out_score_centers: &mut Vec<f32>,
         cap: usize,
     ) {
         if self.phase == MacroPhase::NeedRootProbe {
@@ -1780,6 +2026,11 @@ impl MacroSearch {
                     out_items.push((&rp.state, empty_opts));
                     out_targets.push((slot_idx, pi));
                     out_counts.push(0);
+                    if let Some(ref mut oh) = out_hist {
+                        self.push_encoded_hist(&self.root_history, &rp.state, opp_fallback, oh);
+                    }
+                    // Root decidedness probe measures absolute win-probability, never score-centered!
+                    out_score_centers.push(0.0);
                 }
             }
             return;
@@ -1793,6 +2044,10 @@ impl MacroSearch {
                     out_items.push((&nd.state, empty_opts));
                     out_targets.push((slot_idx, ni));
                     out_counts.push(0);
+                    if let Some(ref mut oh) = out_hist {
+                        self.push_encoded_hist(&nd.history, &nd.state, opp_fallback, oh);
+                    }
+                    out_score_centers.push(self.nonterm_score_center_for(&nd.state));
                 }
             }
             return;
@@ -1810,6 +2065,10 @@ impl MacroSearch {
                 out_items.push((&br.state, empty_opts));
                 out_targets.push((slot_idx, bi));
                 out_counts.push(0);
+                if let Some(ref mut oh) = out_hist {
+                    self.push_encoded_hist(&br.history, &br.state, opp_fallback, oh);
+                }
+                out_score_centers.push(self.nonterm_score_center_for(&br.state));
             }
         }
     }
@@ -1861,16 +2120,19 @@ impl MacroSearch {
         a1: Option<f32>,
         a2: Option<f32>,
     ) -> f32 {
-        if self.exact_post_crossing || self.root_end_triggered {
+        // Exact terminal outcomes MUST return exact `tv` (0% stale anchor contamination)
+        // whenever `terminal_anchor_mode >= 1` (never hijacked by `soft_term_anchor_turns`).
+        if self.exact_post_crossing
+            || self.root_end_triggered
+            || self.cfg.terminal_anchor_mode >= 1
+        {
             return tv;
         }
         if self.eff_soft_term_anchor_turns == 0 {
-            return if self.cfg.terminal_anchor_mode >= 1 {
-                tv
-            } else {
-                self.blend_with_anchors(tv, a1, a2)
-            };
+            return self.blend_with_anchors(tv, a1, a2);
         }
+        // Legacy pre-Clean v4.3 Soft-Rao-Blackwell ramp (active ONLY when `terminal_anchor_mode == 0`
+        // AND `soft_term_anchor_turns > 0`, e.g. `--legacy-soft-term-anchor-turns 2` for H2H reproduction).
         let denom = self.eff_soft_term_anchor_turns as f32;
         let w1 = if a1.is_some() && self.anchor1_turns > 0 {
             let post = (term_turns - self.anchor1_turns).max(0) as f32;
@@ -2211,8 +2473,9 @@ impl MacroSearch {
             all.truncate(max_c);
             all
         } else if is_build {
+            let b_per = self.cfg.build_per_bucket.max(1);
             if self.cfg.v5_build_top2_strat || self.cfg.v5_build_exact_dedup {
-                let (sel, removed) = select_v5_build_candidates(
+                let (sel, removed) = select_v5_build_candidates_k(
                     &self.true_state,
                     self.actor,
                     &self.root_options,
@@ -2221,16 +2484,24 @@ impl MacroSearch {
                     self.cfg.min_cand_prob,
                     self.cfg.v5_build_top2_strat,
                     self.cfg.v5_build_exact_dedup,
+                    b_per,
                     data,
                 );
                 self.build_dedup_removed = removed;
                 sel
             } else {
-                let strat =
-                    stratified_build_candidates(&self.root_options, &self.root_probs, 1, max_c);
+                let per_bucket = self.cfg.build_per_bucket.max(1);
+                let strat_cap = if per_bucket > 1 { n_opts } else { max_c };
+                let strat = stratified_build_candidates_prior_merged(
+                    &self.root_options,
+                    &self.root_probs,
+                    per_bucket,
+                    strat_cap,
+                );
                 let mut filtered: Vec<usize> = strat
                     .into_iter()
                     .filter(|&i| self.root_probs[i] >= self.cfg.min_cand_prob * 0.5)
+                    .take(max_c)
                     .collect();
                 if filtered.len() < 2 {
                     let mut all: Vec<usize> = (0..n_opts).collect();
@@ -2318,6 +2589,12 @@ impl MacroSearch {
         self.eff_me_next_cands = self.cfg.me_next_cands;
         self.eff_me_sub_fork = self.cfg.me_sub_fork;
 
+        self.eff_verify_extra_worlds = self.cfg.verify_extra_worlds;
+        self.eff_verify_stage3_worlds = self.cfg.verify_stage3_worlds;
+        self.eff_traj_val_weight = self.cfg.traj_val_weight;
+        self.eff_traj_val_weight2 = self.cfg.traj_val_weight2;
+        self.eff_soft_term_anchor_turns = self.cfg.soft_term_anchor_turns;
+
         // M1.1 ActionDraft full expansion (no halving)
         if is_force_action_draft {
             self.eff_halving_first_worlds = 0;
@@ -2336,11 +2613,6 @@ impl MacroSearch {
             k_worlds = self.cfg.v6_setup_stage1_worlds.max(1);
             h_turns = self.cfg.v6_setup_stage1_horizon.max(1);
         }
-        self.eff_verify_extra_worlds = self.cfg.verify_extra_worlds;
-        self.eff_verify_stage3_worlds = self.cfg.verify_stage3_worlds;
-        self.eff_traj_val_weight = self.cfg.traj_val_weight;
-        self.eff_traj_val_weight2 = self.cfg.traj_val_weight2;
-        self.eff_soft_term_anchor_turns = self.cfg.soft_term_anchor_turns;
         self.eff_halving_first_worlds = if is_force_action_draft || is_setup_funnel {
             0
         } else {
@@ -2454,8 +2726,9 @@ impl MacroSearch {
             let mut direct: Vec<MacroCand> = Vec::new();
             for ci in cands {
                 let mut probe = self.true_state.clone();
-                engine::step_trusted(&mut probe, &self.root_options[ci], data);
-                let next_opts = advance_forced(&mut probe, data);
+                let mut probe_hist = self.root_history.clone();
+                step_with_opt_hist(&mut probe, &self.root_options[ci], &mut probe_hist, data);
+                let next_opts = advance_forced_with_opt_hist(&mut probe, &mut probe_hist, data);
                 let safe_det = !probe.over
                     && next_opts.len() >= 2
                     && engine::to_move(&probe) == self.actor
@@ -2469,6 +2742,7 @@ impl MacroSearch {
                     probes.push(PendingSubProbe {
                         root_idx: ci,
                         mid_state: probe,
+                        mid_history: probe_hist,
                         mid_opts: next_opts,
                         done: false,
                     });
@@ -2525,10 +2799,22 @@ impl MacroSearch {
         }
         let is_build = matches!(pr.mid_state.stack.last(), Some(Frame::ActBuild { .. }));
         let chosen_subs: Vec<usize> = if is_build {
-            let strat = stratified_build_candidates(&pr.mid_opts, &sub_p, 1, max_b);
+            let per_bucket = self.cfg.build_per_bucket.max(1);
+            let strat_cap = if per_bucket > 1 {
+                pr.mid_opts.len()
+            } else {
+                max_b
+            };
+            let strat = stratified_build_candidates_prior_merged(
+                &pr.mid_opts,
+                &sub_p,
+                per_bucket,
+                strat_cap,
+            );
             let mut flt: Vec<usize> = strat
                 .into_iter()
                 .filter(|&i| sub_p[i] >= sub_min_p)
+                .take(max_b)
                 .collect();
             if flt.is_empty() {
                 flt.push(best_sub);
@@ -2610,12 +2896,13 @@ impl MacroSearch {
             for &cpos in cand_positions {
                 let mc = &self.macro_cands[cpos];
                 let mut st = base.clone();
-                engine::step_trusted(&mut st, &self.root_options[mc.root_idx], data);
-                let mut opts = advance_forced(&mut st, data);
+                let mut br_hist = self.root_history.clone();
+                step_with_opt_hist(&mut st, &self.root_options[mc.root_idx], &mut br_hist, data);
+                let mut opts = advance_forced_with_opt_hist(&mut st, &mut br_hist, data);
                 if let Some(ref sub_opt) = mc.sub_opt {
                     if !st.over && !opts.is_empty() {
-                        engine::step_trusted(&mut st, sub_opt, data);
-                        opts = advance_forced(&mut st, data);
+                        step_with_opt_hist(&mut st, sub_opt, &mut br_hist, data);
+                        opts = advance_forced_with_opt_hist(&mut st, &mut br_hist, data);
                     }
                 }
                 let is_term = st.over || opts.is_empty();
@@ -2665,6 +2952,7 @@ impl MacroSearch {
                     opp_forked: false,
                     me_forked: false,
                     state: st,
+                    history: br_hist,
                     opts,
                     steps: 0,
                     rollout_done,
@@ -2790,6 +3078,7 @@ impl MacroSearch {
                 }
                 let p_sum: f32 = replies.iter().map(|&i| probs[i]).sum::<f32>().max(1e-8);
                 let base_state = self.branches[branch_idx].state.clone();
+                let base_hist = self.branches[branch_idx].history.clone();
                 let base_opts = self.branches[branch_idx].opts.clone();
                 let base_cpos = self.branches[branch_idx].cand_pos;
                 let base_wid = self.branches[branch_idx].world_id;
@@ -2799,7 +3088,8 @@ impl MacroSearch {
                 let base_a2 = self.branches[branch_idx].anchor2;
                 for &ri in &replies[1..] {
                     let mut st = base_state.clone();
-                    engine::step_trusted(&mut st, &base_opts[ri], data);
+                    let mut fh = base_hist.clone();
+                    step_with_opt_hist(&mut st, &base_opts[ri], &mut fh, data);
                     let osid = self.next_opp_sub_id;
                     self.next_opp_sub_id += 1;
                     let mut fb = RolloutBranch {
@@ -2812,6 +3102,7 @@ impl MacroSearch {
                         opp_forked: true,
                         me_forked: false,
                         state: st,
+                        history: fh,
                         opts: Vec::new(),
                         steps: base_steps + 1,
                         rollout_done: false,
@@ -2829,7 +3120,10 @@ impl MacroSearch {
                 let r0 = replies[0];
                 let opt0 = self.branches[branch_idx].opts[r0].clone();
                 self.branches[branch_idx].opp_prior_w = probs[r0] / p_sum;
-                engine::step_trusted(&mut self.branches[branch_idx].state, &opt0, data);
+                {
+                    let br = &mut self.branches[branch_idx];
+                    step_with_opt_hist(&mut br.state, &opt0, &mut br.history, data);
+                }
                 self.branches[branch_idx].steps += 1;
                 self.rollout_steps_sum += 1;
                 self.advance_branch_in_place(branch_idx, data);
@@ -2889,6 +3183,7 @@ impl MacroSearch {
                 }
                 let p_sum: f32 = moves.iter().map(|&i| probs[i]).sum::<f32>().max(1e-8);
                 let base_state = self.branches[branch_idx].state.clone();
+                let base_hist = self.branches[branch_idx].history.clone();
                 let base_opts = self.branches[branch_idx].opts.clone();
                 let base_cpos = self.branches[branch_idx].cand_pos;
                 let base_wid = self.branches[branch_idx].world_id;
@@ -2900,7 +3195,8 @@ impl MacroSearch {
                 let base_a2 = self.branches[branch_idx].anchor2;
                 for &mi in &moves[1..] {
                     let mut st = base_state.clone();
-                    engine::step_trusted(&mut st, &base_opts[mi], data);
+                    let mut fh = base_hist.clone();
+                    step_with_opt_hist(&mut st, &base_opts[mi], &mut fh, data);
                     let mut fb = RolloutBranch {
                         cand_pos: base_cpos,
                         world_id: base_wid,
@@ -2911,6 +3207,7 @@ impl MacroSearch {
                         opp_forked: true,
                         me_forked: true,
                         state: st,
+                        history: fh,
                         opts: Vec::new(),
                         steps: base_steps + 1,
                         rollout_done: false,
@@ -2928,7 +3225,10 @@ impl MacroSearch {
                 let m0 = moves[0];
                 let opt0 = self.branches[branch_idx].opts[m0].clone();
                 self.branches[branch_idx].me_prior_w = probs[m0] / p_sum;
-                engine::step_trusted(&mut self.branches[branch_idx].state, &opt0, data);
+                {
+                    let br = &mut self.branches[branch_idx];
+                    step_with_opt_hist(&mut br.state, &opt0, &mut br.history, data);
+                }
                 self.branches[branch_idx].steps += 1;
                 self.rollout_steps_sum += 1;
                 self.advance_branch_in_place(branch_idx, data);
@@ -2946,7 +3246,10 @@ impl MacroSearch {
             pick_rollout_action(step_logits, self.cfg.rollout_temp, &mut br.state.rng)
         };
         let opt = self.branches[branch_idx].opts[chosen].clone();
-        engine::step_trusted(&mut self.branches[branch_idx].state, &opt, data);
+        {
+            let br = &mut self.branches[branch_idx];
+            step_with_opt_hist(&mut br.state, &opt, &mut br.history, data);
+        }
         self.branches[branch_idx].steps += 1;
         self.rollout_steps_sum += 1;
         self.advance_branch_in_place(branch_idx, data);
@@ -2968,7 +3271,7 @@ impl MacroSearch {
         let ba_thresh = self.cfg.v5_break_align_thresh;
         let (is_over, tv, term_turns, a1, a2, aligned_ext) = {
             let br = &mut self.branches[branch_idx];
-            let next_opts = advance_forced(&mut br.state, data);
+            let next_opts = advance_forced_with_opt_hist(&mut br.state, &mut br.history, data);
             let mut ext = 0u32;
             if br.state.over || next_opts.is_empty() {
                 br.opts.clear();
@@ -3037,7 +3340,7 @@ impl MacroSearch {
     }
 
     fn advance_after_step(&mut self, br: &mut RolloutBranch, data: &GameData) {
-        let next_opts = advance_forced(&mut br.state, data);
+        let next_opts = advance_forced_with_opt_hist(&mut br.state, &mut br.history, data);
         let allow_break_align =
             !self.exact_post_crossing && self.root_rem_breaks_hat.unwrap_or(1.0) >= 0.5;
         if br.state.over || next_opts.is_empty() {
@@ -3196,8 +3499,6 @@ impl MacroSearch {
         }
         let m = self.macro_cands.len();
         let k_beam = self.cfg.v6_endgame_worlds.max(1);
-        let max_depth = self.cfg.v6_endgame_beam_depth.max(1);
-        let max_nodes = self.cfg.v6_endgame_max_nodes.max(m + 2);
 
         self.cand_sums = vec![0.0f32; m];
         self.cand_cnts = vec![0u32; m];
@@ -3208,27 +3509,50 @@ impl MacroSearch {
         self.race_rounds = 0;
         self.branches.clear();
         self.pending_forks.clear();
-        self.beam_nodes.clear();
-        self.beam_root_children.clear();
-        self.beam_world_node_counts.clear();
         self.v6_endgame_beam_used = true;
+        self.v6_endgame_beam_verified = false;
         self.v6_endgame_beam_nodes = 0;
         self.v6_endgame_beam_terminals = 0;
         self.exact_post_crossing = self.true_state.end_by.is_some();
 
-        self.beam_nodes.reserve(k_beam * m * 4);
-        self.beam_root_children.reserve(k_beam * m);
-        self.beam_world_node_counts.reserve(k_beam);
+        let all_cands: Vec<usize> = (0..m).collect();
+        self.spawn_beam_worlds(k_beam, &all_cands, det_rng, data);
+        self.advance_beam_phase(det_rng, data);
+    }
+
+    fn spawn_beam_worlds(
+        &mut self,
+        k_beam: usize,
+        active_cands: &[usize],
+        det_rng: &mut GameRng,
+        data: &GameData,
+    ) {
+        let m = self.macro_cands.len();
+        let n_active = active_cands.len().max(1);
+        let max_depth = self.cfg.v6_endgame_beam_depth.max(1);
+        let total_max_nodes = self.cfg.v6_endgame_max_nodes.max(n_active.saturating_mul(2));
+        // Fair per-root-candidate node quota inside each determinized world so `cpos=0` can NEVER
+        // exhaust the world budget and starve sibling root candidates!
+        let per_cand_max = (total_max_nodes / n_active).max(2);
+        self.beam_per_cand_max_nodes = per_cand_max;
+
+        self.beam_nodes.clear();
+        self.beam_root_children.clear();
+        self.beam_cand_node_counts = vec![0usize; k_beam * m];
+
+        self.beam_nodes.reserve(k_beam * n_active * 4);
+        self.beam_root_children.reserve(k_beam * n_active);
 
         for w in 0..k_beam {
             let wid = self.next_world_id;
             self.next_world_id += 1;
             let base = self.determinize_world(det_rng, data);
-            let mut w_nodes = 0usize;
-            for (cpos, mc) in self.macro_cands.iter().enumerate() {
+            for &cpos in active_cands {
+                let mc_root_idx = self.macro_cands[cpos].root_idx;
                 let mut st = base.clone();
-                engine::step_trusted(&mut st, &self.root_options[mc.root_idx], data);
-                let opts = advance_forced(&mut st, data);
+                let mut nd_hist = self.root_history.clone();
+                step_with_opt_hist(&mut st, &self.root_options[mc_root_idx], &mut nd_hist, data);
+                let opts = advance_forced_with_opt_hist(&mut st, &mut nd_hist, data);
                 let is_term = st.over || opts.is_empty();
                 let next_td = usize::from(macro_total_turns(&st) > self.root_turns);
                 let status = if is_term {
@@ -3236,7 +3560,7 @@ impl MacroSearch {
                     self.terminal_leaves += 1;
                     self.total_leaves += 1;
                     BeamNodeStatus::Terminal(self.eval_terminal_value(&st))
-                } else if next_td >= max_depth || w_nodes + 1 >= max_nodes {
+                } else if next_td >= max_depth || per_cand_max <= 1 {
                     canonicalize_multiseat_leaf(&mut st, self.actor);
                     BeamNodeStatus::NeedLeafValue
                 } else {
@@ -3253,6 +3577,7 @@ impl MacroSearch {
                     world_id: wid,
                     root_cand_pos: cpos,
                     state: st,
+                    history: nd_hist,
                     opts: if status == BeamNodeStatus::NeedPolicy {
                         opts
                     } else {
@@ -3267,12 +3592,10 @@ impl MacroSearch {
                     children: SmallVec::new(),
                 });
                 self.beam_root_children.push((cpos, wid, ni));
-                w_nodes += 1;
+                self.beam_cand_node_counts[w * m + cpos] = 1;
                 self.v6_endgame_beam_nodes += 1;
             }
-            self.beam_world_node_counts.push(w_nodes);
         }
-        self.advance_beam_phase();
     }
 
     pub fn apply_beam_policy(&mut self, node_idx: usize, logits: &[f32], data: &GameData) {
@@ -3289,8 +3612,9 @@ impl MacroSearch {
         let sub_forked = self.beam_nodes[node_idx].sub_forked_this_turn;
         let cur_turns = macro_total_turns(&self.beam_nodes[node_idx].state);
         let max_depth = self.cfg.v6_endgame_beam_depth.max(1);
-        let max_nodes = self.cfg.v6_endgame_max_nodes.max(self.macro_cands.len() + 2);
-        let avail = max_nodes.saturating_sub(self.beam_world_node_counts[w]);
+        let per_cand_max = self.beam_per_cand_max_nodes.max(2);
+        let slot = w * self.macro_cands.len() + cpos;
+        let avail = per_cand_max.saturating_sub(self.beam_cand_node_counts[slot]);
         if avail == 0 || cur_td >= max_depth || cur_sub >= MAX_BEAM_SUBSTEPS || logits.is_empty() {
             let actor = self.actor;
             let nd = &mut self.beam_nodes[node_idx];
@@ -3309,10 +3633,10 @@ impl MacroSearch {
             || matches!(frame, Some(Frame::Upgrade { .. } | Frame::UpgradeOrWorker { .. }));
 
         let mut order: Vec<usize> = if is_build {
-            stratified_build_candidates(
+            stratified_build_candidates_prior_merged(
                 &self.beam_nodes[node_idx].opts,
                 &probs,
-                1,
+                self.cfg.build_per_bucket.max(1),
                 self.cfg.v6_endgame_beam_width.clamp(1, 6),
             )
         } else {
@@ -3369,15 +3693,17 @@ impl MacroSearch {
 
         let p_sum: f32 = chosen.iter().map(|&i| probs[i]).sum::<f32>().max(1e-8);
         let parent_state = self.beam_nodes[node_idx].state.clone();
+        let parent_hist = self.beam_nodes[node_idx].history.clone();
         let parent_opts = std::mem::take(&mut self.beam_nodes[node_idx].opts);
         let mut child_indices: SmallVec<[usize; 6]> = SmallVec::new();
         let child_sub_forked_base = (!is_turn && chosen.len() > 1) || sub_forked;
 
         for ci in chosen {
             let mut st = parent_state.clone();
-            engine::step_trusted(&mut st, &parent_opts[ci], data);
+            let mut child_hist = parent_hist.clone();
+            step_with_opt_hist(&mut st, &parent_opts[ci], &mut child_hist, data);
             self.rollout_steps_sum += 1;
-            let opts = advance_forced(&mut st, data);
+            let opts = advance_forced_with_opt_hist(&mut st, &mut child_hist, data);
             let is_term = st.over || opts.is_empty();
             let advanced_turn = macro_total_turns(&st) > cur_turns;
             let next_td = cur_td + usize::from(advanced_turn);
@@ -3387,13 +3713,14 @@ impl MacroSearch {
             } else {
                 child_sub_forked_base
             };
-            let w_after = self.beam_world_node_counts[w] + 1;
+            let c_after = self.beam_cand_node_counts[slot] + 1;
             let status = if is_term {
                 self.v6_endgame_beam_terminals += 1;
                 self.terminal_leaves += 1;
                 self.total_leaves += 1;
                 BeamNodeStatus::Terminal(self.eval_terminal_value(&st))
-            } else if next_td >= max_depth || next_sub >= MAX_BEAM_SUBSTEPS || w_after >= max_nodes {
+            } else if next_td >= max_depth || next_sub >= MAX_BEAM_SUBSTEPS || c_after >= per_cand_max
+            {
                 canonicalize_multiseat_leaf(&mut st, self.actor);
                 BeamNodeStatus::NeedLeafValue
             } else {
@@ -3410,6 +3737,7 @@ impl MacroSearch {
                 world_id: wid,
                 root_cand_pos: cpos,
                 state: st,
+                history: child_hist,
                 opts: if status == BeamNodeStatus::NeedPolicy {
                     opts
                 } else {
@@ -3424,7 +3752,7 @@ impl MacroSearch {
                 children: SmallVec::new(),
             });
             child_indices.push(child_idx);
-            self.beam_world_node_counts[w] = w_after;
+            self.beam_cand_node_counts[slot] = c_after;
             self.v6_endgame_beam_nodes += 1;
         }
         self.beam_nodes[node_idx].children = child_indices;
@@ -3465,7 +3793,7 @@ impl MacroSearch {
         self.total_leaves += 1;
     }
 
-    fn advance_beam_phase(&mut self) {
+    fn advance_beam_phase(&mut self, det_rng: &mut GameRng, data: &GameData) {
         let has_need_policy = self
             .beam_nodes
             .iter()
@@ -3494,10 +3822,10 @@ impl MacroSearch {
             self.phase = MacroPhase::BeamValue;
             return;
         }
-        self.finish_endgame_beam();
+        self.finish_endgame_beam(det_rng, data);
     }
 
-    fn finish_endgame_beam(&mut self) {
+    fn finish_endgame_beam(&mut self, det_rng: &mut GameRng, data: &GameData) {
         let n = self.beam_nodes.len();
         let mut vals = vec![0.0f32; n];
         let eta = self.eff_opp_pikl_eta.max(6.0);
@@ -3543,13 +3871,66 @@ impl MacroSearch {
         }
         self.beam_nodes.clear();
         self.beam_root_children.clear();
-        self.beam_world_node_counts.clear();
+        self.beam_cand_node_counts.clear();
+
+        // Stage-2 homogeneous paired-CRN Beam verification when Top-2 distinct-root candidates are close
+        // (avoids silently skipping verification while NEVER mixing Beam and Rollout estimators!).
+        if !self.v6_endgame_beam_verified
+            && self.timed_out_stage == 0
+            && self.eff_verify_extra_worlds > 0
+            && self.macro_cands.len() >= 2
+        {
+            let max_cnt = self.cand_cnts.iter().copied().max().unwrap_or(0);
+            let mut active: Vec<usize> = (0..self.macro_cands.len())
+                .filter(|&i| self.cand_cnts[i] == max_cnt)
+                .collect();
+            active.sort_by(|&a, &b| {
+                self.cand_score_at(b)
+                    .total_cmp(&self.cand_score_at(a))
+                    .then_with(|| a.cmp(&b))
+            });
+            let mut distinct: Vec<usize> = Vec::with_capacity(active.len());
+            let mut seen_roots: Vec<usize> = Vec::with_capacity(active.len());
+            for idx in active {
+                let r = self.macro_cands[idx].root_idx;
+                if !seen_roots.contains(&r) {
+                    seen_roots.push(r);
+                    distinct.push(idx);
+                }
+            }
+            if distinct.len() >= 2 {
+                let best = distinct[0];
+                let runner = distinct[1];
+                let close = if self.cfg.verify_t_thresh > 0.0 {
+                    self.paired_crn_t(best, runner) < self.cfg.verify_t_thresh
+                } else {
+                    (self.cand_score_at(best) - self.cand_score_at(runner)).abs()
+                        < self.cfg.verify_margin
+                };
+                if close {
+                    if self.budget_exceeded() {
+                        self.timed_out_stage = 2;
+                    } else {
+                        let top_k = self.cfg.verify_top_k.max(2).min(distinct.len());
+                        let finalists: Vec<usize> = distinct.into_iter().take(top_k).collect();
+                        let extra_k = self
+                            .eff_verify_extra_worlds
+                            .min(self.cfg.v6_endgame_worlds.max(2));
+                        self.v6_endgame_beam_verified = true;
+                        self.verified = true;
+                        self.spawn_beam_worlds(extra_k, &finalists, det_rng, data);
+                        self.advance_beam_phase(det_rng, data);
+                        return;
+                    }
+                }
+            }
+        }
         self.finalize_now();
     }
 
     pub fn after_batch_update(&mut self, det_rng: &mut GameRng, data: &GameData) {
         if self.phase == MacroPhase::BeamPolicy || self.phase == MacroPhase::BeamValue {
-            self.advance_beam_phase();
+            self.advance_beam_phase(det_rng, data);
             return;
         }
         if !self.pending_forks.is_empty() {
@@ -3891,11 +4272,33 @@ impl MacroSearch {
                             .max(2)
                             .min(distinct.len());
                         let finalists: Vec<usize> = distinct.into_iter().take(k).collect();
-                        self.eff_opp_reply_cands = self.eff_opp_reply_cands.max(2);
-                        self.eff_opp_sub_fork = self.cfg.v6_cond_deepen_opp_sub_fork;
-                        self.eff_me_next_cands =
+                        let new_opp_reply = self.eff_opp_reply_cands.max(2);
+                        let new_opp_sub = self.cfg.v6_cond_deepen_opp_sub_fork;
+                        let new_me_next =
                             self.eff_me_next_cands.max(self.cfg.v6_cond_deepen_me_next);
-                        self.eff_me_sub_fork = self.cfg.v6_cond_deepen_me_sub_fork;
+                        let new_me_sub = self.cfg.v6_cond_deepen_me_sub_fork;
+                        let tree_changed = new_opp_reply != self.eff_opp_reply_cands
+                            || new_opp_sub != self.eff_opp_sub_fork
+                            || new_me_next != self.eff_me_next_cands
+                            || new_me_sub != self.eff_me_sub_fork;
+                        // When deepening changes tree topology (e.g. 2-ply -> 3-ply or sub-fork),
+                        // reset Stage-1 accumulators so 2-ply and 3-ply world scores are NEVER
+                        // mixed in `cand_sums` or `paired_crn_t` (identical to M1.1 SetupKeep Stage 2).
+                        if tree_changed {
+                            let m = self.macro_cands.len();
+                            self.cand_sums = vec![0.0f32; m];
+                            self.cand_cnts = vec![0u32; m];
+                            for v in &mut self.cand_world_scores {
+                                v.clear();
+                            }
+                            for v in &mut self.cand_world_ids {
+                                v.clear();
+                            }
+                        }
+                        self.eff_opp_reply_cands = new_opp_reply;
+                        self.eff_opp_sub_fork = new_opp_sub;
+                        self.eff_me_next_cands = new_me_next;
+                        self.eff_me_sub_fork = new_me_sub;
                         self.v6_cond_deepen_triggered = true;
                         self.verified = true;
                         self.stage = 2;
@@ -4265,6 +4668,8 @@ pub enum UnifiedAgentSpec {
     Greedy {
         v18_housing: bool,
         max_seats: usize,
+        enc_v20: bool,
+        collect_history: bool,
     },
     Gumbel {
         strategic_sims: u32,
@@ -4276,6 +4681,8 @@ pub enum UnifiedAgentSpec {
         privileged_value: bool,
         v18_housing: bool,
         max_seats: usize,
+        enc_v20: bool,
+        collect_history: bool,
     },
     Macro(MacroConfig),
 }
@@ -4284,9 +4691,27 @@ impl UnifiedAgentSpec {
     #[inline]
     pub fn v18_housing(&self) -> bool {
         match *self {
-            Self::Greedy { v18_housing, .. } => v18_housing,
-            Self::Gumbel { v18_housing, .. } => v18_housing,
-            Self::Macro(c) => c.v18_housing,
+            Self::Greedy { v18_housing, enc_v20, .. } => v18_housing || enc_v20,
+            Self::Gumbel { v18_housing, enc_v20, .. } => v18_housing || enc_v20,
+            Self::Macro(c) => c.v18_housing || c.enc_v20,
+        }
+    }
+
+    #[inline]
+    pub fn enc_v20(&self) -> bool {
+        match *self {
+            Self::Greedy { enc_v20, .. } => enc_v20,
+            Self::Gumbel { enc_v20, .. } => enc_v20,
+            Self::Macro(c) => c.enc_v20,
+        }
+    }
+
+    #[inline]
+    pub fn collect_history(&self) -> bool {
+        match *self {
+            Self::Greedy { collect_history, .. } => collect_history,
+            Self::Gumbel { collect_history, .. } => collect_history,
+            Self::Macro(c) => c.collect_history,
         }
     }
 
@@ -4370,6 +4795,142 @@ enum SlotMode {
     Finished,
 }
 
+/// Per-side aggregated search telemetry (`RT-71`: symmetric tracking for BOTH Side A and Side B).
+#[derive(Default, Clone, Debug)]
+pub struct MacroSideTelemetry {
+    pub decisions: u64,
+    pub searches: u64,
+    pub verified: u64,
+    pub overrides: u64,
+    pub terminal_leaves: u64,
+    pub total_leaves: u64,
+    pub rollout_steps: u64,
+    pub by_frame: HashMap<&'static str, (u64, u64, u64)>,
+    pub upgrade_switch_counts: [u32; 5],
+    // MacroSearch v5.0 telemetry counters
+    pub root_probes: u64,
+    pub dynamic_endgame_triggers: u64,
+    pub exact_post_crossing_decisions: u64,
+    pub break_align_extensions: u64,
+    pub decided_fast_cuts: u64,
+    pub pre_break_boosts: u64,
+    pub build_dedup_removed: u64,
+    pub timed_out_decisions: u64,
+    // Route 1 + Route 2 belief & S2 telemetry
+    pub root_belief_queries: u64,
+    pub belief_final_weighted_worlds: u64,
+    pub belief_hand_weighted_worlds: u64,
+    pub s2_worlds_sum: u64,
+    pub opp_intent_biased_replies: u64,
+    // MacroSearch v6 M1 telemetry counters
+    pub v6_setup_funnels: u64,
+    pub v6_action_draft_full_expansions: u64,
+    pub v6_endgame_beam_decisions: u64,
+    pub v6_endgame_beam_nodes: u64,
+    pub v6_endgame_beam_terminals: u64,
+    pub v6_cond_deepen_triggers: u64,
+}
+
+impl MacroSideTelemetry {
+    fn record_macro_result(&mut self, res: &MacroResult, chosen: &ActionKey) {
+        self.decisions += 1;
+        if res.root_probed {
+            self.root_probes += 1;
+        }
+        if res.dynamic_endgame_triggered {
+            self.dynamic_endgame_triggers += 1;
+        }
+        if res.exact_post_crossing {
+            self.exact_post_crossing_decisions += 1;
+        }
+        self.break_align_extensions += res.break_align_extensions as u64;
+        if res.decided_fast_cut {
+            self.decided_fast_cuts += 1;
+        }
+        if res.pre_break_boosted {
+            self.pre_break_boosts += 1;
+        }
+        self.build_dedup_removed += res.build_dedup_removed as u64;
+        if res.timed_out_stage > 0 {
+            self.timed_out_decisions += 1;
+        }
+        if res.root_belief_queried {
+            self.root_belief_queries += 1;
+        }
+        self.belief_final_weighted_worlds += res.belief_final_weighted_worlds;
+        self.belief_hand_weighted_worlds += res.belief_hand_weighted_worlds;
+        self.s2_worlds_sum += res.s2_worlds_chosen;
+        self.opp_intent_biased_replies += res.opp_intent_biased_replies;
+        self.v6_setup_funnels += res.v6_setup_funnels;
+        self.v6_action_draft_full_expansions += res.v6_action_draft_full_expansions;
+        self.v6_endgame_beam_decisions += res.v6_endgame_beam_decisions;
+        self.v6_endgame_beam_nodes += res.v6_endgame_beam_nodes;
+        self.v6_endgame_beam_terminals += res.v6_endgame_beam_terminals;
+        self.v6_cond_deepen_triggers += res.v6_cond_deepen_triggers;
+        let e = self.by_frame.entry(res.frame_kind).or_insert((0, 0, 0));
+        e.0 += 1;
+        if res.searched {
+            self.searches += 1;
+            e.1 += 1;
+            if res.verified {
+                self.verified += 1;
+            }
+            self.terminal_leaves += res.terminal_leaves as u64;
+            self.total_leaves += res.total_leaves as u64;
+            self.rollout_steps += res.rollout_steps_sum as u64;
+            if res.chosen_idx != res.greedy_idx {
+                self.overrides += 1;
+                e.2 += 1;
+                if let ActionKey::Upgrade(ak) = chosen {
+                    self.upgrade_switch_counts[ak.idx()] += 1;
+                }
+            }
+        }
+    }
+
+    fn merge_from(&mut self, other: &Self) {
+        self.decisions += other.decisions;
+        self.searches += other.searches;
+        self.verified += other.verified;
+        self.overrides += other.overrides;
+        self.terminal_leaves += other.terminal_leaves;
+        self.total_leaves += other.total_leaves;
+        self.rollout_steps += other.rollout_steps;
+        self.root_probes += other.root_probes;
+        self.dynamic_endgame_triggers += other.dynamic_endgame_triggers;
+        self.exact_post_crossing_decisions += other.exact_post_crossing_decisions;
+        self.break_align_extensions += other.break_align_extensions;
+        self.decided_fast_cuts += other.decided_fast_cuts;
+        self.pre_break_boosts += other.pre_break_boosts;
+        self.build_dedup_removed += other.build_dedup_removed;
+        self.timed_out_decisions += other.timed_out_decisions;
+        self.root_belief_queries += other.root_belief_queries;
+        self.belief_final_weighted_worlds += other.belief_final_weighted_worlds;
+        self.belief_hand_weighted_worlds += other.belief_hand_weighted_worlds;
+        self.s2_worlds_sum += other.s2_worlds_sum;
+        self.opp_intent_biased_replies += other.opp_intent_biased_replies;
+        self.v6_setup_funnels += other.v6_setup_funnels;
+        self.v6_action_draft_full_expansions += other.v6_action_draft_full_expansions;
+        self.v6_endgame_beam_decisions += other.v6_endgame_beam_decisions;
+        self.v6_endgame_beam_nodes += other.v6_endgame_beam_nodes;
+        self.v6_endgame_beam_terminals += other.v6_endgame_beam_terminals;
+        self.v6_cond_deepen_triggers += other.v6_cond_deepen_triggers;
+        for (&k, &(tot, srch, ov)) in &other.by_frame {
+            let e = self.by_frame.entry(k).or_insert((0, 0, 0));
+            e.0 += tot;
+            e.1 += srch;
+            e.2 += ov;
+        }
+        for (dst, &src) in self
+            .upgrade_switch_counts
+            .iter_mut()
+            .zip(other.upgrade_switch_counts.iter())
+        {
+            *dst += src;
+        }
+    }
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct MacroTelemetry {
     pub decisions_a: u64,
@@ -4382,7 +4943,16 @@ pub struct MacroTelemetry {
     pub rollout_steps_a: u64,
     pub by_frame_a: HashMap<&'static str, (u64, u64, u64)>,
     pub upgrade_switch_counts: [u32; 5],
-    // MacroSearch v5.0 telemetry counters (Seat A)
+    // Symmetric Side B mirrors (RT-71)
+    pub searches_b: u64,
+    pub verified_b: u64,
+    pub overrides_b: u64,
+    pub terminal_leaves_b: u64,
+    pub total_leaves_b: u64,
+    pub rollout_steps_b: u64,
+    pub by_frame_b: HashMap<&'static str, (u64, u64, u64)>,
+    pub upgrade_switch_counts_b: [u32; 5],
+    // MacroSearch v5.0 telemetry counters (Seat A flat compat)
     pub root_probes: u64,
     pub dynamic_endgame_triggers: u64,
     pub exact_post_crossing_decisions: u64,
@@ -4391,19 +4961,22 @@ pub struct MacroTelemetry {
     pub pre_break_boosts: u64,
     pub build_dedup_removed: u64,
     pub timed_out_decisions: u64,
-    // Route 1 + Route 2 belief & S2 telemetry (Seat A)
+    // Route 1 + Route 2 belief & S2 telemetry (Seat A flat compat)
     pub root_belief_queries: u64,
     pub belief_final_weighted_worlds: u64,
     pub belief_hand_weighted_worlds: u64,
     pub s2_worlds_sum: u64,
     pub opp_intent_biased_replies: u64,
-    // MacroSearch v6 M1 telemetry counters (Seat A)
+    // MacroSearch v6 M1 telemetry counters (Seat A flat compat)
     pub v6_setup_funnels: u64,
     pub v6_action_draft_full_expansions: u64,
     pub v6_endgame_beam_decisions: u64,
     pub v6_endgame_beam_nodes: u64,
     pub v6_endgame_beam_terminals: u64,
     pub v6_cond_deepen_triggers: u64,
+    /// Full symmetric per-side telemetry (`RT-71`).
+    pub side_a: MacroSideTelemetry,
+    pub side_b: MacroSideTelemetry,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -4446,35 +5019,7 @@ struct UnifiedSlot {
     knowledge: SmallVec<[PublicKnowledgeTracker; N_PLAYERS]>,
     history: PublicHistoryTracker,
     decisions: u32,
-    decisions_a: u32,
-    decisions_b: u32,
-    searches_a: u64,
-    verified_a: u64,
-    overrides_a: u64,
-    terminal_leaves_a: u64,
-    total_leaves_a: u64,
-    rollout_steps_a: u64,
-    by_frame_a: HashMap<&'static str, (u64, u64, u64)>,
-    upgrade_switch_counts: [u32; 5],
-    root_probes_a: u64,
-    dynamic_endgame_triggers_a: u64,
-    exact_post_crossing_decisions_a: u64,
-    break_align_extensions_a: u64,
-    decided_fast_cuts_a: u64,
-    pre_break_boosts_a: u64,
-    build_dedup_removed_a: u64,
-    timed_out_decisions_a: u64,
-    root_belief_queries_a: u64,
-    belief_final_weighted_worlds_a: u64,
-    belief_hand_weighted_worlds_a: u64,
-    s2_worlds_sum_a: u64,
-    opp_intent_biased_replies_a: u64,
-    v6_setup_funnels_a: u64,
-    v6_action_draft_full_expansions_a: u64,
-    v6_endgame_beam_decisions_a: u64,
-    v6_endgame_beam_nodes_a: u64,
-    v6_endgame_beam_terminals_a: u64,
-    v6_cond_deepen_triggers_a: u64,
+    tel: [MacroSideTelemetry; 2],
     last_break_pos: i32,
     breaks_seen: u16,
     rhythm: SmallVec<[SeatRhythm; N_PLAYERS]>,
@@ -4596,8 +5141,11 @@ impl UnifiedSlot {
         let seat = engine::to_move(&self.state);
         let turn_idx = macro_total_turns(&self.state).max(0) as u16;
         let turn_pp = self.state.players[seat as usize].turns_taken;
+        let mut vs_hist = [0.0f32; PUB_HISTORY_DIM];
+        self.history.encode_for_actor(seat, &self.state, &mut vs_hist);
         self.pending_vsearch.push(VSearchSample {
             state: self.state.clone(),
+            pub_history: vs_hist,
             game_id: self.game_id,
             deal_seed: self.seed,
             seat,
@@ -4694,12 +5242,13 @@ impl UnifiedSlot {
             UnifiedAgentSpec::Macro(mcfg) => {
                 let mut h_arr = [0.0f32; PUB_HISTORY_DIM];
                 self.history.encode_for_actor(actor, &self.state, &mut h_arr);
-                let mut search = MacroSearch::start_with_knowledge_and_history(
+                let mut search = MacroSearch::start_with_knowledge_and_tracker(
                     &self.state,
                     opts.clone(),
                     mcfg,
                     Some(&self.knowledge[actor as usize]),
                     h_arr,
+                    Some(&self.history),
                     data,
                 );
                 if export_cfg.record_sibling_leaves
@@ -4821,7 +5370,9 @@ struct CollectedQueue<'a> {
     targets: Vec<(usize, usize)>,
     counts: Vec<usize>,
     pub_history: Vec<f32>,
+    value_score_centers: Vec<f32>,
     enc_cfg: EncodeConfig,
+    enc_v20: bool,
 }
 
 pub struct MacroH2HRunner {
@@ -4832,7 +5383,12 @@ pub struct MacroH2HRunner {
     pending_key: Option<(u8, MacroBatchKind)>,
     pending_targets: Vec<(usize, usize)>,
     pending_counts: Vec<usize>,
+    /// Per-`(model_id, batch_kind)` dispatch wait age + last served model (`RT-71` anti-starvation).
+    queue_wait_age: [[u32; 4]; 2],
+    last_served_model: u8,
     last_root_belief_hist: Vec<f32>,
+    last_batch_pub_history: Vec<f32>,
+    last_value_score_centers: Vec<f32>,
     export_cfg: MacroExportConfig,
     completed_exit: VecDeque<ExitSample>,
     completed_siblings: VecDeque<SiblingPair>,
@@ -4962,10 +5518,11 @@ impl MacroH2HRunner {
                     for tk in &mut knowledge {
                         tk.observe_all(&init_evs);
                     }
+                    // RT-63: Derive determinization RNG strictly from `(det_base_seed, seed)` (NO `^ gi`!)
+                    // so swap-paired games `(seed, seat_a=0)` and `(seed, seat_a=1)` receive identical
+                    // CRN determinization streams (exact 0.000 VP paired diff for mirror X vs X).
                     let rng = GameRng::fast(
-                        det_base_seed
-                            ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                            ^ ((gi as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)),
+                        det_base_seed ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
                     );
                     let init_bp = state.break_pos;
                     let mut sl = UnifiedSlot {
@@ -4977,35 +5534,7 @@ impl MacroH2HRunner {
                         knowledge,
                         history: PublicHistoryTracker::new(),
                         decisions: 0,
-                        decisions_a: 0,
-                        decisions_b: 0,
-                        searches_a: 0,
-                        verified_a: 0,
-                        overrides_a: 0,
-                        terminal_leaves_a: 0,
-                        total_leaves_a: 0,
-                        rollout_steps_a: 0,
-                        by_frame_a: HashMap::new(),
-                        upgrade_switch_counts: [0; 5],
-                        root_probes_a: 0,
-                        dynamic_endgame_triggers_a: 0,
-                        exact_post_crossing_decisions_a: 0,
-                        break_align_extensions_a: 0,
-                        decided_fast_cuts_a: 0,
-                        pre_break_boosts_a: 0,
-                        build_dedup_removed_a: 0,
-                        timed_out_decisions_a: 0,
-                        root_belief_queries_a: 0,
-                        belief_final_weighted_worlds_a: 0,
-                        belief_hand_weighted_worlds_a: 0,
-                        s2_worlds_sum_a: 0,
-                        opp_intent_biased_replies_a: 0,
-                        v6_setup_funnels_a: 0,
-                        v6_action_draft_full_expansions_a: 0,
-                        v6_endgame_beam_decisions_a: 0,
-                        v6_endgame_beam_nodes_a: 0,
-                        v6_endgame_beam_terminals_a: 0,
-                        v6_cond_deepen_triggers_a: 0,
+                        tel: [MacroSideTelemetry::default(), MacroSideTelemetry::default()],
                         last_break_pos: init_bp,
                         breaks_seen: 0,
                         rhythm: SmallVec::from_elem(SeatRhythm::default(), n_p),
@@ -5028,7 +5557,11 @@ impl MacroH2HRunner {
             pending_key: None,
             pending_targets: Vec::new(),
             pending_counts: Vec::new(),
+            queue_wait_age: [[0; 4]; 2],
+            last_served_model: 1,
             last_root_belief_hist: Vec::new(),
+            last_batch_pub_history: Vec::new(),
+            last_value_score_centers: Vec::new(),
             export_cfg,
             completed_exit: VecDeque::new(),
             completed_siblings: VecDeque::new(),
@@ -5061,6 +5594,7 @@ impl MacroH2HRunner {
             UnifiedAgentSpec::Greedy {
                 v18_housing,
                 max_seats,
+                ..
             }
             | UnifiedAgentSpec::Gumbel {
                 v18_housing,
@@ -5468,13 +6002,20 @@ impl MacroH2HRunner {
         max_samples: Option<usize>,
         data: &GameData,
     ) -> VSearchDrainBatch {
+        let spec = if self.export_cfg.vsearch_seat_mask == 0b10 {
+            self.specs[1]
+        } else {
+            self.specs[0]
+        };
+        let enc_v20 = spec.enc_v20();
+        let collect_hist = spec.collect_history();
         let (v18_housing, max_seats) = self.export_encode_shape(self.export_cfg.vsearch_seat_mask);
         let enc_cfg = EncodeConfig {
             max_seats,
             privileged: true,
             compact_option_cells: true,
             omit_option_effects: true,
-            v18_housing,
+            v18_housing: v18_housing || enc_v20,
         };
         let avail = self.completed_vsearch.len();
         let take_n = max_samples.map_or(avail, |m| m.min(avail));
@@ -5493,6 +6034,9 @@ impl MacroH2HRunner {
                 batch_size: 0,
                 pack_len: 1,
                 enc_cfg,
+                enc_v20,
+                v20_global: Vec::new(),
+                pub_history: Vec::new(),
                 scalars: Vec::new(),
                 context: Vec::new(),
                 packed_card_ids: Vec::new(),
@@ -5528,8 +6072,8 @@ impl MacroH2HRunner {
         pack_len = pack_len.clamp(1, enc_cfg.n_set_slots());
 
         let n_sc = enc_cfg.total_scalars();
-        let se_stride = enc_cfg.set_extra_stride();
-        let map_dyn_len = enc_cfg.max_seats * EV::N_CELLS * enc_cfg.cell_feature_stride();
+        let se_stride = enc_cfg.set_extra_stride_v20(enc_v20);
+        let map_dyn_len = enc_cfg.max_seats * EV::N_CELLS * enc_cfg.cell_feature_stride_v20(enc_v20);
 
         let mut scalars = vec![0.0f32; b * n_sc];
         let mut context = vec![0i16; b * 2];
@@ -5541,6 +6085,11 @@ impl MacroH2HRunner {
         let mut priv_sets = vec![0i16; b * EV::PRIV_SLOTS];
         let mut priv_positions = vec![0.0f32; b * EV::PRIV_SLOTS];
         let mut priv_scalars = vec![0.0f32; b * EV::PRIV_SCALARS];
+        let mut v20_global = if enc_v20 {
+            vec![0.0f32; b * EV::V20_GLOBAL_DIM]
+        } else {
+            Vec::new()
+        };
 
         let empty_opts: [ActionKey; 0] = [];
         let items: Vec<(&GameState, &[ActionKey])> = samples
@@ -5560,8 +6109,13 @@ impl MacroH2HRunner {
                 priv_positions: Some(&mut priv_positions),
                 priv_scalars: Some(&mut priv_scalars),
             };
+            let vg_opt = if enc_v20 {
+                Some(v20_global.as_mut_slice())
+            } else {
+                None
+            };
             self.pool
-                .install(|| encode_batch_packed_into(&items, enc_cfg, data, &mut sb, None))
+                .install(|| encode_batch_packed_v20_into(&items, enc_cfg, enc_v20, data, &mut sb, None, vg_opt))
                 .expect("vsearch packed encode buffers sized exactly")
         };
         debug_assert_eq!(enc_res.batch_size, b);
@@ -5582,7 +6136,15 @@ impl MacroH2HRunner {
         let mut was_override = Vec::with_capacity(b);
         let mut dq_search = Vec::with_capacity(b);
         let mut chosen_idx = Vec::with_capacity(b);
+        let mut pub_history = if collect_hist {
+            Vec::with_capacity(b * PUB_HISTORY_DIM)
+        } else {
+            Vec::new()
+        };
         for s in samples {
+            if collect_hist {
+                pub_history.extend_from_slice(&s.pub_history);
+            }
             z_win.push(s.z_win);
             z_margin.push(s.z_margin);
             rem_turns.push(s.rem_turns);
@@ -5604,6 +6166,9 @@ impl MacroH2HRunner {
             batch_size: b,
             pack_len,
             enc_cfg,
+            enc_v20,
+            v20_global,
+            pub_history,
             scalars,
             context,
             packed_card_ids,
@@ -5638,6 +6203,31 @@ impl MacroH2HRunner {
         &self.last_root_belief_hist
     }
 
+    /// Flattened `(B * PUB_HISTORY_DIM)` public opponent history vector for the most recent
+    /// batch returned by `next_batch*` when `collect_history=true` or `kind == RootBelief`.
+    pub fn last_batch_pub_history(&self) -> &[f32] {
+        &self.last_batch_pub_history
+    }
+
+    #[inline]
+    pub fn model_enc_v20(&self, model_id: u8) -> bool {
+        self.specs[model_id as usize].enc_v20()
+    }
+
+    #[inline]
+    pub fn model_collect_history(&self, model_id: u8) -> bool {
+        self.specs[model_id as usize].collect_history()
+    }
+
+    /// Per-item signed KataGo Dynamic Score Center (`float32[B]`) for the most recent
+    /// `MacroBatchKind::ValueOnly` batch returned by `next_batch` / `next_batch_into`.
+    /// Each element is in the perspective of `to_move(leaf_state)` (`+root_vp_lead` if
+    /// `to_move == root_actor`, `-root_vp_lead` if `to_move != root_actor`, `0.0` for root probes
+    /// or when `dynamic_score_center == false` / `legacy_nonterm_score_center_zero == true`).
+    pub fn last_value_score_centers(&self) -> &[f32] {
+        &self.last_value_score_centers
+    }
+
     pub fn is_done(&self) -> bool {
         self.slots
             .iter()
@@ -5658,7 +6248,7 @@ impl MacroH2HRunner {
         }
     }
 
-    fn select_next_queue(&self) -> Option<(u8, MacroBatchKind, usize)> {
+    fn estimate_queue_sizes(&self) -> ([[usize; 4]; 2], [usize; 2]) {
         let mut q_est = [[0usize; 4]; 2];
         let mut q_greedy_slots = [0usize; 2];
         for sl in &self.slots {
@@ -5727,17 +6317,112 @@ impl MacroH2HRunner {
                 SlotMode::Finished => {}
             }
         }
+        (q_est, q_greedy_slots)
+    }
 
+    #[inline]
+    fn batch_kind_idx(kind: MacroBatchKind) -> usize {
+        match kind {
+            MacroBatchKind::PolicyOnly => 0,
+            MacroBatchKind::ValueOnly => 1,
+            MacroBatchKind::PolicyAndValue => 2,
+            MacroBatchKind::RootBelief => 3,
+        }
+    }
+
+    fn record_queue_dispatched(&mut self, served_m: u8, kind: MacroBatchKind, q_est: &[[usize; 4]; 2]) {
+        let served_k = Self::batch_kind_idx(kind);
+        for (m, row) in q_est.iter().enumerate() {
+            for (k, &sz) in row.iter().enumerate() {
+                if m == served_m as usize && k == served_k {
+                    self.queue_wait_age[m][k] = 0;
+                } else if sz > 0 {
+                    self.queue_wait_age[m][k] = self.queue_wait_age[m][k].saturating_add(1);
+                } else {
+                    self.queue_wait_age[m][k] = 0;
+                }
+            }
+        }
+        self.last_served_model = served_m;
+    }
+
+    /// Fair anti-starvation queue selector (`RT-71`):
+    /// 1. Prevents `RootBelief` (high-fanout bottleneck capped at <= n_slots) from starving behind
+    ///    large `PolicyOnly` / `ValueOnly` queues by dispatching once `>= rb_ready_thresh` slots
+    ///    accumulate OR wait age reaches 6.
+    /// 2. Guarantees bounded wait age (<= 8 dispatches) for every non-empty `(model, kind)` queue.
+    /// 3. Alternates models fairly when both Side A and Side B have saturated queues (`>= cap_half`).
+    fn select_next_queue(&self) -> Option<(u8, MacroBatchKind, usize)> {
+        let (q_est, q_greedy_slots) = self.estimate_queue_sizes();
         let cap_half = (self.max_batch_size / 2).max(256);
+        let rb_ready_thresh = (self.slots.len() / 8).clamp(8, 64);
+
+        // 1. Anti-starvation pass: RootBelief ready/aged OR any queue aged >= 8 dispatches.
+        let mut starve_pick: Option<(u8, usize, usize, u8, u32)> = None; // (m, k, sz, prio, age)
+        for (m, row) in q_est.iter().enumerate() {
+            for (k, &sz) in row.iter().enumerate() {
+                if sz == 0 {
+                    continue;
+                }
+                let age = self.queue_wait_age[m][k];
+                let prio = if k == 3 && (sz >= rb_ready_thresh || age >= 6) {
+                    2u8
+                } else if age >= 8 {
+                    1u8
+                } else {
+                    0u8
+                };
+                if prio > 0 {
+                    let better = match starve_pick {
+                        None => true,
+                        Some((pm, _, psz, pprio, page)) => {
+                            (prio, age, sz, usize::from(m as u8 != self.last_served_model))
+                                > (pprio, page, psz, usize::from(pm != self.last_served_model))
+                        }
+                    };
+                    if better {
+                        starve_pick = Some((m as u8, k, sz, prio, age));
+                    }
+                }
+            }
+        }
+        if let Some((best_m, best_k_idx, best_sz, _, _)) = starve_pick {
+            let kind = match best_k_idx {
+                0 => MacroBatchKind::PolicyOnly,
+                1 => MacroBatchKind::ValueOnly,
+                2 => MacroBatchKind::PolicyAndValue,
+                _ => MacroBatchKind::RootBelief,
+            };
+            return Some((best_m, kind, best_sz));
+        }
+
+        // 2. Normal saturated/largest queue pass with fair model alternation when both models >= cap_half.
+        let pref_m = 1u8.saturating_sub(self.last_served_model) as usize;
+        let max_per_m = [
+            q_est[0].iter().copied().max().unwrap_or(0),
+            q_est[1].iter().copied().max().unwrap_or(0),
+        ];
         let mut best_m = 0u8;
         let mut best_k_idx = 0usize;
         let mut best_sz = 0usize;
-        for (m, row) in q_est.iter().enumerate() {
-            for (k, &sz) in row.iter().enumerate() {
+        if max_per_m[0] >= cap_half && max_per_m[1] >= cap_half {
+            for (k, &sz) in q_est[pref_m].iter().enumerate() {
                 if sz > best_sz {
                     best_sz = sz;
-                    best_m = m as u8;
+                    best_m = pref_m as u8;
                     best_k_idx = k;
+                }
+            }
+        } else {
+            for (m, row) in q_est.iter().enumerate() {
+                for (k, &sz) in row.iter().enumerate() {
+                    if sz > best_sz
+                        || (sz > 0 && sz == best_sz && m == pref_m && best_m as usize != pref_m)
+                    {
+                        best_sz = sz;
+                        best_m = m as u8;
+                        best_k_idx = k;
+                    }
                 }
             }
         }
@@ -5770,12 +6455,19 @@ impl MacroH2HRunner {
         best_sz: usize,
         empty_opts: &'a [ActionKey],
     ) -> CollectedQueue<'a> {
+        let spec = self.specs[best_m as usize];
+        let want_hist = kind == MacroBatchKind::RootBelief || spec.collect_history();
         let cap = self.max_batch_size;
         let mut items: Vec<(&'a GameState, &'a [ActionKey])> = Vec::with_capacity(cap.min(best_sz));
         let mut targets: Vec<(usize, usize)> = Vec::with_capacity(cap.min(best_sz));
         let mut counts: Vec<usize> = Vec::with_capacity(cap.min(best_sz));
-        let mut pub_history: Vec<f32> = if kind == MacroBatchKind::RootBelief {
+        let mut pub_history: Vec<f32> = if want_hist {
             Vec::with_capacity(cap.min(best_sz) * PUB_HISTORY_DIM)
+        } else {
+            Vec::new()
+        };
+        let mut value_score_centers: Vec<f32> = if kind == MacroBatchKind::ValueOnly {
+            Vec::with_capacity(cap.min(best_sz))
         } else {
             Vec::new()
         };
@@ -5784,6 +6476,8 @@ impl MacroH2HRunner {
             if !items.is_empty() && items.len() >= cap {
                 break;
             }
+            let prev_len = items.len();
+            let mut hist_emitted = false;
             match &sl.mode {
                 SlotMode::GreedyWait { model_id, opts }
                     if *model_id == best_m && kind == MacroBatchKind::PolicyOnly =>
@@ -5808,23 +6502,31 @@ impl MacroH2HRunner {
                 SlotMode::MacroWait {
                     model_id, search, ..
                 } if *model_id == best_m => {
+                    let zeros = [0.0f32; PUB_HISTORY_DIM];
                     if kind == MacroBatchKind::PolicyOnly {
-                        search.collect_pending_policy(
+                        search.collect_pending_policy_with_hist(
                             si,
                             &mut items,
                             &mut targets,
                             &mut counts,
+                            if want_hist { Some(&mut pub_history) } else { None },
+                            &zeros,
                             cap,
                         );
+                        hist_emitted = want_hist;
                     } else if kind == MacroBatchKind::ValueOnly {
-                        search.collect_pending_value(
+                        search.collect_pending_value_with_hist(
                             si,
                             empty_opts,
                             &mut items,
                             &mut targets,
                             &mut counts,
+                            if want_hist { Some(&mut pub_history) } else { None },
+                            &zeros,
+                            &mut value_score_centers,
                             cap,
                         );
+                        hist_emitted = want_hist;
                     } else if kind == MacroBatchKind::RootBelief {
                         search.collect_pending_root_belief(
                             si,
@@ -5835,27 +6537,38 @@ impl MacroH2HRunner {
                             &mut pub_history,
                             cap,
                         );
+                        hist_emitted = true;
                     }
                 }
                 _ => {}
             }
+            if want_hist && !hist_emitted && items.len() > prev_len {
+                let mut h_arr = [0.0f32; PUB_HISTORY_DIM];
+                for &(st, _) in &items[prev_len..] {
+                    let st_actor = st.stack.last().map_or(0, |f| f.player());
+                    sl.history.encode_for_actor(st_actor, st, &mut h_arr);
+                    pub_history.extend_from_slice(&h_arr);
+                }
+            }
         }
 
-        let spec = self.specs[best_m as usize];
         let privileged = self.need_privileged_for(best_m, kind);
+        let enc_v20 = spec.enc_v20();
         let enc_cfg = EncodeConfig {
             max_seats: spec.max_seats(),
             privileged,
             compact_option_cells: true,
             omit_option_effects: true,
-            v18_housing: spec.v18_housing(),
+            v18_housing: spec.v18_housing() || enc_v20,
         };
         CollectedQueue {
             items,
             targets,
             counts,
             pub_history,
+            value_score_centers,
             enc_cfg,
+            enc_v20,
         }
     }
 
@@ -5874,11 +6587,22 @@ impl MacroH2HRunner {
         opt_bufs: Option<&mut PackedOptionBuffers<'_>>,
         data: &GameData,
     ) -> Result<Option<PackedMacroMeta>, PpoError> {
+        self.next_batch_into_v20(state_bufs, opt_bufs, None, data)
+    }
+
+    pub fn next_batch_into_v20(
+        &mut self,
+        state_bufs: &mut PackedStateBuffers<'_>,
+        opt_bufs: Option<&mut PackedOptionBuffers<'_>>,
+        v20_global_buf: Option<&mut [f32]>,
+        data: &GameData,
+    ) -> Result<Option<PackedMacroMeta>, PpoError> {
         if self.pending_key.is_some() {
             return Err(PpoError::InvalidState(
                 "submit_evals must be called before next_batch_into".to_string(),
             ));
         }
+        let (q_est, _) = self.estimate_queue_sizes();
         let Some((best_m, kind, best_sz)) = self.select_next_queue() else {
             return Ok(None);
         };
@@ -5888,21 +6612,50 @@ impl MacroH2HRunner {
                 "option buffers required for PolicyOnly / PolicyAndValue batch".to_string(),
             ));
         }
+        if self.specs[best_m as usize].enc_v20() && v20_global_buf.is_none() {
+            return Err(PpoError::InvalidState(
+                "enc_v20=true requires 'v20_global' staging buffer in next_batch_into".to_string(),
+            ));
+        }
         let opt_arg = if need_opts { opt_bufs } else { None };
-        let (enc_res, privileged, targets, counts, pub_history) = {
+        let (enc_res, privileged, targets, counts, pub_history, value_score_centers) = {
             let empty_opts: [ActionKey; 0] = [];
             let q = self.collect_items_for_queue(best_m, kind, best_sz, &empty_opts);
             let enc_res = self
                 .pool
-                .install(|| encode_batch_packed_into(&q.items, q.enc_cfg, data, state_bufs, opt_arg))
+                .install(|| {
+                    encode_batch_packed_v20_into(
+                        &q.items,
+                        q.enc_cfg,
+                        q.enc_v20,
+                        data,
+                        state_bufs,
+                        opt_arg,
+                        v20_global_buf,
+                    )
+                })
                 .map_err(PpoError::BufferTooSmall)?;
-            (enc_res, q.enc_cfg.privileged, q.targets, q.counts, q.pub_history)
+            (
+                enc_res,
+                q.enc_cfg.privileged,
+                q.targets,
+                q.counts,
+                q.pub_history,
+                q.value_score_centers,
+            )
         };
+        self.record_queue_dispatched(best_m, kind, &q_est);
         self.pending_key = Some((best_m, kind));
         self.pending_targets = targets;
         self.pending_counts = counts;
         if kind == MacroBatchKind::RootBelief {
-            self.last_root_belief_hist = pub_history;
+            self.last_root_belief_hist = pub_history.clone();
+        }
+        self.last_batch_pub_history = pub_history;
+        if kind == MacroBatchKind::ValueOnly {
+            self.last_value_score_centers = value_score_centers;
+        } else {
+            self.last_value_score_centers.clear();
         }
         Ok(Some(PackedMacroMeta {
             model_id: best_m,
@@ -5914,22 +6667,36 @@ impl MacroH2HRunner {
         }))
     }
 
-    pub fn next_batch(&mut self, data: &GameData) -> Option<(u8, MacroBatchKind, EncodedBatch)> {
+    pub fn next_batch_v20(&mut self, data: &GameData) -> Option<(u8, MacroBatchKind, EncodedBatchV20)> {
         assert!(self.pending_key.is_none(), "submit_evals before next_batch");
+        let (q_est, _) = self.estimate_queue_sizes();
         let (best_m, kind, best_sz) = self.select_next_queue()?;
-        let (batch, targets, counts, pub_history) = {
+        let (batch, targets, counts, pub_history, value_score_centers) = {
             let empty_opts: [ActionKey; 0] = [];
             let q = self.collect_items_for_queue(best_m, kind, best_sz, &empty_opts);
-            let batch = self.pool.install(|| encode_batch(&q.items, q.enc_cfg, data));
-            (batch, q.targets, q.counts, q.pub_history)
+            let batch = self
+                .pool
+                .install(|| encode_batch_v20(&q.items, q.enc_cfg, q.enc_v20, data));
+            (batch, q.targets, q.counts, q.pub_history, q.value_score_centers)
         };
+        self.record_queue_dispatched(best_m, kind, &q_est);
         self.pending_key = Some((best_m, kind));
         self.pending_targets = targets;
         self.pending_counts = counts;
         if kind == MacroBatchKind::RootBelief {
-            self.last_root_belief_hist = pub_history;
+            self.last_root_belief_hist = pub_history.clone();
+        }
+        self.last_batch_pub_history = pub_history;
+        if kind == MacroBatchKind::ValueOnly {
+            self.last_value_score_centers = value_score_centers;
+        } else {
+            self.last_value_score_centers.clear();
         }
         Some((best_m, kind, batch))
+    }
+
+    pub fn next_batch(&mut self, data: &GameData) -> Option<(u8, MacroBatchKind, EncodedBatch)> {
+        self.next_batch_v20(data).map(|(m, k, bv20)| (m, k, bv20.base))
     }
 
     pub fn submit_evals(&mut self, logits: &[f32], values: &[f32], data: &GameData) {
@@ -6094,11 +6861,7 @@ impl MacroH2HRunner {
                         );
                         sl.step_real(&chosen, data);
                         sl.decisions += 1;
-                        if m_id == 0 {
-                            sl.decisions_a += 1;
-                        } else {
-                            sl.decisions_b += 1;
-                        }
+                        sl.tel[m_id as usize].decisions += 1;
                         sl.setup_next_decision(specs, export_cfg, &sibling_resident, data);
                     }
                     SlotMode::GumbelWait {
@@ -6121,11 +6884,7 @@ impl MacroH2HRunner {
                             let chosen = opts[res.chosen_idx].clone();
                             sl.step_real(&chosen, data);
                             sl.decisions += 1;
-                            if m_id == 0 {
-                                sl.decisions_a += 1;
-                            } else {
-                                sl.decisions_b += 1;
-                            }
+                            sl.tel[m_id as usize].decisions += 1;
                             sl.setup_next_decision(specs, export_cfg, &sibling_resident, data);
                         }
                     }
@@ -6282,65 +7041,7 @@ impl MacroH2HRunner {
                             };
                             let was_ov = u8::from(res.searched && res.chosen_idx != res.greedy_idx);
                             let chosen = opts[res.chosen_idx].clone();
-                            if m_id == 0 {
-                                sl.decisions_a += 1;
-                                if res.root_probed {
-                                    sl.root_probes_a += 1;
-                                }
-                                if res.dynamic_endgame_triggered {
-                                    sl.dynamic_endgame_triggers_a += 1;
-                                }
-                                if res.exact_post_crossing {
-                                    sl.exact_post_crossing_decisions_a += 1;
-                                }
-                                sl.break_align_extensions_a += res.break_align_extensions as u64;
-                                if res.decided_fast_cut {
-                                    sl.decided_fast_cuts_a += 1;
-                                }
-                                if res.pre_break_boosted {
-                                    sl.pre_break_boosts_a += 1;
-                                }
-                                sl.build_dedup_removed_a += res.build_dedup_removed as u64;
-                                if res.timed_out_stage > 0 {
-                                    sl.timed_out_decisions_a += 1;
-                                }
-                                if res.root_belief_queried {
-                                    sl.root_belief_queries_a += 1;
-                                }
-                                sl.belief_final_weighted_worlds_a +=
-                                    res.belief_final_weighted_worlds;
-                                sl.belief_hand_weighted_worlds_a += res.belief_hand_weighted_worlds;
-                                sl.s2_worlds_sum_a += res.s2_worlds_chosen;
-                                sl.opp_intent_biased_replies_a += res.opp_intent_biased_replies;
-                                sl.v6_setup_funnels_a += res.v6_setup_funnels;
-                                sl.v6_action_draft_full_expansions_a +=
-                                    res.v6_action_draft_full_expansions;
-                                sl.v6_endgame_beam_decisions_a += res.v6_endgame_beam_decisions;
-                                sl.v6_endgame_beam_nodes_a += res.v6_endgame_beam_nodes;
-                                sl.v6_endgame_beam_terminals_a += res.v6_endgame_beam_terminals;
-                                sl.v6_cond_deepen_triggers_a += res.v6_cond_deepen_triggers;
-                                let e = sl.by_frame_a.entry(res.frame_kind).or_insert((0, 0, 0));
-                                e.0 += 1;
-                                if res.searched {
-                                    sl.searches_a += 1;
-                                    e.1 += 1;
-                                    if res.verified {
-                                        sl.verified_a += 1;
-                                    }
-                                    sl.terminal_leaves_a += res.terminal_leaves as u64;
-                                    sl.total_leaves_a += res.total_leaves as u64;
-                                    sl.rollout_steps_a += res.rollout_steps_sum as u64;
-                                    if res.chosen_idx != res.greedy_idx {
-                                        sl.overrides_a += 1;
-                                        e.2 += 1;
-                                        if let ActionKey::Upgrade(ak) = &chosen {
-                                            sl.upgrade_switch_counts[ak.idx()] += 1;
-                                        }
-                                    }
-                                }
-                            } else {
-                                sl.decisions_b += 1;
-                            }
+                            sl.tel[m_id as usize].record_macro_result(&res, &chosen);
                             sl.maybe_record_vsearch(
                                 export_cfg,
                                 &vsearch_resident,
@@ -6423,47 +7124,47 @@ impl MacroH2HRunner {
     pub fn telemetry(&self) -> MacroTelemetry {
         let mut t = MacroTelemetry::default();
         for sl in &self.slots {
-            t.decisions_a += sl.decisions_a as u64;
-            t.decisions_b += sl.decisions_b as u64;
-            t.searches_a += sl.searches_a;
-            t.verified_a += sl.verified_a;
-            t.overrides_a += sl.overrides_a;
-            t.terminal_leaves_a += sl.terminal_leaves_a;
-            t.total_leaves_a += sl.total_leaves_a;
-            t.rollout_steps_a += sl.rollout_steps_a;
-            t.root_probes += sl.root_probes_a;
-            t.dynamic_endgame_triggers += sl.dynamic_endgame_triggers_a;
-            t.exact_post_crossing_decisions += sl.exact_post_crossing_decisions_a;
-            t.break_align_extensions += sl.break_align_extensions_a;
-            t.decided_fast_cuts += sl.decided_fast_cuts_a;
-            t.pre_break_boosts += sl.pre_break_boosts_a;
-            t.build_dedup_removed += sl.build_dedup_removed_a;
-            t.timed_out_decisions += sl.timed_out_decisions_a;
-            t.root_belief_queries += sl.root_belief_queries_a;
-            t.belief_final_weighted_worlds += sl.belief_final_weighted_worlds_a;
-            t.belief_hand_weighted_worlds += sl.belief_hand_weighted_worlds_a;
-            t.s2_worlds_sum += sl.s2_worlds_sum_a;
-            t.opp_intent_biased_replies += sl.opp_intent_biased_replies_a;
-            t.v6_setup_funnels += sl.v6_setup_funnels_a;
-            t.v6_action_draft_full_expansions += sl.v6_action_draft_full_expansions_a;
-            t.v6_endgame_beam_decisions += sl.v6_endgame_beam_decisions_a;
-            t.v6_endgame_beam_nodes += sl.v6_endgame_beam_nodes_a;
-            t.v6_endgame_beam_terminals += sl.v6_endgame_beam_terminals_a;
-            t.v6_cond_deepen_triggers += sl.v6_cond_deepen_triggers_a;
-            for (&k, &(tot, srch, ov)) in &sl.by_frame_a {
-                let e = t.by_frame_a.entry(k).or_insert((0, 0, 0));
-                e.0 += tot;
-                e.1 += srch;
-                e.2 += ov;
-            }
-            for (dst, &src) in t
-                .upgrade_switch_counts
-                .iter_mut()
-                .zip(sl.upgrade_switch_counts.iter())
-            {
-                *dst += src;
-            }
+            t.side_a.merge_from(&sl.tel[0]);
+            t.side_b.merge_from(&sl.tel[1]);
         }
+        // Populate top-level flat fields for 100% backward compat (Side A) + symmetric Side B mirrors (`RT-71`).
+        t.decisions_a = t.side_a.decisions;
+        t.decisions_b = t.side_b.decisions;
+        t.searches_a = t.side_a.searches;
+        t.verified_a = t.side_a.verified;
+        t.overrides_a = t.side_a.overrides;
+        t.terminal_leaves_a = t.side_a.terminal_leaves;
+        t.total_leaves_a = t.side_a.total_leaves;
+        t.rollout_steps_a = t.side_a.rollout_steps;
+        t.by_frame_a = t.side_a.by_frame.clone();
+        t.upgrade_switch_counts = t.side_a.upgrade_switch_counts;
+        t.searches_b = t.side_b.searches;
+        t.verified_b = t.side_b.verified;
+        t.overrides_b = t.side_b.overrides;
+        t.terminal_leaves_b = t.side_b.terminal_leaves;
+        t.total_leaves_b = t.side_b.total_leaves;
+        t.rollout_steps_b = t.side_b.rollout_steps;
+        t.by_frame_b = t.side_b.by_frame.clone();
+        t.upgrade_switch_counts_b = t.side_b.upgrade_switch_counts;
+        t.root_probes = t.side_a.root_probes;
+        t.dynamic_endgame_triggers = t.side_a.dynamic_endgame_triggers;
+        t.exact_post_crossing_decisions = t.side_a.exact_post_crossing_decisions;
+        t.break_align_extensions = t.side_a.break_align_extensions;
+        t.decided_fast_cuts = t.side_a.decided_fast_cuts;
+        t.pre_break_boosts = t.side_a.pre_break_boosts;
+        t.build_dedup_removed = t.side_a.build_dedup_removed;
+        t.timed_out_decisions = t.side_a.timed_out_decisions;
+        t.root_belief_queries = t.side_a.root_belief_queries;
+        t.belief_final_weighted_worlds = t.side_a.belief_final_weighted_worlds;
+        t.belief_hand_weighted_worlds = t.side_a.belief_hand_weighted_worlds;
+        t.s2_worlds_sum = t.side_a.s2_worlds_sum;
+        t.opp_intent_biased_replies = t.side_a.opp_intent_biased_replies;
+        t.v6_setup_funnels = t.side_a.v6_setup_funnels;
+        t.v6_action_draft_full_expansions = t.side_a.v6_action_draft_full_expansions;
+        t.v6_endgame_beam_decisions = t.side_a.v6_endgame_beam_decisions;
+        t.v6_endgame_beam_nodes = t.side_a.v6_endgame_beam_nodes;
+        t.v6_endgame_beam_terminals = t.side_a.v6_endgame_beam_terminals;
+        t.v6_cond_deepen_triggers = t.side_a.v6_cond_deepen_triggers;
         t
     }
 }
@@ -6490,12 +7191,17 @@ pub struct SingleMacroRunner {
     pool: rayon::ThreadPool,
     max_seats: usize,
     v18_housing: bool,
+    enc_v20: bool,
+    collect_history: bool,
+    opp_root_pub_history: [f32; PUB_HISTORY_DIM],
     use_privileged_value: bool,
     max_batch_size: usize,
     pending: Option<(MacroBatchKind, MacroPhase)>,
     pending_targets: Vec<usize>,
     pending_counts: Vec<usize>,
     last_root_belief_hist: Vec<f32>,
+    last_batch_pub_history: Vec<f32>,
+    last_value_score_centers: Vec<f32>,
 }
 
 impl SingleMacroRunner {
@@ -6542,6 +7248,31 @@ impl SingleMacroRunner {
         max_batch_size: usize,
         data: &GameData,
     ) -> Result<Self, String> {
+        Self::new_with_knowledge_and_tracker(
+            state,
+            knowledge,
+            root_pub_history,
+            None,
+            cfg,
+            det_seed,
+            num_threads,
+            max_batch_size,
+            data,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_knowledge_and_tracker(
+        state: &GameState,
+        knowledge: Option<&PublicKnowledgeTracker>,
+        root_pub_history: [f32; PUB_HISTORY_DIM],
+        root_history: Option<&PublicHistoryTracker>,
+        cfg: MacroConfig,
+        det_seed: u64,
+        num_threads: usize,
+        max_batch_size: usize,
+        data: &GameData,
+    ) -> Result<Self, String> {
         if state.over {
             return Err("game is over".to_string());
         }
@@ -6560,12 +7291,13 @@ impl SingleMacroRunner {
             .num_threads(num_threads.clamp(1, 8))
             .build()
             .map_err(|e| format!("rayon pool init failed: {e}"))?;
-        let search = MacroSearch::start_with_knowledge_and_history(
+        let search = MacroSearch::start_with_knowledge_and_tracker(
             state,
             opts,
             cfg,
             knowledge,
             root_pub_history,
+            root_history,
             data,
         );
         Ok(Self {
@@ -6573,18 +7305,49 @@ impl SingleMacroRunner {
             rng: GameRng::fast(det_seed),
             pool,
             max_seats: cfg.max_seats,
-            v18_housing: cfg.v18_housing,
+            v18_housing: cfg.v18_housing || cfg.enc_v20,
+            enc_v20: cfg.enc_v20,
+            collect_history: cfg.collect_history,
+            opp_root_pub_history: [0.0; PUB_HISTORY_DIM],
             use_privileged_value: cfg.use_privileged_value,
             max_batch_size: max_batch_size.max(64),
             pending: None,
             pending_targets: Vec::new(),
             pending_counts: Vec::new(),
             last_root_belief_hist: Vec::new(),
+            last_batch_pub_history: Vec::new(),
+            last_value_score_centers: Vec::new(),
         })
+    }
+
+    pub fn set_opp_root_pub_history(&mut self, opp_hist: [f32; PUB_HISTORY_DIM]) {
+        self.opp_root_pub_history = opp_hist;
+    }
+
+    pub fn set_override_root_pub_history(&mut self, v: bool) {
+        self.search.set_override_root_pub_history(v);
     }
 
     pub fn last_root_belief_history(&self) -> &[f32] {
         &self.last_root_belief_hist
+    }
+
+    pub fn last_batch_pub_history(&self) -> &[f32] {
+        &self.last_batch_pub_history
+    }
+
+    #[inline]
+    pub fn enc_v20(&self) -> bool {
+        self.enc_v20
+    }
+
+    #[inline]
+    pub fn collect_history(&self) -> bool {
+        self.collect_history
+    }
+
+    pub fn last_value_score_centers(&self) -> &[f32] {
+        &self.last_value_score_centers
     }
 
     pub fn is_done(&self) -> bool {
@@ -6600,7 +7363,7 @@ impl SingleMacroRunner {
         Some((kind, need_priv))
     }
 
-    pub fn next_batch(&mut self, data: &GameData) -> Option<(MacroBatchKind, EncodedBatch)> {
+    pub fn next_batch_v20(&mut self, data: &GameData) -> Option<(MacroBatchKind, EncodedBatchV20)> {
         assert!(self.pending.is_none(), "submit_evals before next_batch");
         if self.search.is_done() {
             return None;
@@ -6612,31 +7375,50 @@ impl SingleMacroRunner {
         let mut items: Vec<(&GameState, &[ActionKey])> = Vec::new();
         let mut raw_targets: Vec<(usize, usize)> = Vec::new();
         let mut counts: Vec<usize> = Vec::new();
+        let mut batch_hist: Vec<f32> = Vec::new();
 
+        let mut value_score_centers: Vec<f32> = Vec::new();
         match kind {
             MacroBatchKind::PolicyOnly => {
-                self.search
-                    .collect_pending_policy(0, &mut items, &mut raw_targets, &mut counts, cap);
+                self.search.collect_pending_policy_with_hist(
+                    0,
+                    &mut items,
+                    &mut raw_targets,
+                    &mut counts,
+                    if self.collect_history {
+                        Some(&mut batch_hist)
+                    } else {
+                        None
+                    },
+                    &self.opp_root_pub_history,
+                    cap,
+                );
             }
             MacroBatchKind::ValueOnly => {
-                self.search.collect_pending_value(
+                self.search.collect_pending_value_with_hist(
                     0,
                     &empty_opts,
                     &mut items,
                     &mut raw_targets,
                     &mut counts,
+                    if self.collect_history {
+                        Some(&mut batch_hist)
+                    } else {
+                        None
+                    },
+                    &self.opp_root_pub_history,
+                    &mut value_score_centers,
                     cap,
                 );
             }
             MacroBatchKind::RootBelief => {
-                self.last_root_belief_hist.clear();
                 self.search.collect_pending_root_belief(
                     0,
                     &empty_opts,
                     &mut items,
                     &mut raw_targets,
                     &mut counts,
-                    &mut self.last_root_belief_hist,
+                    &mut batch_hist,
                     cap,
                 );
             }
@@ -6651,13 +7433,29 @@ impl SingleMacroRunner {
             privileged,
             compact_option_cells: true,
             omit_option_effects: true,
-            v18_housing: self.v18_housing,
+            v18_housing: self.v18_housing || self.enc_v20,
         };
-        let batch = self.pool.install(|| encode_batch(&items, enc_cfg, data));
+        let enc_v20 = self.enc_v20;
+        let batch = self
+            .pool
+            .install(|| encode_batch_v20(&items, enc_cfg, enc_v20, data));
         self.pending = Some((kind, phase));
         self.pending_targets = raw_targets.into_iter().map(|(_, sub)| sub).collect();
         self.pending_counts = counts;
+        if kind == MacroBatchKind::RootBelief {
+            self.last_root_belief_hist = batch_hist.clone();
+        }
+        self.last_batch_pub_history = batch_hist;
+        if kind == MacroBatchKind::ValueOnly {
+            self.last_value_score_centers = value_score_centers;
+        } else {
+            self.last_value_score_centers.clear();
+        }
         Some((kind, batch))
+    }
+
+    pub fn next_batch(&mut self, data: &GameData) -> Option<(MacroBatchKind, EncodedBatch)> {
+        self.next_batch_v20(data).map(|(k, bv20)| (k, bv20.base))
     }
 
     /// Zero-copy packed encoding into caller-owned staging buffers.
@@ -6666,6 +7464,16 @@ impl SingleMacroRunner {
         &mut self,
         state_bufs: &mut PackedStateBuffers<'_>,
         opt_bufs: Option<&mut PackedOptionBuffers<'_>>,
+        data: &GameData,
+    ) -> Result<Option<PackedSingleMacroMeta>, PpoError> {
+        self.next_batch_into_v20(state_bufs, opt_bufs, None, data)
+    }
+
+    pub fn next_batch_into_v20(
+        &mut self,
+        state_bufs: &mut PackedStateBuffers<'_>,
+        opt_bufs: Option<&mut PackedOptionBuffers<'_>>,
+        v20_global_buf: Option<&mut [f32]>,
         data: &GameData,
     ) -> Result<Option<PackedSingleMacroMeta>, PpoError> {
         if self.pending.is_some() {
@@ -6685,37 +7493,61 @@ impl SingleMacroRunner {
                 "option buffers required for PolicyOnly batch".to_string(),
             ));
         }
+        if self.enc_v20 && v20_global_buf.is_none() {
+            return Err(PpoError::InvalidState(
+                "enc_v20=true requires 'v20_global' staging buffer in SingleMacroRunner::next_batch_into".to_string(),
+            ));
+        }
         let phase = self.search.phase;
         let cap = self.max_batch_size;
         let empty_opts: [ActionKey; 0] = [];
         let mut items: Vec<(&GameState, &[ActionKey])> = Vec::new();
         let mut raw_targets: Vec<(usize, usize)> = Vec::new();
         let mut counts: Vec<usize> = Vec::new();
+        let mut batch_hist: Vec<f32> = Vec::new();
+        let mut value_score_centers: Vec<f32> = Vec::new();
 
         match kind {
             MacroBatchKind::PolicyOnly => {
-                self.search
-                    .collect_pending_policy(0, &mut items, &mut raw_targets, &mut counts, cap);
+                self.search.collect_pending_policy_with_hist(
+                    0,
+                    &mut items,
+                    &mut raw_targets,
+                    &mut counts,
+                    if self.collect_history {
+                        Some(&mut batch_hist)
+                    } else {
+                        None
+                    },
+                    &self.opp_root_pub_history,
+                    cap,
+                );
             }
             MacroBatchKind::ValueOnly => {
-                self.search.collect_pending_value(
+                self.search.collect_pending_value_with_hist(
                     0,
                     &empty_opts,
                     &mut items,
                     &mut raw_targets,
                     &mut counts,
+                    if self.collect_history {
+                        Some(&mut batch_hist)
+                    } else {
+                        None
+                    },
+                    &self.opp_root_pub_history,
+                    &mut value_score_centers,
                     cap,
                 );
             }
             MacroBatchKind::RootBelief => {
-                self.last_root_belief_hist.clear();
                 self.search.collect_pending_root_belief(
                     0,
                     &empty_opts,
                     &mut items,
                     &mut raw_targets,
                     &mut counts,
-                    &mut self.last_root_belief_hist,
+                    &mut batch_hist,
                     cap,
                 );
             }
@@ -6730,16 +7562,36 @@ impl SingleMacroRunner {
             privileged,
             compact_option_cells: true,
             omit_option_effects: true,
-            v18_housing: self.v18_housing,
+            v18_housing: self.v18_housing || self.enc_v20,
         };
         let opt_arg = if need_opts { opt_bufs } else { None };
+        let enc_v20 = self.enc_v20;
         let enc_res = self
             .pool
-            .install(|| encode_batch_packed_into(&items, enc_cfg, data, state_bufs, opt_arg))
+            .install(|| {
+                encode_batch_packed_v20_into(
+                    &items,
+                    enc_cfg,
+                    enc_v20,
+                    data,
+                    state_bufs,
+                    opt_arg,
+                    v20_global_buf,
+                )
+            })
             .map_err(PpoError::BufferTooSmall)?;
         self.pending = Some((kind, phase));
         self.pending_targets = raw_targets.into_iter().map(|(_, sub)| sub).collect();
         self.pending_counts = counts;
+        if kind == MacroBatchKind::RootBelief {
+            self.last_root_belief_hist = batch_hist.clone();
+        }
+        self.last_batch_pub_history = batch_hist;
+        if kind == MacroBatchKind::ValueOnly {
+            self.last_value_score_centers = value_score_centers;
+        } else {
+            self.last_value_score_centers.clear();
+        }
         Ok(Some(PackedSingleMacroMeta {
             kind,
             batch_size: enc_res.batch_size,
@@ -7418,6 +8270,8 @@ mod tests {
         let spec_b = UnifiedAgentSpec::Greedy {
             v18_housing: true,
             max_seats: 2,
+            enc_v20: false,
+            collect_history: false,
         };
         let mut runner = MacroH2HRunner::new(
             &[(20269910, 0)],
@@ -7516,6 +8370,11 @@ mod tests {
                 belief_final_temp: if use_belief { 0.8 } else { 0.0 },
                 belief_final_min_turn: 6,
                 belief_hand_beta: if use_belief { 0.4 } else { 0.0 },
+                belief_hand_mode: if use_belief {
+                    determinize::BeliefHandMode::Legacy
+                } else {
+                    determinize::BeliefHandMode::Off
+                },
                 s2_adaptive_worlds: use_s2,
                 s2_gap_lo: 0.08,
                 s2_gap_hi: 0.22,
@@ -7643,6 +8502,7 @@ mod tests {
             belief_final_temp: 0.7,
             belief_final_min_turn: 4,
             belief_hand_beta: 0.3,
+            belief_hand_mode: determinize::BeliefHandMode::Legacy,
             s2_adaptive_worlds: true,
             s2_gap_lo: 0.08,
             s2_gap_hi: 0.22,
@@ -7657,6 +8517,8 @@ mod tests {
             UnifiedAgentSpec::Greedy {
                 v18_housing: true,
                 max_seats: 2,
+                enc_v20: false,
+                collect_history: false,
             },
             20265588,
             2,
@@ -7746,6 +8608,8 @@ mod tests {
             UnifiedAgentSpec::Greedy {
                 v18_housing: true,
                 max_seats: 2,
+                enc_v20: false,
+                collect_history: false,
             },
             20266301,
             2,
@@ -7852,6 +8716,8 @@ mod tests {
                 UnifiedAgentSpec::Greedy {
                     v18_housing: true,
                     max_seats: 2,
+                    enc_v20: false,
+                    collect_history: false,
                 },
                 20267001,
                 2,
@@ -8061,6 +8927,8 @@ mod tests {
             UnifiedAgentSpec::Greedy {
                 v18_housing: true,
                 max_seats: 2,
+                enc_v20: false,
+                collect_history: false,
             },
             20267004,
             2,
@@ -8151,6 +9019,8 @@ mod tests {
             UnifiedAgentSpec::Greedy {
                 v18_housing: true,
                 max_seats: 2,
+                enc_v20: false,
+                collect_history: false,
             },
             20268001,
             2,
@@ -8240,6 +9110,8 @@ mod tests {
             UnifiedAgentSpec::Greedy {
                 v18_housing: true,
                 max_seats: 2,
+                enc_v20: false,
+                collect_history: false,
             },
             20268002,
             2,
@@ -8405,6 +9277,8 @@ mod tests {
             UnifiedAgentSpec::Greedy {
                 v18_housing: true,
                 max_seats: 2,
+                enc_v20: false,
+                collect_history: false,
             },
             20268004,
             2,
@@ -8469,5 +9343,1158 @@ mod tests {
             }
         }
         assert!(saw_m0 && saw_m1, "expected samples from both Macro(0) and Greedy(1) seats");
+    }
+
+    #[test]
+    fn v20_macro_h2h_runner_mixed_enc_v20_and_pub_history() {
+        let gd = game_data();
+        let cfg_v20 = MacroConfig {
+            num_worlds: 2,
+            horizon_turns: 2,
+            max_rollout_steps: 40,
+            max_cands: 3,
+            opening_worlds: 2,
+            opening_horizon_turns: 2,
+            opening_max_cands: 3,
+            endgame_worlds: 2,
+            endgame_horizon_turns: 10,
+            enc_v20: true,
+            collect_history: true,
+            ..MacroConfig::default()
+        };
+        let spec_b = UnifiedAgentSpec::Greedy {
+            v18_housing: true,
+            max_seats: 2,
+            enc_v20: false,
+            collect_history: false,
+        };
+        let mut runner = MacroH2HRunner::new(
+            &[(20269951, 0)],
+            &[MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg_v20),
+            spec_b,
+            20269951,
+            2,
+            256,
+            false,
+            gd,
+        );
+        assert!(runner.model_enc_v20(0));
+        assert!(runner.model_collect_history(0));
+        assert!(!runner.model_enc_v20(1));
+        assert!(!runner.model_collect_history(1));
+
+        let mut checked_failfast = false;
+        let mut saw_a_v20_pol = false;
+        let mut saw_a_v20_val = false;
+        let mut saw_a_nonzero_vg = false;
+        let mut saw_a_nonzero_hist = false;
+        let mut saw_b_v18 = false;
+        let mut rng_state: u64 = 20269951;
+
+        while let Some((pm, _pk, _ppriv)) = runner.peek_next_batch() {
+            if pm == 0 && !checked_failfast {
+                let mut dummy_sc = vec![0.0f32; 1];
+                let mut dummy_cx = vec![0i16; 1];
+                let mut dummy_pc = vec![0i16; 1];
+                let mut dummy_ps = vec![0.0f32; 1];
+                let mut dummy_pk = vec![0u8; 1];
+                let mut dummy_md = vec![0u8; 1];
+                let mut dummy_mb = vec![0i16; 1];
+                let mut sb = PackedStateBuffers {
+                    scalars: &mut dummy_sc,
+                    context: &mut dummy_cx,
+                    packed_card_ids: &mut dummy_pc,
+                    packed_set_extras: &mut dummy_ps,
+                    packed_slot_kind: &mut dummy_pk,
+                    maps_dyn: &mut dummy_md,
+                    maps_bid: &mut dummy_mb,
+                    priv_sets: None,
+                    priv_positions: None,
+                    priv_scalars: None,
+                };
+                let mut ow = vec![0i16; 1];
+                let mut oc = vec![0i16; 1];
+                let mut on = vec![0.0f32; 1];
+                let mut ol = vec![0u8; 1];
+                let mut os = vec![0i16; 1];
+                let mut obc = vec![0u8; 1];
+                let mut cnt = vec![0i32; 1];
+                let mut own = vec![0i32; 1];
+                let mut ob = PackedOptionBuffers {
+                    option_words: &mut ow,
+                    option_cards: &mut oc,
+                    option_numbers: &mut on,
+                    option_cell_ids: &mut ol,
+                    option_packed_slots: &mut os,
+                    option_build_cat: &mut obc,
+                    counts: &mut cnt,
+                    owner: &mut own,
+                };
+                let err = runner.next_batch_into_v20(&mut sb, Some(&mut ob), None, gd);
+                assert!(err.is_err(), "enc_v20=true MUST fail fast when v20_global_buf is None");
+                checked_failfast = true;
+            }
+            let Some((mid, kind, bv20)) = runner.next_batch_v20(gd) else {
+                break;
+            };
+            let b = bv20.base.batch_size;
+            let m = bv20.base.total_options;
+            if mid == 0 {
+                assert!(bv20.enc_v20);
+                assert_eq!(bv20.v20_global.len(), b * EV::V20_GLOBAL_DIM);
+                assert_eq!(runner.last_batch_pub_history().len(), b * PUB_HISTORY_DIM);
+                assert_eq!(bv20.base.option_numbers.len(), m * EV::OPT_NUMBERS_V20);
+                if bv20.v20_global.iter().any(|&x| x != 0.0) {
+                    saw_a_nonzero_vg = true;
+                }
+                if runner.last_batch_pub_history().iter().any(|&x| x != 0.0) {
+                    saw_a_nonzero_hist = true;
+                }
+                if kind == MacroBatchKind::PolicyOnly {
+                    saw_a_v20_pol = true;
+                } else if kind == MacroBatchKind::ValueOnly {
+                    saw_a_v20_val = true;
+                }
+            } else {
+                assert!(!bv20.enc_v20);
+                assert!(bv20.v20_global.is_empty());
+                assert!(runner.last_batch_pub_history().is_empty());
+                assert_eq!(bv20.base.option_numbers.len(), m * EV::OPTION_NUMBERS);
+                saw_b_v18 = true;
+            }
+            let logits: Vec<f32> = (0..m).map(|_| { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17; (rng_state % 100) as f32 * 0.01 }).collect();
+            let vals: Vec<f32> = vec![0.0; b];
+            runner.submit_evals(&logits, &vals, gd);
+        }
+        assert!(checked_failfast);
+        assert!(saw_a_v20_pol && saw_a_v20_val);
+        assert!(saw_a_nonzero_vg && saw_a_nonzero_hist);
+        assert!(saw_b_v18);
+        assert!(runner.is_done());
+    }
+
+    #[test]
+    fn macro_search_in_tree_history_parity_and_build_per_bucket() {
+        use arknova_core::ids::BuildingKind;
+        use arknova_core::state::BuildVerb;
+
+        let gd = game_data();
+        let mut st = engine::new_game_with_map(20269961, MapId::Map0, gd, false);
+        let mut hist = PublicHistoryTracker::new();
+        for _ in 0..16 {
+            let opts = engine::legal_options(&st, gd);
+            if opts.is_empty() || st.over {
+                break;
+            }
+            let a = engine::to_move(&st);
+            let snap = PublicPreSnap::capture(&st, a);
+            engine::step_trusted(&mut st, &opts[0], gd);
+            hist.record_public_action_snap(a, &snap, &opts[0], &st, gd);
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) && st.players[0].turns_taken >= 2 {
+                break;
+            }
+        }
+        let actor = engine::to_move(&st);
+        let mut root_h = [0.0f32; PUB_HISTORY_DIM];
+        hist.encode_for_actor(actor, &st, &mut root_h);
+
+        let cfg = MacroConfig {
+            num_worlds: 4,
+            horizon_turns: 4,
+            max_cands: 3,
+            skip_p1_thresh: 0.9999,
+            enc_v20: true,
+            collect_history: true,
+            build_per_bucket: 2,
+            ..MacroConfig::default()
+        };
+
+        let mut single = SingleMacroRunner::new_with_knowledge_and_tracker(
+            &st,
+            None,
+            root_h,
+            Some(&hist),
+            cfg,
+            77777,
+            1,
+            64,
+            gd,
+        )
+        .expect("SingleMacroRunner init");
+        let mut saw_evolved_hist = false;
+        let mut saw_leaf_value = false;
+        let mut leaf_hists_single: Vec<f32> = Vec::new();
+        while !single.is_done() {
+            let Some((kind, bv20)) = single.next_batch_v20(gd) else {
+                break;
+            };
+            let b = bv20.base.batch_size;
+            let m = bv20.base.total_options;
+            let h_slice = single.last_batch_pub_history();
+            assert_eq!(h_slice.len(), b * PUB_HISTORY_DIM);
+            if kind == MacroBatchKind::ValueOnly {
+                saw_leaf_value = true;
+                leaf_hists_single.extend_from_slice(h_slice);
+                for row in 0..b {
+                    let row_h = &h_slice[row * PUB_HISTORY_DIM..(row + 1) * PUB_HISTORY_DIM];
+                    if row_h != &root_h[..] {
+                        saw_evolved_hist = true;
+                    }
+                    if row_h[13] > 0.0 {
+                        let non_turn: f32 = row_h[..13].iter().chain(row_h[15..].iter()).map(|x| x.abs()).sum();
+                        assert!(non_turn > 0.0, "In-tree leaf history paradox at row {row}: opp_turn>0 with zero action history!");
+                    }
+                }
+            }
+            let logits = vec![0.0f32; m];
+            let values = vec![0.0f32; b];
+            single.submit_evals(&logits, &values, gd).unwrap();
+        }
+        assert!(saw_leaf_value && saw_evolved_hist, "Expected evolving in-tree pub_history at rollout leaves!");
+
+        let opts = engine::legal_options(&st, gd);
+        let mut ms = MacroSearch::start_with_knowledge_and_tracker(
+            &st,
+            opts,
+            cfg,
+            None,
+            root_h,
+            Some(&hist),
+            gd,
+        );
+        let mut rng2 = GameRng::fast(77777);
+        let mut leaf_hists_direct: Vec<f32> = Vec::new();
+        let empty_opts: [ActionKey; 0] = [];
+        let zeros = [0.0f32; PUB_HISTORY_DIM];
+        while !ms.is_done() {
+            let Some(kind) = ms.pending_kind() else { break };
+            let phase = ms.phase;
+            let mut items = Vec::new();
+            let mut tgts = Vec::new();
+            let mut cnts = Vec::new();
+            let mut h_out = Vec::new();
+            match kind {
+                MacroBatchKind::PolicyOnly => {
+                    ms.collect_pending_policy_with_hist(0, &mut items, &mut tgts, &mut cnts, Some(&mut h_out), &zeros, 64);
+                    for ((_, sub), &c) in tgts.iter().zip(cnts.iter()) {
+                        let lg = vec![0.0f32; c];
+                        match phase {
+                            MacroPhase::NeedRootPolicy => ms.apply_root_policy(&lg, &mut rng2, gd),
+                            MacroPhase::NeedMacroSubPolicy => ms.apply_macro_sub_policy(*sub, &lg),
+                            MacroPhase::RolloutPolicy => ms.apply_rollout_policy(*sub, &lg, gd),
+                            MacroPhase::BeamPolicy => ms.apply_beam_policy(*sub, &lg, gd),
+                            _ => unreachable!(),
+                        }
+                    }
+                    if phase != MacroPhase::NeedRootPolicy {
+                        ms.after_batch_update(&mut rng2, gd);
+                    }
+                }
+                MacroBatchKind::ValueOnly => {
+                    let mut sc_out = Vec::new();
+                    ms.collect_pending_value_with_hist(0, &empty_opts, &mut items, &mut tgts, &mut cnts, Some(&mut h_out), &zeros, &mut sc_out, 64);
+                    leaf_hists_direct.extend_from_slice(&h_out);
+                    for &(_, sub) in &tgts {
+                        match phase {
+                            MacroPhase::NeedRootProbe => ms.apply_root_probe_value(sub, 0.0, None, None, None),
+                            MacroPhase::BeamValue => ms.apply_beam_value(sub, 0.0),
+                            MacroPhase::LeafValue => ms.apply_leaf_value(sub, 0.0, gd),
+                            _ => unreachable!(),
+                        }
+                    }
+                    ms.after_batch_update(&mut rng2, gd);
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(
+            leaf_hists_single, leaf_hists_direct,
+            "SingleMacroRunner and MacroSearch/H2HRunner MUST produce 100% bit-identical leaf pub_history!"
+        );
+
+        let b_opts = vec![
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Enclosure, size: 2, cells: 0b11 },
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Enclosure, size: 2, cells: 0b1100 },
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Pavilion, size: 1, cells: 0b10000 },
+        ];
+        let b_priors = vec![0.50f32, 0.35, 0.15];
+        let sel1 = stratified_build_candidates_prior_merged(&b_opts, &b_priors, 1, 3);
+        let sel2 = stratified_build_candidates_prior_merged(&b_opts, &b_priors, 2, 3);
+        assert_eq!(sel1, vec![0, 2]);
+        // RT-73: global prior merge after per-bucket cap keeps 0.35 (idx 1) at #2 ahead of 0.15 (idx 2)!
+        assert_eq!(sel2, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn dynamic_score_center_aligns_nonterm_leaves_with_sign_flip_and_legacy_toggle() {
+        let gd = game_data();
+        let mut st = engine::new_game(20269001, gd, false);
+        for _ in 0..40 {
+            if st.over {
+                break;
+            }
+            let opts = engine::legal_options(&st, gd);
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) && opts.len() >= 2 {
+                break;
+            }
+            engine::step_trusted(&mut st, &opts[0], gd);
+        }
+        assert!(matches!(st.stack.last(), Some(Frame::Turn { .. })));
+        let actor = engine::to_move(&st) as usize;
+        let opp = 1 - actor;
+
+        for &lead in &[20i32, -20i32] {
+            let mut s_case = st.clone();
+            // Set appeal so `my_vp - opp_vp == lead` (keeping conservation equal and well below crossing)
+            s_case.players[actor].conservation = 2;
+            s_case.players[opp].conservation = 2;
+            s_case.players[actor].appeal = (30 + lead).max(0);
+            s_case.players[opp].appeal = 30;
+            let actual_lead = (s_case.players[actor].victory_points()
+                - s_case.players[opp].victory_points()) as f32;
+            assert!(
+                (actual_lead - (lead as f32)).abs() < 1e-4,
+                "expected lead={lead}, got {actual_lead}"
+            );
+
+            // 1. Default fixed mode (`dynamic_score_center=true`, `legacy_nonterm_score_center_zero=false`):
+            //    every non-terminal leaf MUST receive signed `score_center = ±root_vp_lead`
+            //    matching `to_move(leaf) == actor` vs `to_move(leaf) != actor`, and after `apply_leaf_value`
+            //    a leaf predicting `(vw=0.0, vm=±actual_lead)` MUST evaluate to exact `0.0`,
+            //    matching a terminal leaf with `final_margin == actual_lead` (`tanh(0) = 0`)!
+            let cfg_fixed = MacroConfig {
+                num_worlds: 4,
+                horizon_turns: 2, // anchor1 at root+1 (opp-to-move) and leaf at root+2 (actor-to-move)
+                max_cands: 2,
+                frame_scope: 2,
+                opp_reply_cands: 0,
+                skip_p1_thresh: 0.999,
+                turn_skip_p1_thresh: 0.999,
+                dynamic_score_center: true,
+                score_center_scale: 20.0,
+                legacy_nonterm_score_center_zero: false,
+                traj_val_turn: 1,
+                traj_val_weight: 0.45,
+                term_mgn_w: 0.15,
+                use_public_info_v2: false,
+                ..MacroConfig::default()
+            };
+            let mut runner = SingleMacroRunner::new(&s_case, cfg_fixed, 70001, 1, 256, gd).unwrap();
+            let mut saw_pos_sc = false;
+            let mut saw_neg_sc = false;
+            let mut val_batches = 0usize;
+            while let Some((kind, batch)) = runner.next_batch(gd) {
+                let bs = batch.counts.len();
+                match kind {
+                    MacroBatchKind::PolicyOnly => {
+                        let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                        let logits = vec![0.0f32; tot];
+                        runner.submit_evals(&logits, &[], gd).unwrap();
+                    }
+                    MacroBatchKind::ValueOnly => {
+                        val_batches += 1;
+                        let sc = runner.last_value_score_centers().to_vec();
+                        assert_eq!(sc.len(), bs);
+                        let mut vals = Vec::with_capacity(bs);
+                        for &c in &sc {
+                            assert!(
+                                (c.abs() - actual_lead.abs()).abs() < 1e-4,
+                                "expected |score_center|=={}, got {c}",
+                                actual_lead.abs()
+                            );
+                            if c > 0.0 {
+                                saw_pos_sc = true;
+                            } else if c < 0.0 {
+                                saw_neg_sc = true;
+                            }
+                            // Simulate calibrated leaf predicting unchanged margin `vm = c` (in `to_move` perspective)
+                            // and neutral outcome `vw = 0.0`: centered blend MUST be exact 0.0!
+                            let v_blended = 0.85 * 0.0 + 0.15 * ((c - c) / 20.0).tanh();
+                            vals.push(v_blended);
+                        }
+                        runner.submit_evals(&[], &vals, gd).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            assert!(val_batches > 0, "expected at least one ValueOnly batch");
+            assert!(
+                saw_pos_sc && saw_neg_sc,
+                "expected BOTH +lead and -lead score centers across actor/opp leaves for lead={lead} (pos={saw_pos_sc}, neg={saw_neg_sc})"
+            );
+            let (res, _, _) = runner.take_result_bundle(gd).unwrap();
+            for &sc in &res.cand_scores {
+                // Only tiny prior_weight * logp remains; centered Q must be ~0.0 (no ±0.114 bias!)
+                assert!(
+                    sc.abs() < 0.05,
+                    "centered Q should be ~0 for unchanged margin lead={lead}, got {sc}"
+                );
+            }
+
+            // 2. Verify exact terminal vs non-terminal equivalence at `final_margin == actual_lead`:
+            let mut s_term = s_case.clone();
+            s_term.over = true;
+            s_term.scores = Some([
+                s_term.players[0].victory_points(),
+                s_term.players[1].victory_points(),
+            ]);
+            let tv_centered = terminal_value_weighted_centered(
+                &s_term,
+                actor as u8,
+                0.15,
+                actual_lead,
+                20.0,
+            );
+            let outcome_actor = if lead > 0 { 1.0f32 } else { -1.0f32 };
+            let nv_actor = 0.85 * outcome_actor + 0.15 * ((actual_lead - actual_lead) / 20.0).tanh();
+            let nv_opp_raw =
+                0.85 * (-outcome_actor) + 0.15 * (((-actual_lead) - (-actual_lead)) / 20.0).tanh();
+            assert!((tv_centered - nv_actor).abs() < 1e-6);
+            assert!((tv_centered - (-nv_opp_raw)).abs() < 1e-6);
+
+            // 3. `dynamic_score_center = false` AND `legacy_nonterm_score_center_zero = true`
+            //    MUST both emit exact 0.0 score centers for all ValueOnly items!
+            for (dsc, leg) in [(false, false), (true, true)] {
+                let cfg_zero = MacroConfig {
+                    dynamic_score_center: dsc,
+                    legacy_nonterm_score_center_zero: leg,
+                    ..cfg_fixed
+                };
+                let mut r0 = SingleMacroRunner::new(&s_case, cfg_zero, 70001, 1, 256, gd).unwrap();
+                while let Some((kind, batch)) = r0.next_batch(gd) {
+                    let bs = batch.counts.len();
+                    match kind {
+                        MacroBatchKind::PolicyOnly => {
+                            let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                            r0.submit_evals(&vec![0.0f32; tot], &[], gd).unwrap();
+                        }
+                        MacroBatchKind::ValueOnly => {
+                            let sc = r0.last_value_score_centers();
+                            assert_eq!(sc.len(), bs);
+                            assert!(
+                                sc.iter().all(|&x| x == 0.0),
+                                "expected all-zero score_center when dsc={dsc}, legacy={leg}, got {sc:?}"
+                            );
+                            r0.submit_evals(&[], &vec![0.0f32; bs], gd).unwrap();
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v6_m12_beam_fair_per_cand_budget_and_stage2_verify() {
+        let gd = game_data();
+        let mut st = engine::new_game(20269002, gd, false);
+        for _ in 0..80 {
+            if st.over {
+                break;
+            }
+            let opts = engine::legal_options(&st, gd);
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) && opts.len() >= 4 {
+                break;
+            }
+            engine::step_trusted(&mut st, &opts[0], gd);
+        }
+        assert!(matches!(st.stack.last(), Some(Frame::Turn { .. })));
+        st.players[0].conservation = 15;
+        st.players[0].appeal = 72;
+        st.players[1].conservation = 15;
+        st.players[1].appeal = 70;
+
+        let cfg = MacroConfig {
+            num_worlds: 4,
+            max_cands: 4,
+            skip_p1_thresh: 0.999,
+            endgame_skip_p1_thresh: 0.999,
+            use_public_info_v2: false,
+            v6_endgame_beam: true,
+            v6_endgame_vp_trigger: -20,
+            v6_endgame_beam_depth: 4,
+            v6_endgame_beam_width: 3,
+            v6_endgame_worlds: 4,
+            // Tight total budget=24 across 4 candidates -> 6 nodes/cand, MUST NOT starve cpos=1..3!
+            v6_endgame_max_nodes: 24,
+            verify_extra_worlds: 4,
+            verify_margin: 0.50, // force Stage-2 Beam verification on close candidates
+            verify_t_thresh: 10.0,
+            verify_top_k: 2,
+            ..MacroConfig::default()
+        };
+        let opts = engine::legal_options(&st, gd);
+        let mut search = MacroSearch::start(&st, opts, cfg);
+        let mut det_rng = GameRng::fast(80808);
+        let root_logits = vec![0.0f32; search.root_options.len()];
+        search.apply_root_policy(&root_logits, &mut det_rng, gd);
+        assert!(search.v6_endgame_beam_used);
+        let m = search.macro_cands.len();
+        assert!(m >= 3, "expected >=3 root candidates, got {m}");
+
+        // Drive beam policy & value until Stage 1 finishes and verify per-candidate node counts
+        let mut checked_stage1_fairness = false;
+        let mut rng_eval = GameRng::fast(80809);
+        while !search.is_done() {
+            match search.phase {
+                MacroPhase::BeamPolicy => {
+                    let pending: Vec<(usize, usize)> = search
+                        .beam_nodes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| n.status == BeamNodeStatus::NeedPolicy)
+                        .map(|(i, n)| (i, n.opts.len()))
+                        .collect();
+                    for (ni, nopt) in pending {
+                        let logits = vec![0.0f32; nopt];
+                        search.apply_beam_policy(ni, &logits, gd);
+                    }
+                    search.after_batch_update(&mut det_rng, gd);
+                }
+                MacroPhase::BeamValue => {
+                    if !checked_stage1_fairness && !search.v6_endgame_beam_verified {
+                        checked_stage1_fairness = true;
+                        // Every root candidate `cpos` in world 0 MUST have expanded beyond 1 node
+                        // (proving `cpos=0` did not starve `cpos=1..m-1`!)
+                        for cpos in 0..m {
+                            let c_nodes = search.beam_cand_node_counts[cpos];
+                            assert!(
+                                c_nodes >= 2 && c_nodes <= search.beam_per_cand_max_nodes,
+                                "cpos={cpos} starved or over-budget: nodes={c_nodes}, cap={}",
+                                search.beam_per_cand_max_nodes
+                            );
+                        }
+                    }
+                    let pending: Vec<usize> = search
+                        .beam_nodes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| n.status == BeamNodeStatus::NeedLeafValue)
+                        .map(|(i, _)| i)
+                        .collect();
+                    for ni in pending {
+                        let v = ((rng_eval.randrange(100) as f32) / 50.0 - 1.0) * 0.02;
+                        search.apply_beam_value(ni, v);
+                    }
+                    search.after_batch_update(&mut det_rng, gd);
+                }
+                _ => unreachable!("unexpected phase {:?} inside M1.2 beam", search.phase),
+            }
+        }
+        assert!(checked_stage1_fairness, "expected BeamValue phase during Stage 1");
+        let res = search.take_result().unwrap();
+        assert!(res.verified, "M1.2 Beam MUST run Stage-2 Beam verification on close finalists");
+        assert_eq!(res.v6_endgame_beam_decisions, 1);
+    }
+
+    #[test]
+    fn v6_m13_cond_deepen_resets_accumulators_when_tree_deepens() {
+        let gd = game_data();
+        let mut st = engine::new_game(20269003, gd, false);
+        for _ in 0..40 {
+            if st.over {
+                break;
+            }
+            let opts = engine::legal_options(&st, gd);
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) && opts.len() >= 3 {
+                break;
+            }
+            engine::step_trusted(&mut st, &opts[0], gd);
+        }
+        assert!(matches!(st.stack.last(), Some(Frame::Turn { .. })));
+
+        let cfg = MacroConfig {
+            num_worlds: 6,
+            horizon_turns: 4,
+            max_cands: 3,
+            frame_scope: 2,
+            opp_reply_cands: 2,
+            opp_reply_p_thresh: 0.99,
+            me_next_cands: 0, // Stage 1 is 2-ply
+            skip_p1_thresh: 0.999,
+            turn_skip_p1_thresh: 0.999,
+            use_public_info_v2: false,
+            verify_stage3_worlds: 0,
+            v6_cond_deepen: true,
+            v6_cond_deepen_margin: 1.0, // force trigger
+            v6_cond_deepen_t_thresh: 10.0,
+            v6_cond_deepen_top_k: 2,
+            v6_cond_deepen_worlds: 3, // deepened Stage 2 has 3 worlds (distinct from 6 + 3 = 9!)
+            v6_cond_deepen_opp_sub_fork: true,
+            v6_cond_deepen_me_next: 2, // deepens 2-ply -> 3-ply!
+            v6_cond_deepen_me_sub_fork: true,
+            ..MacroConfig::default()
+        };
+        let opts = engine::legal_options(&st, gd);
+        let mut search = MacroSearch::start(&st, opts, cfg);
+        let mut det_rng = GameRng::fast(90909);
+        let root_logits = vec![0.0f32; search.root_options.len()];
+        search.apply_root_policy(&root_logits, &mut det_rng, gd);
+
+        while !search.is_done() {
+            match search.phase {
+                MacroPhase::NeedMacroSubPolicy => {
+                    for pi in 0..search.sub_probes.len() {
+                        if !search.sub_probes[pi].done {
+                            let n = search.sub_probes[pi].mid_opts.len();
+                            search.apply_macro_sub_policy(pi, &vec![0.0f32; n]);
+                        }
+                    }
+                    search.after_batch_update(&mut det_rng, gd);
+                }
+                MacroPhase::RolloutPolicy => {
+                    let pending: Vec<(usize, usize)> = search
+                        .branches
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| !b.rollout_done && b.pending_anchor == 0)
+                        .map(|(i, b)| (i, b.opts.len()))
+                        .collect();
+                    for (bi, n) in pending {
+                        search.apply_rollout_policy(bi, &vec![0.0f32; n], gd);
+                    }
+                    search.after_batch_update(&mut det_rng, gd);
+                }
+                MacroPhase::LeafValue => {
+                    let pending: Vec<usize> = search
+                        .branches
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| {
+                            b.pending_anchor > 0
+                                || (b.rollout_done && b.score.is_none() && !b.is_terminal)
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    for bi in pending {
+                        search.apply_leaf_value(bi, 0.0, gd);
+                    }
+                    search.after_batch_update(&mut det_rng, gd);
+                }
+                _ => unreachable!("unexpected phase {:?} in M1.3 test", search.phase),
+            }
+        }
+        assert!(search.v6_cond_deepen_triggered, "expected M1.3 cond_deepen trigger");
+        let max_cnt = search.cand_cnts.iter().copied().max().unwrap_or(0);
+        // Must equal strictly the 3 deepened 3-ply worlds, NOT 6 (2-ply) + 3 (3-ply) = 9!
+        assert_eq!(
+            max_cnt, 3,
+            "M1.3 must reset Stage-1 2-ply accumulators on tree deepening (got max_cnt={max_cnt}, expected 3)"
+        );
+        let non_finalist_cnts: Vec<u32> = search
+            .cand_cnts
+            .iter()
+            .copied()
+            .filter(|&c| c != max_cnt)
+            .collect();
+        assert!(
+            non_finalist_cnts.iter().all(|&c| c == 0),
+            "non-finalists must be cleared to 0 after accumulator reset, got {non_finalist_cnts:?}"
+        );
+    }
+
+    #[test]
+    fn terminal_anchor_mode_1_returns_exact_tv_even_past_root_plus_12_and_legacy_reproduces_ramp() {
+        let gd = game_data();
+        let mut st = engine::new_game(20269010, gd, false);
+        for _ in 0..40 {
+            if st.over {
+                break;
+            }
+            let opts = engine::legal_options(&st, gd);
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) && opts.len() >= 2 {
+                break;
+            }
+            engine::step_trusted(&mut st, &opts[0], gd);
+        }
+        assert!(matches!(st.stack.last(), Some(Frame::Turn { .. })));
+        let opts = engine::legal_options(&st, gd);
+        let root_t = macro_total_turns(&st);
+        let tv = 0.92f32;
+        let a1 = -0.30f32;
+
+        // 1. Clean V43 default (`terminal_anchor_mode=1, soft_term_anchor_turns=0`):
+        //    even when exact terminal happens at `root + 12` half-turns (4 past Turn-8 anchor1),
+        //    `blend_terminal_with_anchors` MUST return exact `tv` (0.0 error, 0% anchor1 pollution)!
+        let cfg_clean = MacroConfig {
+            terminal_anchor_mode: 1,
+            soft_term_anchor_turns: 0,
+            traj_val_turn: 8,
+            traj_val_weight: 0.45,
+            horizon_turns: 18,
+            ..MacroConfig::default()
+        };
+        let mut s_clean = MacroSearch::start(&st, opts.clone(), cfg_clean);
+        s_clean.anchor1_turns = root_t + 8;
+        s_clean.eff_traj_val_weight = 0.45;
+        let got_clean = s_clean.blend_terminal_with_anchors(tv, root_t + 12, Some(a1), None);
+        assert_eq!(
+            got_clean, tv,
+            "Clean V43 terminal_anchor_mode=1 must return exact tv (0.0 diff), got {got_clean} vs {tv}"
+        );
+
+        // 2. Anti-hijack guard: even if `soft_term_anchor_turns=2` is set alongside `terminal_anchor_mode=1`,
+        //    `terminal_anchor_mode >= 1` MUST STILL return exact `tv` (cannot be hijacked)!
+        let cfg_guard = MacroConfig {
+            terminal_anchor_mode: 1,
+            soft_term_anchor_turns: 2,
+            ..cfg_clean
+        };
+        let mut s_guard = MacroSearch::start(&st, opts.clone(), cfg_guard);
+        s_guard.anchor1_turns = root_t + 8;
+        s_guard.eff_traj_val_weight = 0.45;
+        let got_guard = s_guard.blend_terminal_with_anchors(tv, root_t + 12, Some(a1), None);
+        assert_eq!(
+            got_guard, tv,
+            "terminal_anchor_mode=1 must never be hijacked by soft_term_anchor_turns=2"
+        );
+
+        // 3. Explicit legacy pre-Clean v4.3 mode (`terminal_anchor_mode=0, soft_term_anchor_turns=2`):
+        //    reproduces exact old ramp (0% at root+8, 22.5% at root+9, 45% at root+10 & root+12, 0% if root_end_triggered).
+        let cfg_legacy = MacroConfig {
+            terminal_anchor_mode: 0,
+            soft_term_anchor_turns: 2,
+            ..cfg_clean
+        };
+        let mut s_leg = MacroSearch::start(&st, opts, cfg_legacy);
+        s_leg.anchor1_turns = root_t + 8;
+        s_leg.eff_traj_val_weight = 0.45;
+        assert_eq!(
+            s_leg.blend_terminal_with_anchors(tv, root_t + 8, Some(a1), None),
+            tv
+        );
+        let got_p1 = s_leg.blend_terminal_with_anchors(tv, root_t + 9, Some(a1), None);
+        let want_p1 = 0.775 * tv + 0.225 * a1;
+        assert!((got_p1 - want_p1).abs() < 1e-6, "got {got_p1} vs {want_p1}");
+        let got_p4 = s_leg.blend_terminal_with_anchors(tv, root_t + 12, Some(a1), None);
+        let want_p4 = 0.55 * tv + 0.45 * a1;
+        assert!((got_p4 - want_p4).abs() < 1e-6, "got {got_p4} vs {want_p4}");
+        s_leg.root_end_triggered = true;
+        assert_eq!(
+            s_leg.blend_terminal_with_anchors(tv, root_t + 12, Some(a1), None),
+            tv
+        );
+    }
+
+    #[test]
+    fn default_belief_hand_mode_is_off_and_final_min_turn_is_13() {
+        let def = MacroConfig::default();
+        assert_eq!(def.belief_hand_mode, determinize::BeliefHandMode::Off);
+        assert_eq!(def.belief_hand_beta, 0.0);
+        assert_eq!(def.belief_final_min_turn, 13);
+
+        let gd = game_data();
+        let (mut st, pks) = advance_to_midgame(20269011, MapId::Map0, 10, gd);
+        let actor = engine::to_move(&st);
+        let opp = 1 - actor as usize;
+        st.final_card_discarded = false;
+
+        let run_at_turn = |opp_turns: u16| -> MacroResult {
+            let mut s_case = st.clone();
+            s_case.players[opp].turns_taken = opp_turns;
+            let cfg = MacroConfig {
+                num_worlds: 4,
+                horizon_turns: 2,
+                max_cands: 2,
+                skip_p1_thresh: 0.999,
+                turn_skip_p1_thresh: 0.999,
+                use_public_info_v2: true,
+                use_learned_belief: true,
+                belief_final_temp: 0.80,
+                belief_hand_beta: 0.35, // still ignored because default belief_hand_mode == Off!
+                ..MacroConfig::default()
+            };
+            let mut runner = SingleMacroRunner::new_with_knowledge(
+                &s_case,
+                Some(&pks[actor as usize]),
+                cfg,
+                20269012,
+                1,
+                128,
+                gd,
+            )
+            .unwrap();
+            while let Some((kind, batch)) = runner.next_batch(gd) {
+                let bs = batch.counts.len();
+                match kind {
+                    MacroBatchKind::PolicyOnly => {
+                        let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                        runner
+                            .submit_evals_full(
+                                &vec![0.0f32; tot], &[], None, None, None, None, None, None, None, gd,
+                            )
+                            .unwrap();
+                    }
+                    MacroBatchKind::ValueOnly => {
+                        runner
+                            .submit_evals_full(
+                                &[], &vec![0.0f32; bs], None, None, None, None, None, None, None, gd,
+                            )
+                            .unwrap();
+                    }
+                    MacroBatchKind::RootBelief => {
+                        let bf = vec![0.3f32; bs * 17];
+                        let bh = vec![1.5f32; bs * 16];
+                        runner
+                            .submit_evals_full(
+                                &[], &[], None, None, None, Some(&bf), Some(&bh), None, None, gd,
+                            )
+                            .unwrap();
+                    }
+                    MacroBatchKind::PolicyAndValue => unreachable!(),
+                }
+            }
+            runner.take_result_bundle(gd).unwrap().0
+        };
+
+        // At opp_turns=12 (< default min_turn 13, !final_card_discarded): neither final nor hand weights active
+        let r12 = run_at_turn(12);
+        assert!(r12.root_belief_queried);
+        assert_eq!(r12.belief_final_weighted_worlds, 0);
+        assert_eq!(r12.belief_hand_weighted_worlds, 0);
+
+        // At opp_turns=13 (>= default min_turn 13): final weighting activates, hand STILL stays 0 under default Off!
+        let r13 = run_at_turn(13);
+        assert!(r13.root_belief_queried);
+        assert!(r13.belief_final_weighted_worlds > 0);
+        assert_eq!(r13.belief_hand_weighted_worlds, 0);
+    }
+
+    #[test]
+    fn rt21_build_per_bucket_retains_multiple_hex_placements_for_same_building() {
+        use crate::buckets::act_build_bucket;
+        use arknova_core::ids::ActionKind;
+        use arknova_core::state::ActionKey;
+
+        let gd = game_data();
+        let mut st = engine::new_game(20269013, gd, false);
+        // Advance past opening draft & setup into first Turn, then pick ActBuild!
+        for _ in 0..30 {
+            if st.over {
+                break;
+            }
+            let opts = engine::legal_options(&st, gd);
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) {
+                if let Some(build_opt) = opts.iter().find(|o| {
+                    matches!(
+                        o,
+                        ActionKey::Act {
+                            action: ActionKind::Build,
+                            ..
+                        }
+                    )
+                }) {
+                    engine::step_trusted(&mut st, build_opt, gd);
+                    break;
+                }
+            }
+            engine::step_trusted(&mut st, &opts[0], gd);
+        }
+        assert!(
+            matches!(st.stack.last(), Some(Frame::ActBuild { .. })),
+            "expected Frame::ActBuild, got {:?}",
+            st.stack.last()
+        );
+        let opts = engine::legal_options(&st, gd);
+        // Find a building bucket (e.g. Pavilion/Kiosk/Size-1 Enclosure) with >= 3 distinct hex placements
+        let mut bucket_indices: [Vec<usize>; 13] = std::array::from_fn(|_| Vec::new());
+        for (i, o) in opts.iter().enumerate() {
+            bucket_indices[act_build_bucket(o)].push(i);
+        }
+        let target_bucket = (0..12)
+            .find(|&b| bucket_indices[b].len() >= 3)
+            .expect("ActBuild must have a building category with >= 3 distinct hex placements");
+        assert_ne!(
+            opts[bucket_indices[target_bucket][0]],
+            opts[bucket_indices[target_bucket][1]]
+        );
+
+        // Give top-2 hex placements of `target_bucket` strong distinct priors (remaining categories low)
+        let mut logits = vec![-6.0f32; opts.len()];
+        logits[bucket_indices[target_bucket][0]] = 2.6;
+        logits[bucket_indices[target_bucket][1]] = 2.5;
+        // Also give 2 other buckets moderate logits so round-robin pass-0 fills viable buckets first
+        let mut extra_buckets = 0usize;
+        for b in 0..13 {
+            if b != target_bucket && !bucket_indices[b].is_empty() && extra_buckets < 2 {
+                logits[bucket_indices[b][0]] = 1.6 - (extra_buckets as f32) * 0.1;
+                extra_buckets += 1;
+            }
+        }
+
+        let make_cands = |per_bucket: usize| -> Vec<usize> {
+            let cfg = MacroConfig {
+                num_worlds: 2,
+                horizon_turns: 2,
+                max_cands: 6,
+                opening_max_cands: 6,
+                build_per_bucket: per_bucket,
+                min_cand_prob: 0.008,
+                frame_scope: 2,
+                skip_p1_thresh: 0.999,
+                turn_skip_p1_thresh: 0.999,
+                use_public_info_v2: false,
+                ..MacroConfig::default()
+            };
+            let mut search = MacroSearch::start(&st, opts.clone(), cfg);
+            let mut rng = GameRng::fast(33333);
+            search.apply_root_policy(&logits, &mut rng, gd);
+            search.macro_cands.iter().map(|mc| mc.root_idx).collect()
+        };
+
+        let c1 = make_cands(1);
+        let cnt_b1 = c1
+            .iter()
+            .filter(|&&idx| act_build_bucket(&opts[idx]) == target_bucket)
+            .count();
+        assert_eq!(
+            cnt_b1, 1,
+            "build_per_bucket=1 must retain only 1 placement in target_bucket={target_bucket}, got {cnt_b1} (cands={c1:?})"
+        );
+
+        let c2 = make_cands(2);
+        let same_b2: Vec<usize> = c2
+            .iter()
+            .copied()
+            .filter(|&idx| act_build_bucket(&opts[idx]) == target_bucket)
+            .collect();
+        assert_eq!(
+            same_b2.len(),
+            2,
+            "build_per_bucket=2 must retain 2 distinct hex placements in target_bucket={target_bucket}, got {same_b2:?} (cands={c2:?})"
+        );
+        assert_ne!(opts[same_b2[0]], opts[same_b2[1]]);
+        // Also verify RT-73 under tight `v43_fast` `max_cands=4` with 5+ distinct building categories:
+        // top-2 placements of `target_bucket` (0.45, 0.35) MUST NOT be starved by 4 tiny other buckets (0.06..0.03)!
+        let mut logits_rt73 = vec![-12.0f32; opts.len()];
+        logits_rt73[bucket_indices[target_bucket][0]] = 3.0;
+        logits_rt73[bucket_indices[target_bucket][1]] = 2.75; // prior ~0.35 (global #2)
+        let mut other_cnt = 0usize;
+        for b in 0..13 {
+            if b != target_bucket && !bucket_indices[b].is_empty() && other_cnt < 4 {
+                logits_rt73[bucket_indices[b][0]] = 1.0 - (other_cnt as f32) * 0.2;
+                other_cnt += 1;
+            }
+        }
+        if other_cnt >= 4 {
+            let cfg_fast4 = MacroConfig {
+                num_worlds: 2,
+                horizon_turns: 2,
+                max_cands: 4,
+                opening_max_cands: 4,
+                build_per_bucket: 2,
+                min_cand_prob: 0.008,
+                frame_scope: 2,
+                skip_p1_thresh: 0.999,
+                turn_skip_p1_thresh: 0.999,
+                use_public_info_v2: false,
+                ..MacroConfig::default()
+            };
+            let mut s73 = MacroSearch::start(&st, opts.clone(), cfg_fast4);
+            let mut r73 = GameRng::fast(33334);
+            s73.apply_root_policy(&logits_rt73, &mut r73, gd);
+            let c73: Vec<usize> = s73.macro_cands.iter().map(|mc| mc.root_idx).collect();
+            assert_eq!(
+                c73[0], bucket_indices[target_bucket][0],
+                "RT-73: #1 site must be rank 0"
+            );
+            assert_eq!(
+                c73[1], bucket_indices[target_bucket][1],
+                "RT-73: high-prior #2 site in same bucket MUST be rank 1 under max_cands=4, got cands={c73:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rt63_and_rt71_mirror_swap_exact_zero_crn_and_dual_telemetry() {
+        let gd = game_data();
+        let cfg = MacroConfig {
+            num_worlds: 2,
+            horizon_turns: 2,
+            max_rollout_steps: 24,
+            max_cands: 2,
+            opening_worlds: 2,
+            opening_horizon_turns: 2,
+            opening_max_cands: 3,
+            endgame_worlds: 2,
+            endgame_horizon_turns: 6,
+            frame_scope: 2,
+            skip_p1_thresh: 0.995,
+            turn_skip_p1_thresh: 0.995,
+            use_public_info_v2: true,
+            ..MacroConfig::default()
+        };
+        let deals = [20284001u64, 20284002u64, 20284003u64];
+        let mut games = Vec::new();
+        for &s in &deals {
+            games.push((s, 0u8));
+            games.push((s, 1u8));
+        }
+        let mut runner = MacroH2HRunner::new(
+            &games,
+            &[arknova_core::ids::MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg),
+            UnifiedAgentSpec::Macro(cfg),
+            20284999,
+            2,
+            256,
+            false,
+            gd,
+        );
+        // Deterministic state-dependent policy/value oracle (depends ONLY on encoded state, NOT game_id)
+        while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+            let b = batch.counts.len();
+            let n_opts: usize = batch.counts.iter().map(|&c| c as usize).sum();
+            let word_stride = batch.option_words.len().checked_div(n_opts).unwrap_or(1);
+            let scalar_stride = batch.scalars.len().checked_div(b).unwrap_or(1);
+            let logits: Vec<f32> = if kind == MacroBatchKind::PolicyOnly {
+                (0..n_opts)
+                    .map(|i| {
+                        let w0 = batch.option_words[i * word_stride] as f32;
+                        let w1 = batch.option_words[i * word_stride + 1.min(word_stride - 1)] as f32;
+                        0.03 * ((w0 * 1.7 + w1 * 0.9).sin())
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let values: Vec<f32> = if kind == MacroBatchKind::ValueOnly {
+                (0..b)
+                    .map(|r| {
+                        let sc = batch.scalars[r * scalar_stride]
+                            + batch.scalars[r * scalar_stride + 1.min(scalar_stride - 1)];
+                        (sc * 0.1).tanh()
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            runner.submit_evals(&logits, &values, gd);
+        }
+        let res = runner.results(gd);
+        assert_eq!(res.len(), deals.len() * 2);
+        for d in 0..deals.len() {
+            let r0 = &res[d * 2];
+            let r1 = &res[d * 2 + 1];
+            assert_eq!(r0.seed, r1.seed);
+            assert_eq!(r0.seat_a, 0);
+            assert_eq!(r1.seat_a, 1);
+            let m0 = (r0.scores[0] - r0.scores[1]) as f64;
+            let m1 = (r1.scores[1] - r1.scores[0]) as f64;
+            let paired = 0.5 * (m0 + m1);
+            assert_eq!(
+                r0.scores, r1.scores,
+                "RT-63 violation on deal {}: swapped identical mirror games diverged! {:?} vs {:?}",
+                deals[d], r0.scores, r1.scores
+            );
+            assert_eq!(paired, 0.0, "RT-63 violation: paired_vp must be exact 0.000, got {paired}");
+        }
+        let tel = runner.telemetry();
+        assert!(tel.decisions_a > 0 && tel.decisions_b > 0);
+        assert!(tel.searches_a > 0 && tel.searches_b > 0, "RT-71: Side B searches must be tracked!");
+        assert_eq!(tel.searches_a, tel.searches_b, "Mirror Side A & Side B searches must match exactly");
+        assert_eq!(tel.total_leaves_a, tel.total_leaves_b);
+        assert_eq!(tel.side_a.searches, tel.searches_a);
+        assert_eq!(tel.side_b.searches, tel.searches_b);
+        assert!(!tel.by_frame_b.is_empty());
+    }
+
+    #[test]
+    fn rt71_select_next_queue_never_starves_root_belief() {
+        let gd = game_data();
+        let cfg_a = MacroConfig {
+            num_worlds: 4,
+            horizon_turns: 4,
+            max_rollout_steps: 40,
+            max_cands: 3,
+            opening_worlds: 4,
+            opening_horizon_turns: 4,
+            opening_max_cands: 4,
+            frame_scope: 2,
+            skip_p1_thresh: 0.9999,
+            turn_skip_p1_thresh: 0.9999,
+            use_public_info_v2: true,
+            use_learned_belief: true,
+            belief_final_temp: 0.5,
+            belief_final_min_turn: 13,
+            ..MacroConfig::default()
+        };
+        let cfg_b = MacroConfig {
+            use_learned_belief: false,
+            belief_final_temp: 0.0,
+            ..cfg_a
+        };
+        let mut games = Vec::new();
+        for d in 0..8u64 {
+            games.push((20284100 + d, 0u8));
+            games.push((20284100 + d, 1u8));
+        }
+        let mut runner = MacroH2HRunner::new(
+            &games,
+            &[arknova_core::ids::MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg_a),
+            UnifiedAgentSpec::Macro(cfg_b),
+            20284998,
+            2,
+            256,
+            false,
+            gd,
+        );
+        let mut max_rb_wait = 0u32;
+        let mut rb_dispatches = 0usize;
+        let mut cur_rb_wait = 0u32;
+        for _ in 0..240 {
+            let (q_est, _) = runner.estimate_queue_sizes();
+            let rb_waiting = q_est[0][3] > 0;
+            let Some((mid, kind, batch)) = runner.next_batch(gd) else {
+                break;
+            };
+            if kind == MacroBatchKind::RootBelief {
+                rb_dispatches += 1;
+                cur_rb_wait = 0;
+            } else if rb_waiting {
+                cur_rb_wait += 1;
+                max_rb_wait = max_rb_wait.max(cur_rb_wait);
+            }
+            let b = batch.counts.len();
+            let n_opts: usize = batch.counts.iter().map(|&c| c as usize).sum();
+            match kind {
+                MacroBatchKind::PolicyOnly => {
+                    let logits = vec![0.0f32; n_opts];
+                    runner.submit_evals(&logits, &[], gd);
+                }
+                MacroBatchKind::ValueOnly => {
+                    let values = vec![0.0f32; b];
+                    runner.submit_evals(&[], &values, gd);
+                }
+                MacroBatchKind::RootBelief => {
+                    assert_eq!(mid, 0);
+                    let bf = vec![0.0f32; b * 17];
+                    let bh = vec![0.0f32; b * 16];
+                    let sg = vec![0.1f32; b];
+                    runner
+                        .submit_evals_full(
+                            &[],
+                            &[],
+                            None,
+                            None,
+                            None,
+                            Some(&bf),
+                            Some(&bh),
+                            Some(&sg),
+                            None,
+                            gd,
+                        )
+                        .unwrap();
+                }
+                MacroBatchKind::PolicyAndValue => unreachable!(),
+            }
+        }
+        assert!(rb_dispatches > 0, "RootBelief queue must be dispatched");
+        assert!(
+            max_rb_wait <= 7,
+            "RT-71: RootBelief queue starved for {max_rb_wait} consecutive dispatches (> 7)!"
+        );
     }
 }

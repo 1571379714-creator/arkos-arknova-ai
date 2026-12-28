@@ -462,6 +462,7 @@ impl HeadToHeadRunner {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing,
+            euclid_rel_seat: false,
         };
 
         let cap = self.max_batch_size.max(1);

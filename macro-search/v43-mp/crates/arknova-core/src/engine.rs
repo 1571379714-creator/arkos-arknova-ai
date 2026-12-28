@@ -1213,18 +1213,14 @@ fn choice_options(state: &GameState, frame: &Frame, data: &GameData) -> Vec<Acti
                 .turn
                 .as_ref()
                 .expect("turn missing in MultiplierRepeat");
-            if state.is_marine() && !turn.xtoken {
+            if !turn.xtoken {
                 let mut opts =
                     action_strength_options(state, p, turn.action, turn.base_strength, data);
                 opts.push(ActionKey::Skip);
                 opts
             } else {
                 let mut opts = Vec::with_capacity(2);
-                let can_repeat = if turn.xtoken {
-                    state.players[p as usize].xtokens < T::MAX_XTOKENS
-                } else {
-                    action_feasible(state, p, turn.action, turn.strength, data)
-                };
+                let can_repeat = state.players[p as usize].xtokens < T::MAX_XTOKENS;
                 if can_repeat {
                     opts.push(ActionKey::Repeat);
                 }
@@ -1675,7 +1671,7 @@ fn choice_options(state: &GameState, frame: &Frame, data: &GameData) -> Vec<Acti
 
 fn upgrade_options(state: &GameState, p: u8) -> Vec<ActionKey> {
     let player = &state.players[p as usize];
-    let max_upg = if E::uses_base_board(state, p) || state.map_id_for(p) == MapId::Plan11 { 5 } else { 4 };
+    let max_upg = if state.map_id_for(p) == MapId::Plan11 { 5 } else { 4 };
     if player.upgrade_count() >= max_upg {
         return vec![ActionKey::Skip];
     }
@@ -1810,48 +1806,23 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
         Frame::MultiplierRepeat { .. } => {
             let frame = state.stack.pop().unwrap();
             let p = frame.player();
-            if state.is_marine() {
-                if matches!(option, ActionKey::Skip) {
+            if matches!(option, ActionKey::Skip) {
+                if state.is_marine() {
                     state.turn.as_mut().unwrap().multiplier_left = 0;
-                    return;
                 }
-                let (action, xtoken, base_strength) = {
-                    let t = state.turn.as_mut().unwrap();
-                    t.multiplier_left -= 1;
-                    (t.action, t.xtoken, t.base_strength)
-                };
-                E::remove_action_token(state, p, action, TokenKind::Multiplier);
-                if xtoken {
-                    E::gain(
-                        state,
-                        p,
-                        ResourceKind::XToken,
-                        1,
-                        MarineEffectSource::Static("gain"),
-                        data,
-                    );
-                    return;
-                }
-                let ActionKey::Act { x, discard, .. } = *option else {
-                    panic!("illegal option {option:?} for MultiplierRepeat");
-                };
-                let strength = base_strength + pay_action_boost(state, p, x, discard);
-                {
-                    let t = state.turn.as_mut().unwrap();
-                    t.strength = strength;
-                    t.pavilion_x_paid = 0;
-                }
-                action_start(state, p, action, strength, data);
                 return;
             }
-            if !matches!(option, ActionKey::Repeat) {
-                return;
-            }
-            let (action, xtoken, strength) = {
+            let is_marine = state.is_marine();
+            let (action, xtoken, base_strength) = {
                 let t = state.turn.as_mut().unwrap();
-                t.pavilion_x_paid = 0;
-                (t.action, t.xtoken, t.strength)
+                if is_marine {
+                    t.multiplier_left -= 1;
+                }
+                (t.action, t.xtoken, t.base_strength)
             };
+            if is_marine {
+                E::remove_action_token(state, p, action, TokenKind::Multiplier);
+            }
             if xtoken {
                 E::gain(
                     state,
@@ -1861,9 +1832,18 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                     MarineEffectSource::Static("gain"),
                     data,
                 );
-            } else {
-                action_start(state, p, action, strength, data);
+                return;
             }
+            let ActionKey::Act { x, discard, .. } = *option else {
+                panic!("illegal option {option:?} for MultiplierRepeat");
+            };
+            let strength = base_strength + pay_action_boost(state, p, x, discard);
+            {
+                let t = state.turn.as_mut().unwrap();
+                t.strength = strength;
+                t.pavilion_x_paid = 0;
+            }
+            action_start(state, p, action, strength, data);
         }
         Frame::ExtraAction { .. } => {
             let frame = state.stack.pop().unwrap();
@@ -2356,7 +2336,7 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                 unreachable!()
             };
             if matches!(option, ActionKey::Search(_)) {
-                E::search_icon(state, p, icon, false, data);
+                E::search_icon(state, p, icon, true, data);
             }
         }
         Frame::MarineMark { .. } => {

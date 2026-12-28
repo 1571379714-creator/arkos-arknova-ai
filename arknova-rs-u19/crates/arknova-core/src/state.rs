@@ -617,6 +617,8 @@ pub struct TurnFlags {
     pub venom_unpaid: bool,
     pub discard_boost: bool,
     pub harbor_used: bool,
+    /// Bitmask by seat for `#276` pavilion X-token once-per-break guard when `state.turn` is None.
+    pub break_pavilion_x_paid: u8,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

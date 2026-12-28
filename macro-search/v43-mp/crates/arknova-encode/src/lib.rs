@@ -211,6 +211,7 @@ mod tests {
                 compact_option_cells: true,
                 omit_option_effects: true,
                 v18_housing: v18,
+                euclid_rel_seat: false,
             };
             let ref_b = encode_batch(&pairs, cfg, gd);
             let se = cfg.set_extra_stride();
@@ -490,6 +491,7 @@ mod tests {
                 compact_option_cells: true,
                 omit_option_effects: true,
                 v18_housing: true,
+                euclid_rel_seat: false,
             };
             let se = cfg.set_extra_stride();
             let map_len = 2 * vocab::N_CELLS * cfg.cell_feature_stride();
@@ -626,6 +628,7 @@ mod tests {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: true,
+            euclid_rel_seat: false,
         };
         let encode_packed = |s: &arknova_core::state::GameState| -> (Vec<f32>, Vec<i16>, Vec<u8>) {
             let pl = count_present_set_slots(s).max(1);
@@ -703,12 +706,49 @@ mod tests {
             }
             assert!(!st.over);
             let opts = engine::legal_options(&st, gd);
-            let cfg = EncodeConfig {
+            // RT-84: Verify 3P/4P strictly rejects `privileged: true` in `encode_batch_packed_into`!
+            let bad_cfg = EncodeConfig {
                 max_seats: 4,
                 privileged: true,
                 compact_option_cells: true,
                 omit_option_effects: true,
                 v18_housing: true,
+                euclid_rel_seat: false,
+            };
+            let pl_bad = count_present_set_slots(&st).max(1);
+            let mut b_sc = vec![0.0f32; bad_cfg.total_scalars()];
+            let mut b_ctx = vec![0i16; 2];
+            let mut b_pc = vec![0i16; pl_bad];
+            let mut b_se = vec![0.0f32; pl_bad * bad_cfg.set_extra_stride()];
+            let mut b_sk = vec![0u8; pl_bad];
+            let mut b_md = vec![0u8; bad_cfg.max_seats * vocab::N_CELLS * bad_cfg.cell_feature_stride()];
+            let mut b_mb = vec![0i16; bad_cfg.max_seats];
+            let mut b_ps = vec![0i16; vocab::PRIV_SLOTS];
+            let mut b_pp = vec![0.0f32; vocab::PRIV_SLOTS];
+            let mut b_psc = vec![0.0f32; vocab::PRIV_SCALARS];
+            let mut bad_sb = PackedStateBuffers {
+                scalars: &mut b_sc,
+                context: &mut b_ctx,
+                packed_card_ids: &mut b_pc,
+                packed_set_extras: &mut b_se,
+                packed_slot_kind: &mut b_sk,
+                maps_dyn: &mut b_md,
+                maps_bid: &mut b_mb,
+                priv_sets: Some(&mut b_ps),
+                priv_positions: Some(&mut b_pp),
+                priv_scalars: Some(&mut b_psc),
+            };
+            assert!(
+                encode_batch_packed_into(&[(&st, opts.as_slice())], bad_cfg, gd, &mut bad_sb, None).is_err(),
+                "3P/4P privileged=true must be rejected (RT-84)"
+            );
+            let cfg = EncodeConfig {
+                max_seats: 4,
+                privileged: false,
+                compact_option_cells: true,
+                omit_option_effects: true,
+                v18_housing: true,
+                euclid_rel_seat: false,
             };
             let unp = encode_batch(&[(&st, opts.as_slice())], cfg, gd);
             let pl = count_present_set_slots(&st).max(1);

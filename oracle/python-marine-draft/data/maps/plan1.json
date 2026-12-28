@@ -108,7 +108,8 @@
  "tokens": [
   [
    [
-    "card1"
+    "snap",
+    1
    ],
    true
   ],

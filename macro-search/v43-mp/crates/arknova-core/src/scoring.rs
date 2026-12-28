@@ -236,7 +236,7 @@ pub fn base_final_conservation_and_progress(
             let all_water = (bits.water_mask & !player.zoo.occ_adj_mask) == 0;
             let all_rock = (bits.rock_mask & !player.zoo.occ_adj_mask) == 0;
             let empty_border = bits.plain_mask & bits.border_mask & !player.zoo.occ_mask;
-            let all_border = (empty_border & !player.zoo.occ_adj_mask) == 0;
+            let all_border = empty_border == 0;
             let full = player.zoo.is_fully_covered(bits);
             let pts = i32::from(all_water) + i32::from(all_rock) + i32::from(all_border) + i32::from(full);
             (pts, (pts as f64 / 4.0) as f32)
@@ -331,7 +331,7 @@ pub fn score_promo_endgame(state: &mut GameState, data: &GameData) {
                 .iter()
                 .filter(|&&cid| data.card(cid).is_person_sponsor)
                 .count() as i32;
-            state.players[p].conservation += persons / 5;
+            state.players[p].conservation += i32::from(persons >= 5);
         }
     }
 }

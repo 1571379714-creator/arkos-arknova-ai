@@ -14,8 +14,9 @@ export function leaveCardHover(){clearTimeout(timer);timer=setTimeout(closeCardH
 export function cardHover(node:HTMLElement, card:ReferenceCard|null){
  let value=card;
  const open=()=>{if(!value)return;keepCardHover();timer=setTimeout(()=>{if(value&&node.isConnected)hoveredCard.set({card:value,anchor:node.getBoundingClientRect(),owner:node})},350)};
+ const isTouchOnly=()=>typeof window!=='undefined'&&window.matchMedia?.('(hover: none)').matches;
  const enter=(e:PointerEvent)=>{if(e.pointerType==='mouse'||e.pointerType==='pen')open()};
- const focus=(e:FocusEvent)=>{if((e.target as HTMLElement)?.matches(':focus-visible'))open()};
+ const focus=(e:FocusEvent)=>{if(!isTouchOnly()&&(e.target as HTMLElement)?.matches(':focus-visible'))open()};
  node.addEventListener('pointerenter',enter);node.addEventListener('pointerleave',leaveCardHover);
  node.addEventListener('focusin',focus);node.addEventListener('focusout',leaveCardHover);node.addEventListener('pointerdown',closeCardHover);
  return {

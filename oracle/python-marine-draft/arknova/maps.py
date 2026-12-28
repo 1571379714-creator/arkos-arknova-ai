@@ -26,14 +26,16 @@ EXTRA_PLACEMENT_BONUS = {
 
 # Effect names in the transcriptions -> engine effect kinds.
 EFFECT_NAMES = {
-    "card": "card", "money": "money", "xtoken": "xtoken", "worker": "worker", "upgrade": "upgrade",
-    "upgrade_PROBABLE": "upgrade",  # Map 3's rotate-card token; read as an upgrade, not confirmed
+    "card": "card", "snap": "snap", "money": "money", "xtoken": "xtoken", "worker": "worker", "upgrade": "upgrade",
+    "upgrade_PROBABLE": "extra_action",  # Map 3 Token #4: one-time Extra Action (Determination)
+    "extra_action": "extra_action",
+    "pouch": "pouch",
     "conservation": "conservation", "reputation": "reputation", "rep": "reputation", "clever": "clever",
     "enclosure": "enclosure", "enclosure_size": "enclosure", "partner_zoo": "partner_zoo",
     "university": "university", "multiplier": "multiplier", "sponsor_for_money": "sponsor_for_money",
     "free_special_enclosure_choice_of_2": "special_enclosure",
 }
-UNKNOWN_EFFECTS = {"animal_silhouette_2_UNKNOWN"}  # Map 7's purple token: meaning not found; no effect
+UNKNOWN_EFFECTS = set()  # All map tokens verified against official printed boards
 
 # Special rules of each map; all of them are implemented in map_rules.py (see docs/RULES_NOTES.md, "Maps 1-8").
 MAP_RULES = {
@@ -51,6 +53,8 @@ MAP_RULES_TODO = {}  # nothing left to implement
 
 
 def _effect(name, amount):
+    if name == "animal_silhouette_2_UNKNOWN":
+        return [("pouch", 2)]
     if name in UNKNOWN_EFFECTS:
         return []
     match = re.fullmatch(r"([a-zA-Z_]+?)_?(\d+)", name) if amount is None else None

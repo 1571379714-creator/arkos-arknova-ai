@@ -2597,7 +2597,7 @@
       ],
       "wave": false,
       "enclosure": {
-        "water": 0,
+        "water": 1,
         "rock": 0,
         "standard_size": 2
       },
@@ -7839,7 +7839,7 @@
         },
         {
           "position": 2,
-          "required": 4,
+          "required": 3,
           "rewards": [
             {
               "reward": "conservation",
@@ -7848,7 +7848,7 @@
           ],
           "condition": {
             "type": "metric_at_least",
-            "minimum": 4
+            "minimum": 3
           },
           "effects": []
         },
@@ -13859,7 +13859,7 @@
       "type": "sponsor",
       "edition": "marine",
       "tags": [],
-      "wave": false,
+      "wave": true,
       "enclosure": {
         "water": 0,
         "rock": 0

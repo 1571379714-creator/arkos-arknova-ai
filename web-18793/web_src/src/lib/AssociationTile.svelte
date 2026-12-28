@@ -1,10 +1,10 @@
 <script lang="ts">
- import GameIcon from './GameIcon.svelte';import {label} from './types';
+ import GameIcon from './GameIcon.svelte';import {locale,t,labelL} from './i18n';
  export let kind='university';export let target='science';export let disabled=false;export let active=false;export let readonly=false;export let onclick:()=>void=()=>{};
- $: name=kind==='partner'?label(target):target==='animal:any'?'动物大学 · 选择类别':target==='science'?'双科研大学':target==='reputation'?'声望大学':target==='hand'?'手牌大学':label(target.slice(7))+'大学';
+ $: name=kind==='partner'?labelL(target,$locale):target==='animal:any'?t($locale,'动物大学 · 选择类别','Animal Uni · Choose'):target==='science'?t($locale,'双科研大学','2 Research Uni'):target==='reputation'?t($locale,'声望大学','Rep +2 Uni'):target==='hand'?t($locale,'手牌大学','Hand Limit Uni'):labelL(target,$locale);
  $: second=target==='animal:any'?'animals':target.startsWith('animal:')?target.slice(7):target==='hand'?'cards':target;
 </script>
-<button style={kind==='partner'?'--partner-color:'+({africa:'#f4d258',asia:'#9cccad',europe:'#a8d2e4',americas:'#e9b779',australia:'#dc969a'} as Record<string,string>)[target]:''} class="association-tile" class:partner={kind==='partner'} class:active class:readonly disabled={readonly||disabled} on:click={onclick} aria-label={`取得${kind==='partner'?'合作动物园':'大学'} · ${name}`} title={target==='hand'?'手牌大学：手牌上限5，取得时声望+1；不提供科研图标':target==='animal:any'?'通用动物大学：选择具体类别；普通领取后须等休息补回':name}>
+<button style={kind==='partner'?'--partner-color:'+({africa:'#f4d258',asia:'#9cccad',europe:'#a8d2e4',americas:'#e9b779',australia:'#dc969a'} as Record<string,string>)[target]:''} class="association-tile" class:partner={kind==='partner'} class:active class:readonly disabled={readonly||disabled} on:click={onclick} aria-label={t($locale,`取得${kind==='partner'?'合作动物园':'大学'} · ${name}`,`Take ${kind==='partner'?'Partner Zoo':'University'} · ${name}`)} title={target==='hand'?t($locale,'手牌大学：手牌上限5，取得时声望+1；不提供科研图标','Hand Limit 5 + 1 Reputation (no Research icon)'):target==='animal:any'?t($locale,'通用动物大学：选择具体类别；普通领取后须等休息补回','Animal University: pick category'):name}>
  <span class="tile-art">{#if kind==='partner'}<GameIcon kind={target} size={34}/>{:else}<GameIcon kind={target==='hand'?'cards':'science'} size={24}/><GameIcon kind={target==='hand'?'reputation':second} size={24}/>{#if target==='hand'}<b class="hand-limit">5</b><b>+1</b>{:else if target==='reputation'}<b>+2</b>{/if}{/if}</span><span class="tile-name">{name}</span>
 </button>
 <style>

@@ -3,10 +3,12 @@
 use crate::vocab as V;
 use arknova_core::data::{AnimalReq, EndgameScoringSpec, GameData};
 use arknova_core::effects as E;
+use arknova_core::hex::{Building, DIRS};
 use arknova_core::ids::{
-    ActionCardVariant, ActionKind, BonusTile, BuildingKind, CardId, CardType, Continent, Icon,
-    LastAction, Terrain, TokenKind, University, N_PLAYERS,
+    ActionCardVariant, ActionKind, BonusTile, BuildingKind, CardId, CardType, CellId, Continent,
+    Icon, LastAction, MapId, PlacementBonus, Terrain, TokenKind, University, N_PLAYERS,
 };
+use std::sync::OnceLock;
 use arknova_core::scoring;
 use arknova_core::sponsors;
 use arknova_core::state::{
@@ -96,6 +98,33 @@ impl EncodeConfig {
             V::CELL_FEATURES
         }
     }
+
+    #[inline]
+    pub const fn set_extra_stride_v20(self, enc_v20: bool) -> usize {
+        if enc_v20 {
+            V::SET_EXTRA_V20
+        } else {
+            self.set_extra_stride()
+        }
+    }
+
+    #[inline]
+    pub const fn cell_feature_stride_v20(self, enc_v20: bool) -> usize {
+        if enc_v20 {
+            V::MAP_DYN_V20
+        } else {
+            self.cell_feature_stride()
+        }
+    }
+
+    #[inline]
+    pub const fn option_numbers_stride_v20(self, enc_v20: bool) -> usize {
+        if enc_v20 {
+            V::OPT_NUMBERS_V20
+        } else {
+            V::OPTION_NUMBERS
+        }
+    }
 }
 
 /// Contiguous collated batch ready for zero-copy handoff to NumPy / PyTorch ROCm.
@@ -123,11 +152,20 @@ pub struct EncodedBatch {
     pub owner: Vec<i64>,
 }
 
+/// `EncodedBatch` extended with opt-in `v20` side features (`enc_v20=true` uses v20 strides
+/// on `set_extras` [18], `maps_dyn` [21], `option_numbers` [34] and populates `v20_global` [70]).
+#[derive(Clone, Debug)]
+pub struct EncodedBatchV20 {
+    pub base: EncodedBatch,
+    pub enc_v20: bool,
+    pub v20_global: Vec<f32>,
+}
+
 // Set slice starts (identical for 2p and 4p in `encode.py:115-126`)
 const SLICE_HAND: usize = 0; // len 24
 const SLICE_ZOO: usize = 24; // len 48
 const SLICE_OTHER_ZOO: usize = 72; // len 48
-const SLICE_DISPLAY: usize = 120; // len 6
+pub(crate) const SLICE_DISPLAY: usize = 120; // len 6
 const SLICE_PROJECTS: usize = 126; // len 12
 const SLICE_FINAL: usize = 138; // len 5
 const SLICE_OTHER_KNOWN: usize = 143; // len 24
@@ -638,8 +676,342 @@ fn write_frame_scalars(frame: &Frame, nums: &mut [f32], flags: &mut [f32]) {
     }
 }
 
+static DIR_NBR_TABLE: OnceLock<[[[u8; 6]; V::N_CELLS]; 25]> = OnceLock::new();
+
+#[inline]
+fn dir_nbrs_for_map(map_id: MapId, data: &GameData) -> &'static [[u8; 6]; V::N_CELLS] {
+    let tbl = DIR_NBR_TABLE.get_or_init(|| {
+        let mut all = [[[CellId::INVALID; 6]; V::N_CELLS]; 25];
+        for mid in MapId::ALL_25 {
+            let mi = mid.oracle_onehot_idx();
+            let bits = &data.map(mid).bits;
+            for ci in 0..V::N_CELLS {
+                let (q, r) = bits.coords[ci];
+                for (d, &(dq, dr)) in DIRS.iter().enumerate() {
+                    if let Some(nb) = bits.cell_of(q + dq, r + dr) {
+                        all[mi][ci][d] = nb.0;
+                    }
+                }
+            }
+        }
+        all
+    });
+    &tbl[map_id.oracle_onehot_idx()]
+}
+
+#[inline]
+fn building_animal_cap(b: &Building) -> u8 {
+    match b.kind {
+        BuildingKind::Enclosure => b.capacity(),
+        BuildingKind::PettingZoo => b.size,
+        // Marine Worlds exact rule (`animals.rs:205`): Reptile House capacity is 7!
+        BuildingKind::ReptileHouse => 7,
+        BuildingKind::Aviary => b.size,
+        BuildingKind::SmallAquarium => 2,
+        BuildingKind::LargeAquarium => 5,
+        BuildingKind::Tunnel => 2,
+        _ => 0,
+    }
+}
+
+#[inline]
+fn building_used_and_rem(b: &Building) -> (u8, u8) {
+    let cap = building_animal_cap(b);
+    if cap == 0 {
+        return (0, 0);
+    }
+    let used = match b.kind {
+        BuildingKind::Enclosure => {
+            if b.occupied {
+                cap
+            } else {
+                0
+            }
+        }
+        _ => b.used.min(cap),
+    };
+    (used, cap.saturating_sub(used))
+}
+
+#[inline]
+fn write_project_v20_tiers(
+    state: &GameState,
+    cid: CardId,
+    me_idx: usize,
+    data: &GameData,
+    out: &mut [f32],
+) {
+    debug_assert_eq!(out.len(), 9);
+    let slots = state.project_tokens_of(cid);
+    let spec = data.card(cid).project.as_ref();
+    for ti in 0..3 {
+        let pos = (ti + 1) as u8;
+        let exists = spec.is_some_and(|p| p.slots.iter().any(|s| s.position == pos));
+        if !exists {
+            continue;
+        }
+        match slots[ti] {
+            Some(ProjectSlotOwner::Player(pl_i)) if pl_i as usize == me_idx => {
+                out[ti * 3] = 1.0;
+            }
+            Some(ProjectSlotOwner::Player(_)) => {
+                out[ti * 3 + 1] = 1.0;
+            }
+            Some(ProjectSlotOwner::Blocked) => {}
+            None => {
+                out[ti * 3 + 2] = 1.0;
+            }
+        }
+    }
+}
+
+fn write_build_option_v20(
+    state: &GameState,
+    frame: &Frame,
+    opt: &ActionKey,
+    data: &GameData,
+    out: &mut [f32],
+) {
+    debug_assert_eq!(out.len(), V::OPT_NUMBERS_V20 - V::OPTION_NUMBERS);
+    out.fill(0.0);
+    // Additive v20 option extensions at n_full[27..34] (out[12..19]), keeping [0..15] 100% bit-identical to v17/v18:
+    // - [27..33] (out[12..18]): 6-dim one-hot for Marine Worlds animal universities (AnimalBird=3..=AnimalSeaAnimal=8).
+    // - [33]     (out[18]):     ProjectSupport extra_workers / 3.0 (fixes release.is_some() early-return dropping extra_workers).
+    match *opt {
+        ActionKey::University { uni, .. } if uni.is_animal() => {
+            let aidx = (uni as usize).saturating_sub(3);
+            if aidx < 6 {
+                out[12 + aidx] = 1.0;
+            }
+            return;
+        }
+        ActionKey::ProjectSupport { extra_workers, .. } => {
+            out[18] = (extra_workers as f32) / 3.0;
+            return;
+        }
+        _ => {}
+    }
+    let fplayer = frame.player();
+    let player = &state.players[fplayer as usize];
+    let map_def = data.map(player.zoo.map_id);
+    let bits = &map_def.bits;
+
+    let (mask, cost, exclude_bid, is_relocate) = match *opt {
+        ActionKey::Build {
+            verb, cells: mask, ..
+        } => {
+            let cost = match verb {
+                BuildVerb::Build => {
+                    let base = T::BUILD_COST_PER_SPACE * (mask.count_ones() as i32);
+                    if let Frame::ActBuild {
+                        upgraded, variant, ..
+                    } = *frame
+                    {
+                        if variant == 4 && !upgraded && !player.has_card(data.special.c219) {
+                            let terr = (mask & (bits.water_mask | bits.rock_mask)).count_ones() as i32;
+                            base + 2 * terr
+                        } else {
+                            base
+                        }
+                    } else {
+                        base
+                    }
+                }
+                BuildVerb::BuildExtra => {
+                    if matches!(*frame, Frame::ActBuild { upgraded: true, .. }) {
+                        2
+                    } else {
+                        3
+                    }
+                }
+                BuildVerb::Engineer | BuildVerb::Place => 0,
+            };
+            (mask, cost, None, false)
+        }
+        ActionKey::PlaceSponsor(mask) => (mask, 0, None, false),
+        ActionKey::ExpandEnclosure(bid, cell) => (cell.bit(), 0, Some(bid), false),
+        ActionKey::RelocateBuilding(bid, mask) => (mask, 0, Some(bid), true),
+        _ => return,
+    };
+    if mask == 0 {
+        return;
+    }
+
+    let base_occ = if is_relocate {
+        let old_cells = exclude_bid
+            .and_then(|bid| player.zoo.buildings.get(bid as usize))
+            .map_or(0u64, |b| b.cells);
+        player.zoo.occ_mask & !old_cells
+    } else {
+        player.zoo.occ_mask
+    };
+    let out_near = bits.neighbors_of_mask(mask) & !mask;
+    let exposed_mask = (bits.all_mask & !base_occ) | player.zoo.tunnel_water_mask;
+
+    out[0] = (cost as f32) / 20.0;
+    out[1] = ((out_near & bits.rock_mask & exposed_mask).count_ones() as f32) / 3.0;
+    out[2] = ((out_near & bits.water_mask & exposed_mask).count_ones() as f32) / 3.0;
+
+    let mut money_val = 0u32;
+    let mut xtok_cnt = 0u32;
+    let mut rep_val = 0u32;
+    let mut card_cnt = 0u32;
+    let mut kiosk_cnt = 0u32;
+    let mut other_cnt = 0u32;
+    let mut m = mask;
+    while m != 0 {
+        let ci = m.trailing_zeros() as usize;
+        m &= m - 1;
+        if let Some(bonus) = map_def.cells[ci].bonus {
+            match bonus {
+                PlacementBonus::Money2 => money_val += 2,
+                PlacementBonus::Money5 => money_val += 5,
+                PlacementBonus::Money10 => money_val += 10,
+                PlacementBonus::Xtoken => xtok_cnt += 1,
+                PlacementBonus::Rep1 => rep_val += 1,
+                PlacementBonus::Rep2 => rep_val += 2,
+                PlacementBonus::Card => card_cnt += 1,
+                PlacementBonus::Kiosk => kiosk_cnt += 1,
+                _ => other_cnt += 1,
+            }
+        }
+    }
+    out[3] = (money_val as f32) / 10.0;
+    out[4] = xtok_cnt as f32;
+    out[5] = (rep_val as f32) / 2.0;
+    out[6] = card_cnt as f32;
+    out[7] = kiosk_cnt as f32;
+    out[8] = (other_cnt as f32) / 2.0;
+
+    let mut adj_occ = out_near & base_occ;
+    let mut seen_bldg_mask = 0u64;
+    let mut extra_bldg_cnt = 0u32;
+    while adj_occ != 0 {
+        let ci = adj_occ.trailing_zeros() as usize;
+        adj_occ &= adj_occ - 1;
+        let bid = player.zoo.cell_owner[ci];
+        if bid == CellId::INVALID || exclude_bid == Some(bid) {
+            continue;
+        }
+        if bid < 64 {
+            seen_bldg_mask |= 1u64 << bid;
+        } else {
+            extra_bldg_cnt += 1;
+        }
+    }
+    out[9] = ((seen_bldg_mask.count_ones() + extra_bldg_cnt) as f32) / 6.0;
+
+    let free_after = bits.plain_mask & !(base_occ | mask);
+    let prev_adj = if is_relocate {
+        bits.neighbors_of_mask(base_occ)
+    } else {
+        player.zoo.occ_adj_mask
+    };
+    let newly_adj_free = (out_near & free_after & !prev_adj).count_ones() as i32;
+    let consumed_cells = mask.count_ones() as i32;
+    out[10] = ((newly_adj_free - consumed_cells) as f32) / 6.0;
+
+    let mut pocket_score = 0.0f32;
+    let mut adj_free = out_near & free_after;
+    while adj_free != 0 {
+        let ci = adj_free.trailing_zeros() as usize;
+        adj_free &= adj_free - 1;
+        let deg = (bits.nbr_mask[ci] & free_after).count_ones();
+        if deg == 0 {
+            pocket_score += 1.0;
+        } else if deg == 1 {
+            pocket_score += 0.5;
+        }
+    }
+    out[11] = pocket_score / 3.0;
+}
+
+/// Encode the `V20_GLOBAL_DIM = 70` purely public side-feature vector for one state.
+/// Never mutates legacy `scalars` (493d) so `4.5B`'s `input_norm` RMS denominator stays untouched.
+pub fn encode_v20_global(state: &GameState, _data: &GameData, out: &mut [f32]) {
+    debug_assert_eq!(out.len(), V::V20_GLOBAL_DIM);
+    out.fill(0.0);
+    let frame = state
+        .stack
+        .last()
+        .expect("empty stack in encode_v20_global");
+    let me_idx = frame.player() as usize;
+    let opp_idx = 1 - me_idx;
+    let me = &state.players[me_idx];
+    let opp = &state.players[opp_idx];
+
+    // [0..8]: Association board workers_out[4] for me & opp
+    for i in 0..4 {
+        out[i] = (me.workers_out[i] as f32) / 2.0;
+        out[4 + i] = (opp.workers_out[i] as f32) / 2.0;
+    }
+
+    // [8..20]: Special-enclosure (used/cap, rem/cap) for PettingZoo(3), ReptileHouse(7), Aviary(5)
+    let write_special = |pl: &Player, dst: &mut [f32]| {
+        for b in &pl.zoo.buildings {
+            if b.cells == 0 {
+                continue;
+            }
+            let (slot, cap) = match b.kind {
+                BuildingKind::PettingZoo => (0usize, 3.0f32),
+                BuildingKind::ReptileHouse => (2usize, 7.0f32),
+                BuildingKind::Aviary => (4usize, 5.0f32),
+                _ => continue,
+            };
+            let (used, rem) = building_used_and_rem(b);
+            dst[slot] = (used as f32) / cap;
+            dst[slot + 1] = (rem as f32) / cap;
+        }
+    };
+    write_special(me, &mut out[8..14]);
+    write_special(opp, &mut out[14..20]);
+
+    // [20..30]: Omitted player mechanics (100% public counts) for me & opp
+    let write_mech = |pl: &Player, dst: &mut [f32]| {
+        let pouch_cards: usize = pl.marine_pouches.iter().map(|(_, v)| v.len()).sum();
+        dst[0] = (pl.tucked.len() as f32) / 10.0;
+        dst[1] = (pouch_cards as f32) / 10.0;
+        dst[2] = (pl.development_claims.count_ones() as f32) / 4.0;
+        dst[3] = (pl.turns_taken as f32) / 40.0;
+        dst[4] = (pl.camouflages.len() as f32) / 4.0;
+    };
+    write_mech(me, &mut out[20..25]);
+    write_mech(opp, &mut out[25..30]);
+
+    // [30..36]: opp can_take_university for all 6 University::ANIMAL (100% public)
+    for (i, &uni) in University::ANIMAL.iter().enumerate() {
+        out[30 + i] = f32::from(E::can_take_university(state, opp_idx as u8, uni, false));
+    }
+
+    // [36..40]: Global game-state flags
+    out[36] = f32::from(state.final_card_discarded);
+    out[37] = f32::from(state.break_by == Some(me_idx as u8));
+    out[38] = f32::from(state.break_by == Some(opp_idx as u8));
+    out[39] = f32::from(state.break_by.is_none());
+
+    // [40..70]: ALL 15 BonusTiles for me [40..55] and opp [55..70]
+    for (i, &tile) in ALL_BONUS_TILES.iter().enumerate() {
+        out[40 + i] = f32::from(if tile.is_held() {
+            me.has_track_tile(tile)
+        } else {
+            me.has_claimed_tile(tile)
+        });
+        out[55 + i] = f32::from(if tile.is_held() {
+            opp.has_track_tile(tile)
+        } else {
+            opp.has_claimed_tile(tile)
+        });
+    }
+}
+
 fn write_map_dyn(player: &Player, data: &GameData, cell_f: usize, out: &mut [u8]) {
     debug_assert_eq!(out.len(), V::N_CELLS * cell_f);
+    let enc_v20 = cell_f >= V::MAP_DYN_V20;
+    let dir_nbrs = if enc_v20 {
+        Some(dir_nbrs_for_map(player.zoo.map_id, data))
+    } else {
+        None
+    };
     let mut bldg_anim_cnt = [0u8; 64];
     let mut bldg_anim_appeal = [0u16; 64];
     if cell_f > V::CELL_FEATURES {
@@ -665,6 +1037,11 @@ fn write_map_dyn(player: &Player, data: &GameData, cell_f: usize, out: &mut [u8]
         } else {
             (0, 0)
         };
+        let (used_cap, rem_cap) = if enc_v20 {
+            building_used_and_rem(b)
+        } else {
+            (0, 0)
+        };
         let mut m = b.cells;
         while m != 0 {
             let ci = m.trailing_zeros() as usize;
@@ -676,6 +1053,17 @@ fn write_map_dyn(player: &Player, data: &GameData, cell_f: usize, out: &mut [u8]
             if cell_f > V::CELL_FEATURES {
                 out[row + V::CELL_FEATURES] = acnt;
                 out[row + V::CELL_FEATURES + 1] = aap;
+            }
+            if let Some(dn) = dir_nbrs {
+                out[row + V::CELL_FEATURES_V18] = rem_cap;
+                out[row + V::CELL_FEATURES_V18 + 1] = used_cap;
+                let nbrs = &dn[ci];
+                for d in 0..6 {
+                    let nb = nbrs[d];
+                    if nb < V::N_CELLS as u8 && (b.cells & (1u64 << nb)) != 0 {
+                        out[row + V::CELL_FEATURES_V18 + 2 + d] = 1;
+                    }
+                }
             }
         }
     }
@@ -707,6 +1095,7 @@ fn encode_option_row(
     frame: &Frame,
     opt: &ActionKey,
     compact_cells: bool,
+    enc_v20: bool,
     words: &mut [i16],
     cards: &mut [i16],
     numbers: &mut [f32],
@@ -1169,7 +1558,10 @@ fn encode_option_row(
         }
         ActionKey::Target(q) => {
             words[0] = V::word_id("target");
-            // Matches active `_encode_cy.pyx:202` (`cdivision=True`, C signed `%`) used by `ema_286M.pt`!
+            // RT-66: preserve v18 native prefix bit-identity across enc_v20=false/true (C signed `%`
+            // matching `_encode_cy.pyx:202`) so graft_v20 achieves exact 0.00e+00 Step-0 equivalence
+            // and frozen v18 opponents / anchor_net inside PpoVecEnv experience zero OOD.
+            let _ = enc_v20;
             let rel = ((fplayer as i32) - (*q as i32)) % (N_PLAYERS as i32);
             push_num(rel, &mut n_numbers, numbers);
         }
@@ -1268,6 +1660,65 @@ fn encode_option_row(
     }
 }
 
+/// Write additive v20 option-numbers extensions (`n_full[15..34]`, len = 19) for non-build options
+/// (`[27..33]` = 6 Marine Worlds animal universities one-hot, `[33]` = `ProjectSupport extra_workers / 3.0`).
+/// Note: full `encode_batch_v20` / `write_build_option_v20` ALSO populates `[15..27]` build hex geometry!
+pub fn write_option_v20_extensions(opt: &ActionKey, out: &mut [f32]) {
+    debug_assert_eq!(out.len(), V::OPT_NUMBERS_V20 - V::OPTION_NUMBERS);
+    out.fill(0.0);
+    match *opt {
+        ActionKey::University { uni, .. } if uni.is_animal() => {
+            let aidx = (uni as usize).saturating_sub(3);
+            if aidx < 6 {
+                out[12 + aidx] = 1.0;
+            }
+        }
+        ActionKey::ProjectSupport { extra_workers, .. } => {
+            out[18] = (extra_workers as f32) / 3.0;
+        }
+        _ => {}
+    }
+}
+
+/// Encode a single option row with optional `enc_v20` (`OPT_NUMBERS_V20 = 34`) additive extensions.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_option_row_v20(
+    state: &GameState,
+    frame: &Frame,
+    opt: &ActionKey,
+    compact_cells: bool,
+    enc_v20: bool,
+    words: &mut [i16],
+    cards: &mut [i16],
+    numbers: &mut [f32],
+    cells: &mut [u8],
+) {
+    let expected = if enc_v20 {
+        V::OPT_NUMBERS_V20
+    } else {
+        V::OPTION_NUMBERS
+    };
+    debug_assert!(
+        numbers.len() >= expected,
+        "numbers len {} < expected {expected}",
+        numbers.len()
+    );
+    encode_option_row(
+        state,
+        frame,
+        opt,
+        compact_cells,
+        enc_v20,
+        words,
+        cards,
+        &mut numbers[..V::OPTION_NUMBERS],
+        cells,
+    );
+    if enc_v20 {
+        write_option_v20_extensions(opt, &mut numbers[V::OPTION_NUMBERS..V::OPT_NUMBERS_V20]);
+    }
+}
+
 /// Encode a single decision directly into pre-zeroed output slices, returning the number of non-zero
 /// card-set slots (used to compute batch `pack_len`).
 #[allow(clippy::too_many_arguments)]
@@ -1290,6 +1741,53 @@ pub fn encode_one_into(
     opt_numbers_out: &mut [f32],
     opt_cells_out: &mut [u8],
     opt_slots_out: &mut [i16],
+) -> usize {
+    encode_one_into_v20(
+        state,
+        options,
+        cfg,
+        false,
+        data,
+        scalars_out,
+        context_out,
+        sets_out,
+        set_extras_out,
+        maps_dyn_out,
+        maps_bid_out,
+        priv_sets_out,
+        priv_pos_out,
+        priv_scalars_out,
+        opt_words_out,
+        opt_cards_out,
+        opt_numbers_out,
+        opt_cells_out,
+        opt_slots_out,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_one_into_v20(
+    state: &GameState,
+    options: &[ActionKey],
+    cfg: EncodeConfig,
+    enc_v20: bool,
+    data: &GameData,
+    scalars_out: &mut [f32],
+    context_out: &mut [i16],
+    sets_out: &mut [i16],
+    set_extras_out: &mut [f32],
+    maps_dyn_out: &mut [u8],
+    maps_bid_out: &mut [i16],
+    priv_sets_out: &mut [i16],
+    priv_pos_out: &mut [f32],
+    priv_scalars_out: &mut [f32],
+    opt_words_out: &mut [i16],
+    opt_cards_out: &mut [i16],
+    opt_numbers_out: &mut [f32],
+    opt_cells_out: &mut [u8],
+    opt_slots_out: &mut [i16],
+    v20_global_out: Option<&mut [f32]>,
 ) -> usize {
     let frame = state.stack.last().expect("empty stack in encode_one_into");
     let me_idx = frame.player() as usize;
@@ -1444,7 +1942,8 @@ pub fn encode_one_into(
     context_out[1] = parent_w;
 
     // 3. Sets + set_extras
-    let se = cfg.set_extra_stride();
+    let use_v18 = cfg.v18_housing || enc_v20;
+    let se = cfg.set_extra_stride_v20(enc_v20);
     let display_hidden = matches!(frame, Frame::ActionDraft { .. } | Frame::SetupKeep { .. });
 
     // 3a. Hand
@@ -1487,7 +1986,7 @@ pub fn encode_one_into(
             };
             set_extras_out[at * se] = div_f32(tok_val, 5);
             set_extras_out[at * se + 1] = f32::from(pl.is_rescued(cid));
-            if cfg.v18_housing {
+            if use_v18 {
                 if let Some(&(_, bid, _)) = pl.housing.iter().find(|&&(c, _, _)| c == cid) {
                     if let Some(b) = pl.zoo.buildings.get(bid as usize) {
                         set_extras_out[at * se + 4] = (b.size as f32) / 5.0;
@@ -1529,6 +2028,7 @@ pub fn encode_one_into(
                 set_extras_out[at * se + 1] = f32::from(folder < reachable);
                 if let Some(owner) = state.display_mark_of(cid) {
                     set_extras_out[at * se + 2] = f32::from(owner as usize == me_idx);
+                    // RT-66: preserve v18 native prefix bit-identity across enc_v20=false/true.
                     let rel = ((me_idx as i32) - (owner as i32)) % (N_PLAYERS as i32);
                     set_extras_out[at * se + 3] = rel as f32;
                 }
@@ -1561,6 +2061,15 @@ pub fn encode_one_into(
         set_extras_out[pat * se + 1] = n_opp as f32;
         set_extras_out[pat * se + 2] = n_blk as f32;
         set_extras_out[pat * se + 3] = total_slots.saturating_sub(n_taken) as f32;
+        if enc_v20 {
+            write_project_v20_tiers(
+                state,
+                cid,
+                me_idx,
+                data,
+                &mut set_extras_out[pat * se + V::SET_EXTRA_V18..pat * se + V::SET_EXTRA_V20],
+            );
+        }
     }
 
     // 3e. Final scoring cards (me, max 5)
@@ -1632,7 +2141,7 @@ pub fn encode_one_into(
     }
 
     // 4. Compact maps
-    let cell_f = cfg.cell_feature_stride();
+    let cell_f = cfg.cell_feature_stride_v20(enc_v20);
     let cell_stride = V::N_CELLS * cell_f;
     write_map_dyn(me, data, cell_f, &mut maps_dyn_out[0..cell_stride]);
     write_map_dyn(
@@ -1674,27 +2183,44 @@ pub fn encode_one_into(
         priv_scalars_out[20] = div_usize_f32(dk_len, 200);
     }
 
-    // 6. Option rows + option_slots
+    // 6. Option rows + option_slots (supports v17/v18 stride=15 and v20 stride=34)
     let cell_row_len = cfg.option_cell_stride();
+    let opt_enc_v20 = enc_v20
+        || (!options.is_empty() && opt_numbers_out.len() == options.len() * V::OPT_NUMBERS_V20);
+    let opt_num_stride = cfg.option_numbers_stride_v20(opt_enc_v20);
     for (i, opt) in options.iter().enumerate() {
         let w_sl = &mut opt_words_out[i * 3..(i + 1) * 3];
         let c_sl = &mut opt_cards_out[i * 5..(i + 1) * 5];
-        let n_sl = &mut opt_numbers_out[i * 15..(i + 1) * 15];
+        let n_full = &mut opt_numbers_out[i * opt_num_stride..(i + 1) * opt_num_stride];
         let cl_sl = &mut opt_cells_out[i * cell_row_len..(i + 1) * cell_row_len];
         encode_option_row(
             state,
             frame,
             opt,
             cfg.compact_option_cells,
+            opt_enc_v20,
             w_sl,
             c_sl,
-            n_sl,
+            &mut n_full[..V::OPTION_NUMBERS],
             cl_sl,
         );
+        if opt_enc_v20 {
+            write_build_option_v20(
+                state,
+                frame,
+                opt,
+                data,
+                &mut n_full[V::OPTION_NUMBERS..V::OPT_NUMBERS_V20],
+            );
+        }
         let s_sl = &mut opt_slots_out[i * 5..(i + 1) * 5];
         for j in 0..5 {
             s_sl[j] = slot_of[c_sl[j] as usize];
         }
+    }
+
+    if let Some(vg) = v20_global_out {
+        encode_v20_global(state, data, vg);
     }
 
     present_cnt
@@ -1707,12 +2233,27 @@ pub fn encode_batch(
     cfg: EncodeConfig,
     data: &GameData,
 ) -> EncodedBatch {
+    encode_batch_v20(items, cfg, false, data).base
+}
+
+/// Encode a batch of `(state, options)` pairs with opt-in `v20` additive suffix extensions.
+/// When `enc_v20 == false`, output is 100% bit-identical to `encode_batch` and `v20_global` is empty.
+pub fn encode_batch_v20(
+    items: &[(&GameState, &[ActionKey])],
+    mut cfg: EncodeConfig,
+    enc_v20: bool,
+    data: &GameData,
+) -> EncodedBatchV20 {
+    if enc_v20 {
+        cfg.v18_housing = true;
+    }
     let b = items.len();
     let n_scalars = cfg.total_scalars();
     let n_sets = cfg.n_set_slots();
-    let se_stride = cfg.set_extra_stride();
-    let map_dyn_len = cfg.max_seats * V::N_CELLS * cfg.cell_feature_stride();
+    let se_stride = cfg.set_extra_stride_v20(enc_v20);
+    let map_dyn_len = cfg.max_seats * V::N_CELLS * cfg.cell_feature_stride_v20(enc_v20);
     let cell_stride = cfg.option_cell_stride();
+    let opt_num_stride = cfg.option_numbers_stride_v20(enc_v20);
 
     let mut counts = Vec::with_capacity(b);
     let mut offsets = Vec::with_capacity(b);
@@ -1741,19 +2282,30 @@ pub fn encode_batch(
     let mut priv_scalars = vec![0.0f32; b * V::PRIV_SCALARS];
     let mut option_words = vec![0i16; total_options * 3];
     let mut option_cards = vec![0i16; total_options * 5];
-    let mut option_numbers = vec![0.0f32; total_options * 15];
+    let mut option_numbers = vec![0.0f32; total_options * opt_num_stride];
     let mut option_cells = vec![0u8; total_options * cell_stride];
     let mut option_slots = vec![0i16; total_options * 5];
+    let mut v20_global = if enc_v20 {
+        vec![0.0f32; b * V::V20_GLOBAL_DIM]
+    } else {
+        Vec::new()
+    };
 
     let pack_len = if b < 32 {
         let mut max_p = 1usize;
         for (bi, &(st, opts)) in items.iter().enumerate() {
             let off = offsets[bi];
             let n = opts.len();
-            let p = encode_one_into(
+            let vg_opt = if enc_v20 {
+                Some(&mut v20_global[bi * V::V20_GLOBAL_DIM..(bi + 1) * V::V20_GLOBAL_DIM])
+            } else {
+                None
+            };
+            let p = encode_one_into_v20(
                 st,
                 opts,
                 cfg,
+                enc_v20,
                 data,
                 &mut scalars[bi * n_scalars..(bi + 1) * n_scalars],
                 &mut context[bi * 2..(bi + 1) * 2],
@@ -1766,9 +2318,10 @@ pub fn encode_batch(
                 &mut priv_scalars[bi * V::PRIV_SCALARS..(bi + 1) * V::PRIV_SCALARS],
                 &mut option_words[off * 3..(off + n) * 3],
                 &mut option_cards[off * 5..(off + n) * 5],
-                &mut option_numbers[off * 15..(off + n) * 15],
+                &mut option_numbers[off * opt_num_stride..(off + n) * opt_num_stride],
                 &mut option_cells[off * cell_stride..(off + n) * cell_stride],
                 &mut option_slots[off * 5..(off + n) * 5],
+                vg_opt,
             );
             if p > max_p {
                 max_p = p;
@@ -1795,6 +2348,11 @@ pub fn encode_batch(
         let p_on = SendPtr(option_numbers.as_mut_ptr());
         let p_ol = SendPtr(option_cells.as_mut_ptr());
         let p_os = SendPtr(option_slots.as_mut_ptr());
+        let p_vg = SendPtr(if enc_v20 {
+            v20_global.as_mut_ptr()
+        } else {
+            std::ptr::null_mut()
+        });
 
         (0..b)
             .into_par_iter()
@@ -1806,12 +2364,21 @@ pub fn encode_batch(
                 unsafe {
                     let _ = (
                         &p_sc, &p_cx, &p_st, &p_se, &p_md, &p_mb, &p_ps, &p_pp, &p_pc, &p_ow,
-                        &p_oc, &p_on, &p_ol, &p_os,
+                        &p_oc, &p_on, &p_ol, &p_os, &p_vg,
                     );
-                    encode_one_into(
+                    let vg_opt = if enc_v20 {
+                        Some(std::slice::from_raw_parts_mut(
+                            p_vg.0.add(bi * V::V20_GLOBAL_DIM),
+                            V::V20_GLOBAL_DIM,
+                        ))
+                    } else {
+                        None
+                    };
+                    encode_one_into_v20(
                         st,
                         opts,
                         cfg,
+                        enc_v20,
                         data,
                         std::slice::from_raw_parts_mut(p_sc.0.add(bi * n_scalars), n_scalars),
                         std::slice::from_raw_parts_mut(p_cx.0.add(bi * 2), 2),
@@ -1839,39 +2406,47 @@ pub fn encode_batch(
                         ),
                         std::slice::from_raw_parts_mut(p_ow.0.add(off * 3), n * 3),
                         std::slice::from_raw_parts_mut(p_oc.0.add(off * 5), n * 5),
-                        std::slice::from_raw_parts_mut(p_on.0.add(off * 15), n * 15),
+                        std::slice::from_raw_parts_mut(
+                            p_on.0.add(off * opt_num_stride),
+                            n * opt_num_stride,
+                        ),
                         std::slice::from_raw_parts_mut(
                             p_ol.0.add(off * cell_stride),
                             n * cell_stride,
                         ),
                         std::slice::from_raw_parts_mut(p_os.0.add(off * 5), n * 5),
+                        vg_opt,
                     )
                 }
             })
             .reduce(|| 1usize, usize::max)
     };
 
-    EncodedBatch {
-        batch_size: b,
-        total_options,
-        config: cfg,
-        pack_len: pack_len.clamp(1, n_sets),
-        scalars,
-        context,
-        sets,
-        set_extras,
-        maps_dyn,
-        maps_bid,
-        priv_sets,
-        priv_positions,
-        priv_scalars,
-        option_words,
-        option_cards,
-        option_numbers,
-        option_cells,
-        option_slots,
-        counts,
-        owner,
+    EncodedBatchV20 {
+        base: EncodedBatch {
+            batch_size: b,
+            total_options,
+            config: cfg,
+            pack_len: pack_len.clamp(1, n_sets),
+            scalars,
+            context,
+            sets,
+            set_extras,
+            maps_dyn,
+            maps_bid,
+            priv_sets,
+            priv_positions,
+            priv_scalars,
+            option_words,
+            option_cards,
+            option_numbers,
+            option_cells,
+            option_slots,
+            counts,
+            owner,
+        },
+        enc_v20,
+        v20_global,
     }
 }
 /// Compute exact count of non-zero card-set tokens in `0..170` for a 2p state, matching `encode_one_into`.
@@ -2047,6 +2622,43 @@ pub fn encode_one_packed_into(
     priv_out: Option<(&mut [i16], &mut [f32], &mut [f32])>,
     options_out: Option<PackedOneOptions<'_>>,
 ) -> usize {
+    encode_one_packed_into_v20(
+        state,
+        pack_len,
+        cfg,
+        false,
+        data,
+        scalars_out,
+        context_out,
+        packed_card_ids_out,
+        packed_set_extras_out,
+        packed_slot_kind_out,
+        maps_dyn_out,
+        maps_bid_out,
+        priv_out,
+        options_out,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_one_packed_into_v20(
+    state: &GameState,
+    pack_len: usize,
+    cfg: EncodeConfig,
+    enc_v20: bool,
+    data: &GameData,
+    scalars_out: &mut [f32],
+    context_out: &mut [i16],
+    packed_card_ids_out: &mut [i16],
+    packed_set_extras_out: &mut [f32],
+    packed_slot_kind_out: &mut [u8],
+    maps_dyn_out: &mut [u8],
+    maps_bid_out: &mut [i16],
+    priv_out: Option<(&mut [i16], &mut [f32], &mut [f32])>,
+    options_out: Option<PackedOneOptions<'_>>,
+    v20_global_out: Option<&mut [f32]>,
+) -> usize {
     let frame = state
         .stack
         .last()
@@ -2189,7 +2801,8 @@ pub fn encode_one_packed_into(
     context_out[1] = parent_w;
 
     // 3. Pre-packed card tokens in exact ascending slice order (bit-exact with stable argsort!)
-    let se = cfg.set_extra_stride();
+    let use_v18 = cfg.v18_housing || enc_v20;
+    let se = cfg.set_extra_stride_v20(enc_v20);
     debug_assert_eq!(packed_card_ids_out.len(), pack_len);
     debug_assert_eq!(packed_slot_kind_out.len(), pack_len);
     debug_assert_eq!(packed_set_extras_out.len(), pack_len * se);
@@ -2248,7 +2861,7 @@ pub fn encode_one_packed_into(
             write_zoo_card_extras_row(
                 pl,
                 cid,
-                cfg.v18_housing,
+                use_v18,
                 data,
                 &mut packed_set_extras_out[p * se..(p + 1) * se],
             );
@@ -2273,6 +2886,7 @@ pub fn encode_one_packed_into(
                 packed_set_extras_out[p * se + 1] = f32::from(folder < reachable);
                 if let Some(owner) = state.display_mark_of(cid) {
                     packed_set_extras_out[p * se + 2] = f32::from(owner as usize == me_idx);
+                    // RT-66: preserve v18 native prefix bit-identity across enc_v20=false/true.
                     let rel = ((me_idx as i32) - (owner as i32)) % (N_PLAYERS as i32);
                     packed_set_extras_out[p * se + 3] = rel as f32;
                 }
@@ -2315,6 +2929,15 @@ pub fn encode_one_packed_into(
         packed_set_extras_out[p * se + 1] = n_opp as f32;
         packed_set_extras_out[p * se + 2] = n_blk as f32;
         packed_set_extras_out[p * se + 3] = total_slots.saturating_sub(n_taken) as f32;
+        if enc_v20 {
+            write_project_v20_tiers(
+                state,
+                cid,
+                me_idx,
+                data,
+                &mut packed_set_extras_out[p * se + V::SET_EXTRA_V18..p * se + V::SET_EXTRA_V20],
+            );
+        }
         p += 1;
     }
 
@@ -2406,7 +3029,7 @@ pub fn encode_one_packed_into(
 
     // 4. Compact maps
     maps_dyn_out.fill(0);
-    let cell_f = cfg.cell_feature_stride();
+    let cell_f = cfg.cell_feature_stride_v20(enc_v20);
     let cell_stride = V::N_CELLS * cell_f;
     write_map_dyn(me, data, cell_f, &mut maps_dyn_out[0..cell_stride]);
     write_map_dyn(
@@ -2456,6 +3079,7 @@ pub fn encode_one_packed_into(
     // 6. Option rows + remapped option_packed_slots + option_build_cat + owner
     if let Some(po) = options_out {
         let n = po.options.len();
+        let opt_num_stride = cfg.option_numbers_stride_v20(enc_v20);
         po.words.fill(0);
         po.cards.fill(0);
         po.numbers.fill(0.0);
@@ -2464,9 +3088,28 @@ pub fn encode_one_packed_into(
         for (i, opt) in po.options.iter().enumerate() {
             let w_sl = &mut po.words[i * 3..(i + 1) * 3];
             let c_sl = &mut po.cards[i * 5..(i + 1) * 5];
-            let n_sl = &mut po.numbers[i * 15..(i + 1) * 15];
+            let n_full = &mut po.numbers[i * opt_num_stride..(i + 1) * opt_num_stride];
             let cl_sl = &mut po.cell_ids[i * cell_row_len..(i + 1) * cell_row_len];
-            encode_option_row(state, frame, opt, true, w_sl, c_sl, n_sl, cl_sl);
+            encode_option_row(
+                state,
+                frame,
+                opt,
+                true,
+                enc_v20,
+                w_sl,
+                c_sl,
+                &mut n_full[..V::OPTION_NUMBERS],
+                cl_sl,
+            );
+            if enc_v20 {
+                write_build_option_v20(
+                    state,
+                    frame,
+                    opt,
+                    data,
+                    &mut n_full[V::OPTION_NUMBERS..V::OPT_NUMBERS_V20],
+                );
+            }
             let s_sl = &mut po.packed_slots[i * 5..(i + 1) * 5];
             for j in 0..5 {
                 s_sl[j] = slot_of[c_sl[j] as usize];
@@ -2474,6 +3117,10 @@ pub fn encode_one_packed_into(
             po.build_cat[i] = option_build_cat(opt);
         }
         debug_assert_eq!(po.build_cat.len(), n);
+    }
+
+    if let Some(vg) = v20_global_out {
+        encode_v20_global(state, data, vg);
     }
 
     p
@@ -2487,8 +3134,26 @@ pub fn encode_batch_packed_into(
     cfg: EncodeConfig,
     data: &GameData,
     state_bufs: &mut PackedStateBuffers<'_>,
-    mut opt_bufs: Option<&mut PackedOptionBuffers<'_>>,
+    opt_bufs: Option<&mut PackedOptionBuffers<'_>>,
 ) -> Result<PackedEncodeResult, String> {
+    encode_batch_packed_v20_into(items, cfg, false, data, state_bufs, opt_bufs, None)
+}
+
+/// Zero-copy parallel packed batch encoder with opt-in `v20` additive suffix extensions.
+/// When `enc_v20 == false`, bit-identical to `encode_batch_packed_into`.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_batch_packed_v20_into(
+    items: &[(&GameState, &[ActionKey])],
+    mut cfg: EncodeConfig,
+    enc_v20: bool,
+    data: &GameData,
+    state_bufs: &mut PackedStateBuffers<'_>,
+    mut opt_bufs: Option<&mut PackedOptionBuffers<'_>>,
+    mut v20_global_out: Option<&mut [f32]>,
+) -> Result<PackedEncodeResult, String> {
+    if enc_v20 {
+        cfg.v18_housing = true;
+    }
     let b = items.len();
     if b == 0 {
         return Ok(PackedEncodeResult {
@@ -2498,8 +3163,9 @@ pub fn encode_batch_packed_into(
         });
     }
     let n_scalars = cfg.total_scalars();
-    let se_stride = cfg.set_extra_stride();
-    let map_dyn_len = cfg.max_seats * V::N_CELLS * cfg.cell_feature_stride();
+    let se_stride = cfg.set_extra_stride_v20(enc_v20);
+    let map_dyn_len = cfg.max_seats * V::N_CELLS * cfg.cell_feature_stride_v20(enc_v20);
+    let opt_num_stride = cfg.option_numbers_stride_v20(enc_v20);
     let need_opts = opt_bufs.is_some();
 
     let mut offsets = Vec::with_capacity(if need_opts { b } else { 0 });
@@ -2626,10 +3292,10 @@ pub fn encode_batch_packed_into(
                 ob.option_cards.len() / 5
             ));
         }
-        if ob.option_numbers.len() < total_options * 15 {
+        if ob.option_numbers.len() < total_options * opt_num_stride {
             return Err(format!(
                 "option buffer overflow: M={total_options} > max_options={}",
-                ob.option_numbers.len() / 15
+                ob.option_numbers.len() / opt_num_stride
             ));
         }
         if ob.option_cell_ids.len() < total_options * V::MAX_OPTION_CELLS {
@@ -2687,6 +3353,23 @@ pub fn encode_batch_packed_into(
             .as_mut()
             .map_or(std::ptr::null_mut(), |s| s.as_mut_ptr()),
     );
+    let write_v20_global = if let Some(ref vg) = v20_global_out {
+        if vg.len() < b * V::V20_GLOBAL_DIM {
+            return Err(format!(
+                "buffer 'v20_global' too small: len={} < needed={}",
+                vg.len(),
+                b * V::V20_GLOBAL_DIM
+            ));
+        }
+        enc_v20
+    } else {
+        false
+    };
+    let p_vg = SendPtr(
+        v20_global_out
+            .as_mut()
+            .map_or(std::ptr::null_mut(), |s| s.as_mut_ptr()),
+    );
 
     let (p_ow, p_oc, p_on, p_ol, p_os, p_obc, p_own) = match opt_bufs.as_mut() {
         Some(ob) => (
@@ -2714,8 +3397,8 @@ pub fn encode_batch_packed_into(
         // SAFETY: Every `bi in 0..b` writes strictly disjoint non-overlapping sub-slices.
         unsafe {
             let _ = (
-                &p_sc, &p_cx, &p_pcid, &p_pse, &p_psk, &p_md, &p_mb, &p_ps, &p_pp, &p_pc, &p_ow,
-                &p_oc, &p_on, &p_ol, &p_os, &p_obc, &p_own,
+                &p_sc, &p_cx, &p_pcid, &p_pse, &p_psk, &p_md, &p_mb, &p_ps, &p_pp, &p_pc, &p_vg,
+                &p_ow, &p_oc, &p_on, &p_ol, &p_os, &p_obc, &p_own,
             );
             let priv_tuple = if write_priv {
                 Some((
@@ -2737,7 +3420,10 @@ pub fn encode_batch_packed_into(
                     options: opts,
                     words: std::slice::from_raw_parts_mut(p_ow.0.add(off * 3), n * 3),
                     cards: std::slice::from_raw_parts_mut(p_oc.0.add(off * 5), n * 5),
-                    numbers: std::slice::from_raw_parts_mut(p_on.0.add(off * 15), n * 15),
+                    numbers: std::slice::from_raw_parts_mut(
+                        p_on.0.add(off * opt_num_stride),
+                        n * opt_num_stride,
+                    ),
                     cell_ids: std::slice::from_raw_parts_mut(
                         p_ol.0.add(off * V::MAX_OPTION_CELLS),
                         n * V::MAX_OPTION_CELLS,
@@ -2749,10 +3435,19 @@ pub fn encode_batch_packed_into(
             } else {
                 None
             };
-            encode_one_packed_into(
+            let vg_opt = if write_v20_global {
+                Some(std::slice::from_raw_parts_mut(
+                    p_vg.0.add(bi * V::V20_GLOBAL_DIM),
+                    V::V20_GLOBAL_DIM,
+                ))
+            } else {
+                None
+            };
+            encode_one_packed_into_v20(
                 st,
                 pack_len,
                 cfg,
+                enc_v20,
                 data,
                 std::slice::from_raw_parts_mut(p_sc.0.add(bi * n_scalars), n_scalars),
                 std::slice::from_raw_parts_mut(p_cx.0.add(bi * 2), 2),
@@ -2766,6 +3461,7 @@ pub fn encode_batch_packed_into(
                 std::slice::from_raw_parts_mut(p_mb.0.add(bi * cfg.max_seats), cfg.max_seats),
                 priv_tuple,
                 opt_tuple,
+                vg_opt,
             );
         }
     };

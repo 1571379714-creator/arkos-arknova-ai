@@ -1,32 +1,51 @@
-//! Zero-overhead `CRN-RGSC` Prioritized Regret Buffer (PRB) for `PpoVecEnv`.
+//! Zero-overhead `TTL = 1` Single-Trajectory Turn-Stratified RGSC Prioritized Regret Buffer (PRB)
+//! for `PpoVecEnv`.
 //!
-//! Design guarantees (Red-Team `#267` + `#286`):
+//! Design guarantees (Red-Team `#267`, `#286`, and `RT-02` remediation):
 //! 1. **Deterministic Action-Step Filtering**: ONLY admits transitions from strategic actor decision
 //!    frames (`Turn` excluding `Cards`, `ActBuild`, `ActAnimals`, `ActSponsors`, `ActAssociation`,
 //!    `Upgrade`, `UpgradeOrWorker`) where `deck.len()`, `final_deck.len()`, `display`, AND `rng`
 //!    are 100% unchanged across the step — strictly excluding card draw / display refill / shuffle /
 //!    random pilfer luck noise!
-//! 2. **Strict `TTL = 1` Single-Pop Deletion**: Every sampled restart state is popped via
-//!    `swap_remove` (never replayed twice) and immediately re-determinized via
-//!    `determinize::determinize` before starting the episode.
-//! 3. **Bounded RAM & `O(1)` Amortized Throughput**: Fixed capacity (`max_buf`, default `16384`,
-//!    `<= ~200 MB` RAM) with `O(1)` 8-way tournament eviction when full and `O(1)` 16-way
-//!    priority-weighted sampling on pop.
+//! 2. **Full `PublicHistoryTracker` + `PublicKnowledgeTracker` Preservation (`RT-64`)**: Every
+//!    `RgscEntry` stores the exact pre-decision `PublicHistoryTracker` and per-seat
+//!    `PublicKnowledgeTracker` alongside `GameState`, and RGSC restarts re-determinize via
+//!    `constrained_determinize_v2` so hidden cards stay 100% physically consistent with public
+//!    history and observed public deductions (ZERO causal decoupling!).
+//! 3. **2D `(Turn-Stratum, MapId)` Stratified Capacity & Sampling (`RT-70`)**:
+//!    Partitions `[min_turn..=max_turn]` into `K = 4` turn strata AND partitions each turn stratum
+//!    by `MapId` (`0..25`) with fair per-map quotas. Neither late-turn TD^2 spikes (`T=27..30`)
+//!    nor fast high-variance maps (`PlanA`) can crowd out midgame strata or slow maps (`Plan13`).
+//!    `pop_prioritized` selects uniformly among non-empty turn strata, then uniformly among
+//!    non-empty maps within that stratum, then samples by `(priority + 1e-6)^0.6` within the cell.
+//! 4. **Strict `TTL = 1` Single-Pop Deletion**: Every sampled restart state is permanently popped
+//!    via `swap_remove` (never replayed twice) and immediately re-determinized via
+//!    `determinize::constrained_determinize_v2` before continuing a single trajectory.
 
-use arknova_core::ids::{ActionKind, CardId};
+use arknova_core::ids::{ActionKind, CardId, MapId, N_PLAYERS};
+use arknova_core::public_events::PublicKnowledgeTracker;
+use arknova_core::public_history::PublicHistoryTracker;
 use arknova_core::rng::GameRng;
 use arknova_core::state::{ActionKey, Frame, GameState};
 use arknova_core::tables as T;
 
-/// One snapshot stored inside the Prioritized Regret Buffer.
+/// Number of equal-capacity turn strata partitioning `[min_turn..=max_turn]`.
+pub const RGSC_NUM_STRATA: usize = 4;
+
+/// Number of map buckets per turn stratum (`MapId::COUNT = 25`).
+pub const RGSC_NUM_MAPS: usize = MapId::COUNT;
+
+/// One snapshot stored inside the 2D `(turn_stratum, map_id)` Prioritized Regret Buffer.
 #[derive(Clone)]
 pub struct RgscEntry {
     pub priority: f32,
     pub turn: u16,
     pub state: GameState,
+    pub history: PublicHistoryTracker,
+    pub knowledge: [PublicKnowledgeTracker; N_PLAYERS],
 }
 
-/// Cumulative & live `CRN-RGSC` statistics exposed via `PpoVecEnv::rgsc_stats()`.
+/// Cumulative & live Turn-Stratified RGSC statistics exposed via `PpoVecEnv::rgsc_stats()`.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct RgscStats {
     pub enabled: bool,
@@ -94,35 +113,87 @@ pub fn rng_uniform_f32(rng: &mut GameRng) -> f32 {
     (rng.randrange(1 << 24) as f32) * SCALE
 }
 
-/// Bounded `O(1)` Prioritized Regret Buffer with strict `TTL = 1` single-pop eviction.
+/// Bounded `O(1)` 2D `(turn_stratum, map_id)` Prioritized Regret Buffer with strict `TTL = 1`.
 pub struct RgscBuffer {
     max_buf: usize,
-    entries: Vec<RgscEntry>,
+    min_turn: u16,
+    max_turn: u16,
+    n_strata: usize,
+    stratum_caps: [usize; RGSC_NUM_STRATA],
+    stratum_lens: [usize; RGSC_NUM_STRATA],
+    strata: [[Vec<RgscEntry>; RGSC_NUM_MAPS]; RGSC_NUM_STRATA],
+    total_len: usize,
     priority_sum: f64,
     pushed: u64,
     popped: u64,
+    map_cursor: usize,
 }
 
 impl RgscBuffer {
     pub fn new(max_buf: usize) -> Self {
+        Self::new_stratified(max_buf, 12, 30)
+    }
+
+    pub fn new_stratified(max_buf: usize, min_turn: u16, max_turn: u16) -> Self {
         let cap = max_buf.max(1);
+        let eff_max = max_turn.max(min_turn);
+        let span = (eff_max - min_turn) as usize + 1;
+        let n_strata = if cap >= RGSC_NUM_STRATA && span >= RGSC_NUM_STRATA {
+            RGSC_NUM_STRATA
+        } else {
+            1
+        };
+        let mut stratum_caps = [0usize; RGSC_NUM_STRATA];
+        let base_cap = cap / n_strata;
+        let rem = cap % n_strata;
+        for (i, c) in stratum_caps.iter_mut().take(n_strata).enumerate() {
+            *c = base_cap + usize::from(i < rem);
+        }
         Self {
             max_buf: cap,
-            entries: Vec::new(),
+            min_turn,
+            max_turn: eff_max,
+            n_strata,
+            stratum_caps,
+            stratum_lens: [0usize; RGSC_NUM_STRATA],
+            strata: std::array::from_fn(|_| std::array::from_fn(|_| Vec::new())),
+            total_len: 0,
             priority_sum: 0.0,
             pushed: 0,
             popped: 0,
+            map_cursor: 0,
         }
     }
 
     #[inline]
+    fn stratum_of(&self, turn: u16) -> usize {
+        if self.n_strata <= 1 || self.max_turn <= self.min_turn {
+            return 0;
+        }
+        let clamped = turn.clamp(self.min_turn, self.max_turn);
+        let span = (self.max_turn - self.min_turn) as usize + 1;
+        let offset = (clamped - self.min_turn) as usize;
+        ((offset * self.n_strata) / span).min(self.n_strata - 1)
+    }
+
+    #[inline]
+    fn map_bucket_of(state: &GameState) -> usize {
+        (state.seat_maps[0] as usize).min(RGSC_NUM_MAPS - 1)
+    }
+
+    #[inline]
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.total_len
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.total_len == 0
+    }
+
+    #[inline]
+    pub fn stratum_lens(&self) -> [usize; RGSC_NUM_STRATA] {
+        self.stratum_lens
     }
 
     #[inline]
@@ -142,55 +213,163 @@ impl RgscBuffer {
 
     #[inline]
     pub fn mean_priority(&self) -> f64 {
-        if self.entries.is_empty() {
+        if self.total_len == 0 {
             0.0
         } else {
-            (self.priority_sum / self.entries.len() as f64).max(0.0)
+            (self.priority_sum / self.total_len as f64).max(0.0)
         }
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        for s in &mut self.strata {
+            for b in s.iter_mut() {
+                b.clear();
+            }
+        }
+        self.stratum_lens = [0usize; RGSC_NUM_STRATA];
+        self.total_len = 0;
         self.priority_sum = 0.0;
     }
 
-    /// Push a pre-decision `GameState` with `priority = td_drop`.
-    /// When full, performs `O(1)` 8-way tournament eviction of the lowest-priority entry iff
-    /// `priority > victim.priority`. Returns `true` if admitted.
-    pub fn push(&mut self, priority: f32, turn: u16, state: GameState, rng: &mut GameRng) -> bool {
-        if !priority.is_finite() || priority < 0.0 {
-            return false;
-        }
-        let p = priority;
-        if self.entries.len() < self.max_buf {
-            self.entries.push(RgscEntry {
-                priority: p,
-                turn,
-                state,
-            });
-            self.priority_sum += p as f64;
-            self.pushed += 1;
-            return true;
-        }
-        // Full: sample K=8 slots and evict the lowest-priority victim if strictly beaten
-        let n = self.entries.len();
+    #[inline]
+    fn pick_min_priority_victim(bucket: &[RgscEntry], rng: &mut GameRng) -> (usize, f32) {
+        let n = bucket.len();
         let mut victim_idx = rng.randrange(n);
-        let mut victim_p = self.entries[victim_idx].priority;
+        let mut victim_p = bucket[victim_idx].priority;
         for _ in 1..8 {
             let idx = rng.randrange(n);
-            let ep = self.entries[idx].priority;
+            let ep = bucket[idx].priority;
             if ep < victim_p {
                 victim_p = ep;
                 victim_idx = idx;
             }
         }
-        if p > victim_p {
-            self.priority_sum = (self.priority_sum - victim_p as f64 + p as f64).max(0.0);
-            self.entries[victim_idx] = RgscEntry {
+        (victim_idx, victim_p)
+    }
+
+    /// Push a pre-decision `(GameState, PublicHistoryTracker, [PublicKnowledgeTracker; N_PLAYERS])`
+    /// with `priority = td_drop` into its 2D `(turn_stratum, map_id)` cell.
+    /// Guarantees fair per-map quota within every turn stratum so neither late-turn spikes nor
+    /// fast high-variance maps (`PlanA`) can starve midgame strata or slow maps (`Plan13`).
+    pub fn push(
+        &mut self,
+        priority: f32,
+        turn: u16,
+        state: GameState,
+        history: PublicHistoryTracker,
+        knowledge: [PublicKnowledgeTracker; N_PLAYERS],
+        rng: &mut GameRng,
+    ) -> bool {
+        if !priority.is_finite() || priority < 0.0 {
+            return false;
+        }
+        let p = priority;
+        let s_idx = self.stratum_of(turn);
+        let m_idx = Self::map_bucket_of(&state);
+        let s_cap = self.stratum_caps[s_idx];
+        let s_len = self.stratum_lens[s_idx];
+        let cells = &mut self.strata[s_idx];
+
+        let mut active_maps = 0usize;
+        let mut max_m = 0usize;
+        let mut max_m_len = 0usize;
+        for (mi, b) in cells.iter().enumerate() {
+            if !b.is_empty() {
+                active_maps += 1;
+                if b.len() > max_m_len {
+                    max_m_len = b.len();
+                    max_m = mi;
+                }
+            }
+        }
+        let k_maps = active_maps + usize::from(cells[m_idx].is_empty());
+        let fair_cap = (s_cap / k_maps.max(1)).max(1);
+
+        if cells[m_idx].len() < fair_cap && s_len < s_cap {
+            cells[m_idx].push(RgscEntry {
                 priority: p,
                 turn,
                 state,
-            };
+                history,
+                knowledge,
+            });
+            self.stratum_lens[s_idx] += 1;
+            self.total_len += 1;
+            self.priority_sum += p as f64;
+            self.pushed += 1;
+            return true;
+        }
+
+        if cells[m_idx].len() < fair_cap && max_m_len > fair_cap {
+            // Rebalance quota: evict lowest-priority entry from the most over-represented map
+            // so newly arriving / slower maps always claim their fair share in this turn stratum.
+            let (v_idx, v_p) = Self::pick_min_priority_victim(&cells[max_m], rng);
+            let _ = cells[max_m].swap_remove(v_idx);
+            self.priority_sum = (self.priority_sum - v_p as f64 + p as f64).max(0.0);
+            cells[m_idx].push(RgscEntry {
+                priority: p,
+                turn,
+                state,
+                history,
+                knowledge,
+            });
+            self.pushed += 1;
+            return true;
+        }
+
+        if !cells[m_idx].is_empty() {
+            // Map cell at or above fair quota: 8-way tournament eviction strictly within this map cell.
+            let (v_idx, v_p) = Self::pick_min_priority_victim(&cells[m_idx], rng);
+            if p > v_p {
+                self.priority_sum = (self.priority_sum - v_p as f64 + p as f64).max(0.0);
+                cells[m_idx][v_idx] = RgscEntry {
+                    priority: p,
+                    turn,
+                    state,
+                    history,
+                    knowledge,
+                };
+                self.pushed += 1;
+                return true;
+            }
+            return false;
+        }
+
+        // Degenerate tiny-capacity case (`s_cap < k_maps`): evict lowest-priority entry across stratum if beaten.
+        let mut non_empty = [0usize; RGSC_NUM_MAPS];
+        let mut n_ne = 0usize;
+        for (mi, b) in cells.iter().enumerate() {
+            if !b.is_empty() {
+                non_empty[n_ne] = mi;
+                n_ne += 1;
+            }
+        }
+        if n_ne == 0 {
+            return false;
+        }
+        let mut best_m = non_empty[rng.randrange(n_ne)];
+        let mut best_idx = rng.randrange(cells[best_m].len());
+        let mut best_p = cells[best_m][best_idx].priority;
+        for _ in 1..8 {
+            let cm = non_empty[rng.randrange(n_ne)];
+            let ci = rng.randrange(cells[cm].len());
+            let cp = cells[cm][ci].priority;
+            if cp < best_p {
+                best_m = cm;
+                best_idx = ci;
+                best_p = cp;
+            }
+        }
+        if p > best_p {
+            let _ = cells[best_m].swap_remove(best_idx);
+            self.priority_sum = (self.priority_sum - best_p as f64 + p as f64).max(0.0);
+            cells[m_idx].push(RgscEntry {
+                priority: p,
+                turn,
+                state,
+                history,
+                knowledge,
+            });
             self.pushed += 1;
             true
         } else {
@@ -198,13 +377,41 @@ impl RgscBuffer {
         }
     }
 
-    /// Sample and PERMANENTLY REMOVE (`TTL = 1`) one entry weighted by `(priority + 1e-6)^0.6`
-    /// over a 16-candidate `O(1)` tournament pool (or all entries when `len <= 16`).
+    /// Sample and PERMANENTLY REMOVE (`TTL = 1`) one entry:
+    /// 1. Round-robin across all non-empty maps (`RT-70`, guarantees exact 1/M low-discrepancy
+    ///    map quota with zero fast-map bias and zero binomial variance);
+    /// 2. Select uniformly across all non-empty turn strata for that map (`0..n_strata`);
+    /// 3. Weight candidates within that `(turn_stratum, map_id)` cell by `(priority + 1e-6)^0.6`.
     pub fn pop_prioritized(&mut self, rng: &mut GameRng) -> Option<RgscEntry> {
-        let n = self.entries.len();
-        if n == 0 {
+        if self.total_len == 0 {
             return None;
         }
+        let start = self.map_cursor % RGSC_NUM_MAPS;
+        let mut chosen_m = None;
+        for off in 0..RGSC_NUM_MAPS {
+            let mi = (start + off) % RGSC_NUM_MAPS;
+            if (0..self.n_strata).any(|si| !self.strata[si][mi].is_empty()) {
+                chosen_m = Some(mi);
+                self.map_cursor = (mi + 1) % RGSC_NUM_MAPS;
+                break;
+            }
+        }
+        let m_idx = chosen_m?;
+
+        let mut non_empty_s = [0usize; RGSC_NUM_STRATA];
+        let mut n_ne_s = 0usize;
+        for (si, row) in self.strata.iter().enumerate().take(self.n_strata) {
+            if !row[m_idx].is_empty() {
+                non_empty_s[n_ne_s] = si;
+                n_ne_s += 1;
+            }
+        }
+        if n_ne_s == 0 {
+            return None;
+        }
+        let s_idx = non_empty_s[rng.randrange(n_ne_s)];
+        let bucket = &mut self.strata[s_idx][m_idx];
+        let n = bucket.len();
         let chosen = if n == 1 {
             0
         } else {
@@ -217,7 +424,7 @@ impl RgscBuffer {
                     idxs.iter_mut().zip(weights.iter_mut()).take(n).enumerate()
                 {
                     *idx_slot = i;
-                    let w = ((self.entries[i].priority as f64).max(0.0) + 1e-6).powf(0.6);
+                    let w = ((bucket[i].priority as f64).max(0.0) + 1e-6).powf(0.6);
                     *w_slot = w;
                     wsum += w;
                 }
@@ -225,7 +432,7 @@ impl RgscBuffer {
                 for (idx_slot, w_slot) in idxs.iter_mut().zip(weights.iter_mut()).take(k) {
                     let idx = rng.randrange(n);
                     *idx_slot = idx;
-                    let w = ((self.entries[idx].priority as f64).max(0.0) + 1e-6).powf(0.6);
+                    let w = ((bucket[idx].priority as f64).max(0.0) + 1e-6).powf(0.6);
                     *w_slot = w;
                     wsum += w;
                 }
@@ -242,9 +449,11 @@ impl RgscBuffer {
             }
             pick
         };
-        let entry = self.entries.swap_remove(chosen);
+        let entry = bucket.swap_remove(chosen);
+        self.stratum_lens[s_idx] -= 1;
+        self.total_len -= 1;
         self.priority_sum = (self.priority_sum - entry.priority as f64).max(0.0);
-        if self.entries.is_empty() {
+        if self.total_len == 0 {
             self.priority_sum = 0.0;
         }
         self.popped += 1;
@@ -259,27 +468,44 @@ mod tests {
     use arknova_core::engine;
     use arknova_core::ids::MapId;
 
+    fn dummy_knowledge() -> [PublicKnowledgeTracker; N_PLAYERS] {
+        [
+            PublicKnowledgeTracker::new_for_players(0, N_PLAYERS as u8),
+            PublicKnowledgeTracker::new_for_players(1, N_PLAYERS as u8),
+        ]
+    }
+
     #[test]
     fn rgsc_buffer_ttl1_and_bounded_priority_eviction() {
         let gd = game_data();
         let base = engine::new_game_with_map(20269921, MapId::Map0, gd, false);
+        let hist = PublicHistoryTracker::new();
+        let know = dummy_knowledge();
         let mut rng = GameRng::fast(42);
-        let mut buf = RgscBuffer::new(4);
+        let mut buf = RgscBuffer::new_stratified(4, 12, 30);
         assert!(buf.is_empty());
 
-        // Fill capacity=4 with low priorities
-        for i in 0..4u16 {
-            assert!(buf.push(0.05 + 0.01 * i as f32, 12 + i, base.clone(), &mut rng));
+        // Fill 1 entry into each of the 4 turn strata across [12..=30]
+        let init_turns = [13u16, 18, 23, 28];
+        for (i, &t) in init_turns.iter().enumerate() {
+            assert!(buf.push(
+                0.05 + 0.01 * i as f32,
+                t,
+                base.clone(),
+                hist.clone(),
+                know.clone(),
+                &mut rng
+            ));
         }
         assert_eq!(buf.len(), 4);
         assert_eq!(buf.pushed(), 4);
 
-        // Higher-priority entry evicts a lower-priority entry while keeping len == max_buf
-        assert!(buf.push(0.90, 22, base.clone(), &mut rng));
+        // Higher-priority entry in stratum 2 (turn 22) evicts stratum 2 while keeping len == max_buf
+        assert!(buf.push(0.90, 22, base.clone(), hist.clone(), know.clone(), &mut rng));
         assert_eq!(buf.len(), 4);
         assert_eq!(buf.pushed(), 5);
-        // Very low priority below all entries is rejected
-        assert!(!buf.push(0.001, 15, base.clone(), &mut rng));
+        // Very low priority below stratum 0 entry is rejected
+        assert!(!buf.push(0.001, 15, base.clone(), hist.clone(), know.clone(), &mut rng));
         assert_eq!(buf.len(), 4);
 
         // Strict TTL=1: exactly 4 pops drain the buffer completely (never replayed!)
@@ -292,6 +518,119 @@ mod tests {
         assert!(buf.is_empty());
         assert_eq!(buf.popped(), 4);
         assert!(buf.pop_prioritized(&mut rng).is_none());
+    }
+
+    #[test]
+    fn rgsc_turn_stratified_resists_late_turn_crowding_out() {
+        let gd = game_data();
+        let base = engine::new_game_with_map(20269923, MapId::Map0, gd, false);
+        let hist = PublicHistoryTracker::new();
+        let know = dummy_knowledge();
+        let mut rng = GameRng::fast(77);
+        let mut buf = RgscBuffer::new_stratified(256, 12, 30);
+
+        // Flood with 2,000 entries where endgame T=27..30 have 50x higher priority than midgame T=12..25
+        for i in 0..2000u32 {
+            let turn = 12 + (i % 19) as u16;
+            let prio = if turn >= 27 { 5.0 } else { 0.10 };
+            buf.push(prio, turn, base.clone(), hist.clone(), know.clone(), &mut rng);
+        }
+        assert_eq!(buf.len(), 256);
+        // Every stratum MUST retain full 64-entry quota (late turns CANNOT crowd out midgame!)
+        assert_eq!(buf.stratum_lens(), [64, 64, 64, 64]);
+
+        let mut sum_t = 0u64;
+        let mut midgame_cnt = 0usize;
+        let n_pop = 160usize;
+        for _ in 0..n_pop {
+            let e = buf.pop_prioritized(&mut rng).expect("non-empty");
+            sum_t += e.turn as u64;
+            if e.turn <= 25 {
+                midgame_cnt += 1;
+            }
+        }
+        let mean_t = sum_t as f64 / n_pop as f64;
+        assert!(
+            (18.0..=23.5).contains(&mean_t),
+            "stratified mean_turn must stay midgame-centered (~21), got {mean_t:.2}"
+        );
+        assert!(
+            midgame_cnt >= 90,
+            "midgame turns (T<=25) must represent majority of pops, got {midgame_cnt}/{n_pop}"
+        );
+    }
+
+    #[test]
+    fn rgsc_2d_turn_and_map_stratified_eliminates_fast_map_bias_rt70() {
+        let gd = game_data();
+        let mut map_states: Vec<GameState> = Vec::with_capacity(MapId::COUNT);
+        for mi in 0..MapId::COUNT {
+            let map_id = MapId::ALL_25[mi];
+            map_states.push(engine::new_game_with_map(20269930 + mi as u64, map_id, gd, false));
+        }
+        let hist = PublicHistoryTracker::new();
+        let know = dummy_knowledge();
+        let mut rng = GameRng::fast(202670);
+        let mut buf = RgscBuffer::new_stratified(4000, 12, 30);
+
+        // Simulate realistic 25-map steady-state with extreme skew:
+        // PlanA arrives 4x more often AND with 10x higher TD priority than slow Plan13!
+        let mut wave_seq = 0usize;
+        let mut push_wave = |buf: &mut RgscBuffer, rng: &mut GameRng, n_waves: usize| {
+            for _ in 0..n_waves {
+                let w = wave_seq;
+                wave_seq += 1;
+                for (mi, ms) in map_states.iter().enumerate().take(MapId::COUNT) {
+                    let map_id = MapId::ALL_25[mi];
+                    let reps = if map_id == MapId::PlanA {
+                        4
+                    } else if map_id == MapId::Plan13 {
+                        1
+                    } else {
+                        2
+                    };
+                    let prio = if map_id == MapId::PlanA {
+                        5.0
+                    } else if map_id == MapId::Plan13 {
+                        0.5
+                    } else {
+                        1.0
+                    };
+                    for r in 0..reps {
+                        let turn = 12 + ((w * 7 + mi * 3 + r * 5) % 19) as u16;
+                        buf.push(
+                            prio,
+                            turn,
+                            ms.clone(),
+                            hist.clone(),
+                            know.clone(),
+                            rng,
+                        );
+                    }
+                }
+            }
+        };
+
+        // Warm up buffer (every map populates all 4 turn strata)
+        push_wave(&mut buf, &mut rng, 16);
+        // Steady-state pop & refill across 10,000 pops (refill every 10 pops -> >=1 push per map per 10 pops vs 0.4 pops!)
+        let mut pop_counts = [0usize; MapId::COUNT];
+        for step in 0..10_000usize {
+            if step % 10 == 0 {
+                push_wave(&mut buf, &mut rng, 1);
+            }
+            let e = buf.pop_prioritized(&mut rng).expect("non-empty steady-state buffer");
+            pop_counts[e.state.seat_maps[0] as usize] += 1;
+        }
+        let min_c = *pop_counts.iter().min().unwrap();
+        let max_c = *pop_counts.iter().max().unwrap();
+        let ratio = (max_c as f64) / (min_c.max(1) as f64);
+        assert!(
+            ratio < 1.15,
+            "RT-70 2D (turn, map) RGSC pop max/min ratio must be < 1.15x, got {ratio:.3}x (min={min_c}, max={max_c}, planA={}, plan13={})",
+            pop_counts[MapId::PlanA as usize],
+            pop_counts[MapId::Plan13 as usize],
+        );
     }
 
     #[test]

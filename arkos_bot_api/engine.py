@@ -78,7 +78,7 @@ _V43_COMMON: dict[str, Any] = {
     "traj_val_weight2": 0.0,
     "verify_t_thresh": 2.2,
     "verify_stage3_t_thresh": 1.9,
-    "terminal_anchor_mode": 1,
+    "terminal_anchor_mode": 0,
     "soft_term_anchor_turns": 2,
     "dynamic_score_center": True,
     "score_center_scale": 20.0,
@@ -245,7 +245,8 @@ _V20_BELIEF_FLAGS: dict[str, Any] = {
     "use_learned_belief": True,
     "belief_final_temp": 0.80,
     "belief_final_min_turn": 10,
-    "belief_hand_beta": 0.35,
+    "belief_hand_mode": "off",
+    "belief_hand_beta": 0.0,
     "s2_adaptive_worlds": False,
 }
 
@@ -358,7 +359,8 @@ class ArkosEngine:
         rs_pkg_dir: Optional[str] = None,
         rs_repo_dir: Optional[str] = None,
         default_preset: str = "high",
-        disable_belief: bool = False,
+        disable_belief: bool = True,
+        enable_belief: bool = False,
     ) -> None:
         self._lock = threading.Lock()
         self.model_name = str(model)
@@ -453,7 +455,9 @@ class ArkosEngine:
             getattr(self.net, "use_obs_value", False) and getattr(self.net, "obs_value_trunk", None) is not None
         )
         self.has_obs_belief = bool(
-            self.engine_family == "v20" and getattr(self.net, "use_obs_belief", False) and (not disable_belief)
+            self.engine_family == "v20"
+            and getattr(self.net, "use_obs_belief", False)
+            and (bool(enable_belief) or (not disable_belief))
         )
         self.has_macro_search = hasattr(arknova_rs, "MacroSearcher")
         self.use_packed = bool(self.has_macro_search and hasattr(arknova_rs.MacroSearcher, "next_batch_into"))

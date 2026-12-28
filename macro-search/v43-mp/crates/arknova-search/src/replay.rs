@@ -42,6 +42,7 @@ pub fn encode_sample_refs(
         compact_option_cells: true,
         omit_option_effects: true,
         v18_housing,
+        euclid_rel_seat: false,
     };
     let items: Vec<(&GameState, &[ActionKey])> = samples
         .iter()

@@ -40,7 +40,7 @@ from torch.nn import functional as F
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str((Path(__file__).resolve().parents[3] / "oracle" / "python-marine-draft")),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/research/python-marine-draft-20261114",
     )
 )
 if str(ORACLE_ROOT) not in sys.path:
@@ -154,8 +154,17 @@ class _TransientCompiledCache:
         return _TransientCompiledCache()
 
 
-def compute_feature_hash(encoder_version: int, max_seats: int) -> str:
-    """Deterministic schema hash rejecting silent column-shift / version mismatches."""
+def compute_feature_hash(
+    encoder_version: int,
+    max_seats: int,
+    *,
+    enc_v20: bool = False,
+    use_v20_public_history: bool = False,
+) -> str:
+    """Deterministic schema hash rejecting silent column-shift / version / v20 stride mismatches.
+
+    Bit-identical to legacy v17/v18 hashes when `enc_v20=False` and `use_v20_public_history=False`.
+    """
     size = encode.sizes(max_seats=max_seats)
     set_extra_dim = size["set_extra"] + (5 if encoder_version >= 18 else 0)
     dyn_cell_dim = encode.CELL_FEATURES + (2 if encoder_version >= 18 else 0)
@@ -166,6 +175,16 @@ def compute_feature_hash(encoder_version: int, max_seats: int) -> str:
         f"set_extra={set_extra_dim}|sets={size['sets']}|opt_num={size['option_numbers']}|"
         f"priv_sets={size['priv_sets']}|priv_sc={size['priv_scalars']}"
     )
+    if enc_v20 or use_v20_public_history:
+        eff_se = SET_EXTRA_V20 if enc_v20 else set_extra_dim
+        eff_md = MAP_DYN_V20 if enc_v20 else dyn_cell_dim
+        eff_on = OPT_NUMBERS_V20 if enc_v20 else int(size["option_numbers"])
+        eff_vg = V20_GLOBAL_DIM if enc_v20 else 0
+        eff_vh = V20_HISTORY_DIM if use_v20_public_history else 0
+        spec = (
+            f"{spec}|v20={int(bool(enc_v20))}|se={eff_se}|md={eff_md}|on={eff_on}|"
+            f"vg={eff_vg}|vh={eff_vh}"
+        )
     return hashlib.sha256(spec.encode("utf-8")).hexdigest()[:16]
 
 
@@ -226,8 +245,22 @@ def _build_trunk(
 
 
 INC_AUX_DIM = 12
+SET_EXTRA_V20 = 18
+MAP_DYN_V20 = 21
+OPT_NUMBERS_V20 = 34
+V20_GLOBAL_DIM = 70
+V20_HISTORY_DIM = 128
+V20_SIDE_HIDDEN = 192
+V20_SIDE_PREFIXES: tuple[str, ...] = (
+    "pol_v20_side",
+    "value_trunk_v20_side",
+    "obs_val_v20_side",
+    "obs_belief_v20_side",
+    "vsearch_v20_side",
+)
 OBS_BELIEF_PREFIXES: tuple[str, ...] = (
     "obs_history_enc",
+    "obs_belief_v20_side",
     "obs_belief_trunk",
     "obs_belief_final_head",
     "obs_belief_hand_head",
@@ -237,10 +270,12 @@ OBS_BELIEF_PREFIXES: tuple[str, ...] = (
 )
 OBS_MULTIHEAD_PREFIXES: tuple[str, ...] = (
     "obs_value_trunk",
+    "obs_val_v20_side",
     "obs_val_head",
     "obs_mgn_head",
     "aux_inc_obs",
     "obs_history_enc",
+    "obs_belief_v20_side",
     "obs_belief_trunk",
     "obs_belief_final_head",
     "obs_belief_hand_head",
@@ -252,24 +287,30 @@ VRANK_PREFIXES: tuple[str, ...] = (
     "vrank_mlp",
 )
 VSEARCH_PREFIXES: tuple[str, ...] = (
+    "vsearch_trunk",
+    "vsearch_v20_side",
     "vsearch_val_head",
     "vsearch_mgn_head",
     "vsearch_res_mlp",
 )
 _FRESH_HEAD_EMA_PREFIXES: tuple[str, ...] = (
     "obs_value_trunk",
+    "obs_val_v20_side",
     "obs_val_head",
     "obs_mgn_head",
     "aux_inc_world",
     "aux_inc_obs",
     "aux_inc_pol",
     "obs_history_enc",
+    "obs_belief_v20_side",
     "obs_belief_trunk",
     "obs_belief_final_head",
     "obs_belief_hand_head",
     "obs_val_err_head",
     "obs_opp_intent_head",
     "vrank_mlp",
+    "vsearch_trunk",
+    "vsearch_v20_side",
     "vsearch_val_head",
     "vsearch_mgn_head",
     "vsearch_res_mlp",
@@ -301,8 +342,13 @@ class _ObsBeliefTrunk(nn.Module):
         self.res_fc2 = nn.Linear(h, h)
         self.out_norm = nn.LayerNorm(h)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.proj(x)
+    def forward(self, x: torch.Tensor, side_delta: torch.Tensor | None = None) -> torch.Tensor:
+        if side_delta is None:
+            h = self.proj(x)
+        else:
+            h = self.proj[0](x) + side_delta.to(x.dtype)
+            for layer in self.proj[1:]:
+                h = layer(h)
         r = self.res_fc2(self.res_drop(F.silu(self.res_norm1(self.res_fc1(h)))))
         return self.out_norm(h + r)
 
@@ -423,8 +469,13 @@ class _MoETrunk(nn.Module):
             self.register_parameter("state_gamma", None)
             self.register_parameter("state_beta", None)
 
-    def forward(self, x: torch.Tensor, gates: torch.Tensor) -> torch.Tensor:
-        h = F.silu(self.in_proj(x))
+    def forward(
+        self, x: torch.Tensor, gates: torch.Tensor, side_delta: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        h_pre = self.in_proj(x)
+        if side_delta is not None:
+            h_pre = h_pre + side_delta.to(h_pre.dtype)
+        h = F.silu(h_pre)
         for blk in self.blocks:
             h = blk(h, gates)
         s = self.final_norm(self.out_proj(self.out_norm(h)))
@@ -1304,6 +1355,7 @@ class FastArkNovaPPONet(nn.Module):
         map_layer_scale: bool = True,
         map_use_norm: bool = False,
         use_option_film: bool = False,
+        option_film_bounded: bool = True,
         small_policy_init: bool = True,
         assume_full_seats: bool = True,
         val_dropout: float = 0.0,
@@ -1347,12 +1399,28 @@ class FastArkNovaPPONet(nn.Module):
         vsearch_res_hidden: int = 256,
         vsearch_dropout: float = 0.15,
         vsearch_use_res: bool = True,
+        vsearch_use_trunk: bool = False,
+        enc_v20: bool = False,
+        use_v20_public_history: bool = False,
+        v20_global_dim: int = V20_GLOBAL_DIM,
+        v20_history_dim: int = V20_HISTORY_DIM,
+        v20_side_hidden: int = V20_SIDE_HIDDEN,
     ):
         super().__init__()
         self.schema_version = PPO_NET_SCHEMA_VERSION
         self.max_seats = int(max_seats)
         self.encoder_version = int(encoder_version)
-        self.feature_hash = compute_feature_hash(self.encoder_version, self.max_seats)
+        if self.encoder_version not in (17, 18):
+            raise ValueError(
+                f"Unsupported encoder_version={self.encoder_version} for FastArkNovaPPONet "
+                "(supported: 17, 18); refusing silent schema mismatch or zero-padding!"
+            )
+        self.feature_hash = compute_feature_hash(
+            self.encoder_version,
+            self.max_seats,
+            enc_v20=bool(enc_v20),
+            use_v20_public_history=bool(use_v20_public_history),
+        )
         self.card_dim = int(card_dim)
         self.word_dim = int(word_dim)
         self.state_dim = int(state_dim)
@@ -1385,8 +1453,23 @@ class FastArkNovaPPONet(nn.Module):
         self.map_layer_scale = bool(map_layer_scale)
         self.map_use_norm = bool(map_use_norm)
         self.use_option_film = bool(use_option_film)
+        self.option_film_bounded = bool(option_film_bounded)
         self.assume_full_seats = bool(assume_full_seats)
         self.use_v19_map_features = bool(use_v19_map_features)
+        self.enc_v20 = bool(enc_v20)
+        self.use_v20_public_history = bool(use_v20_public_history)
+        self.v20_global_dim = int(v20_global_dim)
+        self.v20_history_dim = int(v20_history_dim)
+        self.v20_side_hidden = int(v20_side_hidden)
+        # RT-81 fail-closed runtime safety guard: enc_v20 / use_v20_public_history models default
+        # to True to strictly refuse silent v20 zero-padding on missing/truncated inputs.
+        self.strict_v20_inputs: bool = bool(self.enc_v20 or self.use_v20_public_history)
+        if self.enc_v20:
+            assert self.encoder_version >= 18, f"enc_v20 requires encoder_version>=18, got {self.encoder_version}"
+        self._v20_side_dim = (
+            (self.v20_global_dim if self.enc_v20 else 0)
+            + (self.v20_history_dim if self.use_v20_public_history else 0)
+        )
         self.use_policy_moe = bool(use_policy_moe)
         self.moe_experts = int(moe_experts)
         self.moe_rank = int(moe_rank)
@@ -1427,6 +1510,7 @@ class FastArkNovaPPONet(nn.Module):
         self.vsearch_res_hidden = int(vsearch_res_hidden)
         self.vsearch_dropout = float(vsearch_dropout)
         self.vsearch_use_res = bool(vsearch_use_res)
+        self.vsearch_use_trunk = bool(vsearch_use_trunk)
         self._word_uow_id = int(encode.WORD_INDEX.get("upgrade_or_worker", -1))
         self._word_upgrade_id = int(encode.WORD_INDEX.get("upgrade", -1))
         self.ban_upgrade_word_id: int = -1
@@ -1480,6 +1564,8 @@ class FastArkNovaPPONet(nn.Module):
         )
         if obs_val_dropout is not None and abs(self.obs_val_dropout - float(val_dropout)) > 1e-12:
             self.cfg["obs_val_dropout"] = self.obs_val_dropout
+        if self.use_option_film:
+            self.cfg["option_film_bounded"] = self.option_film_bounded
         if self.use_v19_map_features:
             self.cfg["use_v19_map_features"] = True
         if self.use_policy_moe:
@@ -1546,10 +1632,34 @@ class FastArkNovaPPONet(nn.Module):
                 self.cfg["vsearch_dropout"] = self.vsearch_dropout
             if not self.vsearch_use_res:
                 self.cfg["vsearch_use_res"] = False
+            if self.vsearch_use_trunk:
+                self.cfg["vsearch_use_trunk"] = True
+        if self.enc_v20:
+            self.cfg["enc_v20"] = True
+            if self.v20_global_dim != V20_GLOBAL_DIM:
+                self.cfg["v20_global_dim"] = self.v20_global_dim
+        if self.use_v20_public_history:
+            self.cfg["use_v20_public_history"] = True
+            if self.v20_history_dim != V20_HISTORY_DIM:
+                self.cfg["v20_history_dim"] = self.v20_history_dim
+        if self._v20_side_dim > 0 and self.v20_side_hidden != V20_SIDE_HIDDEN:
+            self.cfg["v20_side_hidden"] = self.v20_side_hidden
 
         size = encode.sizes(max_seats=self.max_seats)
-        self._set_extra_dim = size["set_extra"] + (5 if self.encoder_version >= 18 else 0)
-        self._dyn_cell_dim = encode.CELL_FEATURES + (2 if self.encoder_version >= 18 else 0)
+        self._scalars_dim = int(size["scalars"])
+        self._n_set_slots = int(size["sets"])
+        self._set_extra_dim = (
+            SET_EXTRA_V20 if self.enc_v20 else (int(size["set_extra"]) + (5 if self.encoder_version >= 18 else 0))
+        )
+        self._dyn_cell_dim = (
+            MAP_DYN_V20 if self.enc_v20 else (int(encode.CELL_FEATURES) + (2 if self.encoder_version >= 18 else 0))
+        )
+        self._opt_num_dim = OPT_NUMBERS_V20 if self.enc_v20 else int(size["option_numbers"])
+        self._opt_words_dim = 1 + int(encode.OPTION_ARGS)
+        self._opt_cards_dim = int(encode.OPTION_CARDS)
+        self._opt_cells_dim = int(encode.MAX_OPTION_CELLS)
+        self._priv_slots = int(sum(sl.stop - sl.start for sl in encode.PRIV_SLICES.values()))
+        self._priv_scalars_dim = int(size["priv_scalars"])
         self._n_set_slices = len(encode.set_slices(self.max_seats))
 
         features = torch.from_numpy(encode.card_features())
@@ -1824,6 +1934,28 @@ class FastArkNovaPPONet(nn.Module):
         self.value_trunk = _build_trunk(
             state_in + priv_in, eff_val_hidden, self.state_dim, eff_val_blocks, use_swiglu=self.use_swiglu
         )
+        if self._v20_side_dim > 0:
+            sh = self.v20_side_hidden
+            self.pol_v20_side: nn.Sequential | None = nn.Sequential(
+                _RMSNorm(self._v20_side_dim),
+                nn.Linear(self._v20_side_dim, sh),
+                nn.SiLU(),
+                nn.Linear(sh, int(trunk_hidden)),
+            )
+            self.value_trunk_v20_side: nn.Sequential | None = nn.Sequential(
+                _RMSNorm(self._v20_side_dim),
+                nn.Linear(self._v20_side_dim, sh),
+                nn.SiLU(),
+                nn.Linear(sh, eff_val_hidden),
+            )
+            with torch.no_grad():
+                nn.init.zeros_(self.pol_v20_side[-1].weight)
+                nn.init.zeros_(self.pol_v20_side[-1].bias)
+                nn.init.zeros_(self.value_trunk_v20_side[-1].weight)
+                nn.init.zeros_(self.value_trunk_v20_side[-1].bias)
+        else:
+            self.pol_v20_side = None
+            self.value_trunk_v20_side = None
 
         # Value heads: 51-bin HL-Gauss OR Scalar MSE (with optional zero-shaping VP-lead residual skip #121!)
         self._opp_vp_scalar_idx = int(encode._PLAYER_SCALAR_WIDTH) + 9
@@ -1855,6 +1987,26 @@ class FastArkNovaPPONet(nn.Module):
             self.vrank_mlp = None
 
         if self.use_vsearch_head:
+            if self.vsearch_use_trunk:
+                self.vsearch_trunk: nn.Sequential | None = _build_trunk(
+                    state_in + priv_in, eff_val_hidden, self.state_dim, eff_val_blocks, use_swiglu=self.use_swiglu
+                )
+                if self._v20_side_dim > 0:
+                    sh = self.v20_side_hidden
+                    self.vsearch_v20_side: nn.Sequential | None = nn.Sequential(
+                        _RMSNorm(self._v20_side_dim),
+                        nn.Linear(self._v20_side_dim, sh),
+                        nn.SiLU(),
+                        nn.Linear(sh, eff_val_hidden),
+                    )
+                    with torch.no_grad():
+                        nn.init.zeros_(self.vsearch_v20_side[-1].weight)
+                        nn.init.zeros_(self.vsearch_v20_side[-1].bias)
+                else:
+                    self.vsearch_v20_side = None
+            else:
+                self.vsearch_trunk = None
+                self.vsearch_v20_side = None
             self.vsearch_val_head: nn.Sequential | None = _mlp(
                 self.state_dim, 256, val_out_dim, act="silu", dropout=val_dropout
             )
@@ -1876,6 +2028,8 @@ class FastArkNovaPPONet(nn.Module):
             else:
                 self.vsearch_res_mlp = None
         else:
+            self.vsearch_trunk = None
+            self.vsearch_v20_side = None
             self.vsearch_val_head = None
             self.vsearch_mgn_head = None
             self.vsearch_res_mlp = None
@@ -1904,10 +2058,24 @@ class FastArkNovaPPONet(nn.Module):
             self.obs_value_trunk = _build_trunk(
                 state_in, obs_hid, self.state_dim, obs_blk, use_swiglu=self.use_swiglu
             )
+            if self._v20_side_dim > 0:
+                sh = self.v20_side_hidden
+                self.obs_val_v20_side: nn.Sequential | None = nn.Sequential(
+                    _RMSNorm(self._v20_side_dim),
+                    nn.Linear(self._v20_side_dim, sh),
+                    nn.SiLU(),
+                    nn.Linear(sh, obs_hid),
+                )
+                with torch.no_grad():
+                    nn.init.zeros_(self.obs_val_v20_side[-1].weight)
+                    nn.init.zeros_(self.obs_val_v20_side[-1].bias)
+            else:
+                self.obs_val_v20_side = None
             self.obs_val_head = _mlp(self.state_dim, 256, val_out_dim, act="silu", dropout=self.obs_val_dropout)
             self.obs_mgn_head = _mlp(self.state_dim, 256, mgn_out_dim, act="silu", dropout=self.obs_val_dropout)
         else:
             self.obs_value_trunk = None
+            self.obs_val_v20_side = None
             self.obs_val_head = None
             self.obs_mgn_head = None
 
@@ -1929,6 +2097,19 @@ class FastArkNovaPPONet(nn.Module):
             self.obs_belief_trunk: nn.Module | None = _ObsBeliefTrunk(
                 belief_in_dim, self.obs_belief_hidden, self.obs_belief_dropout
             )
+            if self._v20_side_dim > 0:
+                sh = self.v20_side_hidden
+                self.obs_belief_v20_side: nn.Sequential | None = nn.Sequential(
+                    _RMSNorm(self._v20_side_dim),
+                    nn.Linear(self._v20_side_dim, sh),
+                    nn.SiLU(),
+                    nn.Linear(sh, self.obs_belief_hidden),
+                )
+                with torch.no_grad():
+                    nn.init.zeros_(self.obs_belief_v20_side[-1].weight)
+                    nn.init.zeros_(self.obs_belief_v20_side[-1].bias)
+            else:
+                self.obs_belief_v20_side = None
             self.obs_belief_final_head: nn.Linear | None = nn.Linear(
                 self.obs_belief_hidden, self.obs_belief_final_dim
             )
@@ -1948,6 +2129,7 @@ class FastArkNovaPPONet(nn.Module):
             )
         else:
             self.obs_history_enc = None
+            self.obs_belief_v20_side = None
             self.obs_belief_trunk = None
             self.obs_belief_final_head = None
             self.obs_belief_hand_head = None
@@ -1975,12 +2157,15 @@ class FastArkNovaPPONet(nn.Module):
             self.aux_inc_pol = None
 
         # Factored zero-waste option encoder
-        dense_opt_in = size["option_numbers"] + 5 + 2 * self.map_cell_dim
+        dense_opt_in = self._opt_num_dim + 5 + 2 * self.map_cell_dim
         self.opt_dense = nn.Linear(dense_opt_in, self.option_dim)
         self.opt_w0 = nn.Linear(self.word_dim, self.option_dim, bias=False)
         self.opt_warg = nn.Linear(self.word_dim, self.option_dim, bias=False)
         self.opt_card = nn.Linear(self.card_dim, self.option_dim, bias=False)
         self.opt_cell_id = nn.Embedding(encode.N_CELLS + 1, self.option_dim, padding_idx=encode.N_CELLS)
+        with torch.no_grad():
+            nn.init.normal_(self.opt_cell_id.weight, mean=0.0, std=0.1)
+            self.opt_cell_id.weight[encode.N_CELLS].zero_()
 
         ph = self.pol_hidden
         self.pol_state_proj = nn.Linear(self.state_dim, ph)
@@ -1988,9 +2173,13 @@ class FastArkNovaPPONet(nn.Module):
         if self.use_option_film:
             self.pol_state_gate = nn.Linear(self.state_dim, ph)
             self.pol_opt_gate = nn.Linear(self.option_dim, ph, bias=False)
+            self.pol_opt_gate_norm: _RMSNorm | None = (
+                _RMSNorm(self.option_dim) if self.option_film_bounded else None
+            )
         else:
             self.pol_state_gate = None
             self.pol_opt_gate = None
+            self.pol_opt_gate_norm = None
         self.pol_tail = nn.Sequential(nn.Linear(ph, ph), nn.SiLU(), nn.Linear(ph, 1))
 
         self.register_buffer("action_word_ids", torch.tensor(encode.ACTION_WORD_IDS, dtype=torch.long))
@@ -2003,6 +2192,8 @@ class FastArkNovaPPONet(nn.Module):
                 for head in (self.pol_tail, self.action_cat, self.build_cat):
                     head[-1].weight.mul_(0.05)
                     head[-1].bias.zero_()
+                if self.use_option_film and self.option_film_bounded and self.pol_opt_gate is not None:
+                    self.pol_opt_gate.weight.zero_()
                 for head in (
                     self.val_head,
                     self.mgn_head,
@@ -2038,6 +2229,10 @@ class FastArkNovaPPONet(nn.Module):
         if (not self.use_vsearch_head) or self.vsearch_val_head is None or self.vsearch_mgn_head is None:
             return
         with torch.no_grad():
+            if self.vsearch_trunk is not None:
+                self.vsearch_trunk.load_state_dict(self.value_trunk.state_dict())
+            if getattr(self, "vsearch_v20_side", None) is not None and getattr(self, "value_trunk_v20_side", None) is not None:
+                self.vsearch_v20_side.load_state_dict(self.value_trunk_v20_side.state_dict())
             self.vsearch_val_head.load_state_dict(self.val_head.state_dict())
             self.vsearch_mgn_head.load_state_dict(self.mgn_head.state_dict())
             if self.vsearch_res_mlp is not None:
@@ -2156,6 +2351,212 @@ class FastArkNovaPPONet(nn.Module):
             out.append(s_max)
         return torch.cat(out, dim=1)
 
+    @property
+    def scalars_dim(self) -> int:
+        return self._scalars_dim
+
+    @property
+    def set_extra_dim(self) -> int:
+        return self._set_extra_dim
+
+    @property
+    def map_dyn_dim(self) -> int:
+        return self._dyn_cell_dim
+
+    @property
+    def opt_num_dim(self) -> int:
+        return self._opt_num_dim
+
+    def validate_obs_spec(
+        self,
+        *,
+        encoder_version: int | None = None,
+        max_seats: int | None = None,
+        scalars_dim: int | None = None,
+        set_extra_dim: int | None = None,
+        map_dyn_dim: int | None = None,
+        opt_num_dim: int | None = None,
+        pub_history_dim: int | None = None,
+        enc_v20: bool | None = None,
+    ) -> None:
+        """Fail-fast schema validator for search/inference runners before entering forward loops."""
+        if enc_v20 is not None and bool(enc_v20) != bool(self.enc_v20):
+            raise ValueError(
+                f"enc_v20 mismatch: got {bool(enc_v20)}, expected {bool(self.enc_v20)} for "
+                f"FastArkNovaPPONet(encoder_version={self.encoder_version}, max_seats={self.max_seats}); "
+                "refusing silent feature drop or zero-padding!"
+            )
+        if encoder_version is not None and int(encoder_version) != self.encoder_version:
+            raise ValueError(
+                f"encoder_version mismatch: got {int(encoder_version)}, expected {self.encoder_version} "
+                f"(max_seats={self.max_seats})"
+            )
+        if max_seats is not None and int(max_seats) != self.max_seats:
+            raise ValueError(f"max_seats mismatch: got {int(max_seats)}, expected {self.max_seats}")
+        checks = (
+            ("scalars_dim", scalars_dim, self._scalars_dim),
+            ("set_extra_dim", set_extra_dim, self._set_extra_dim),
+            ("map_dyn_dim", map_dyn_dim, self._dyn_cell_dim),
+            ("opt_num_dim", opt_num_dim, self._opt_num_dim),
+        )
+        for cname, actual, expected in checks:
+            if actual is not None and int(actual) != int(expected):
+                raise ValueError(
+                    f"{cname} mismatch: got {int(actual)}, expected {int(expected)} for "
+                    f"FastArkNovaPPONet(encoder_version={self.encoder_version}, max_seats={self.max_seats})"
+                )
+        if pub_history_dim is not None and self.use_obs_history and int(pub_history_dim) != self.obs_history_dim:
+            raise ValueError(
+                f"pub_history_dim mismatch: got {int(pub_history_dim)}, expected {self.obs_history_dim}"
+            )
+
+    def _align_or_validate_last_dim(
+        self,
+        t: torch.Tensor,
+        expected: int,
+        name: str,
+        *,
+        allow_zero_pad_graft: bool = False,
+    ) -> torch.Tensor:
+        actual = int(t.shape[-1])
+        if actual == expected:
+            return t
+        if allow_zero_pad_graft and actual < expected:
+            return F.pad(t, (0, expected - actual))
+        raise ValueError(
+            f"{name} feature dim mismatch: got {actual} (shape={tuple(t.shape)}), expected {expected} "
+            f"for FastArkNovaPPONet(encoder_version={self.encoder_version}, max_seats={self.max_seats}); "
+            "refusing silent zero-padding/truncation (pass allow_zero_pad_graft=True only for explicit training graft)!"
+        )
+
+    def _check_batch_enc_meta(
+        self,
+        batch: dict[str, Any],
+        *,
+        allow_zero_pad_graft: bool = False,
+    ) -> None:
+        for k in ("encoder_version", "enc_version"):
+            if k in batch and batch[k] is not None:
+                v = batch[k]
+                if isinstance(v, torch.Tensor):
+                    if v.is_cuda or v.numel() != 1:
+                        raise ValueError(
+                            f"batch[{k!r}] must be a Python int (or 1-element CPU scalar), got tensor {tuple(v.shape)} on {v.device}"
+                        )
+                    v_int = int(v.item())
+                else:
+                    v_int = int(v)
+                if v_int != self.encoder_version:
+                    raise ValueError(
+                        f"batch[{k!r}]={v_int} != model encoder_version={self.encoder_version}; "
+                        "refusing silent schema mismatch!"
+                    )
+        if batch.get("v20_global") is not None and not self.enc_v20:
+            raise ValueError(
+                f"Received 'v20_global' tensor on FastArkNovaPPONet(encoder_version={self.encoder_version}, enc_v20=False); "
+                "refusing silently dropping v20 side features!"
+            )
+
+    def validate_batch_schema(
+        self,
+        batch: dict[str, Any],
+        *,
+        require_options: bool = False,
+        require_priv: bool = False,
+        require_pub_history: bool = False,
+        allow_zero_pad_graft: bool = False,
+    ) -> None:
+        """Strict pure-Python-shape validation for obs/option/priv/history tensors (zero GPU sync)."""
+        self._check_batch_enc_meta(batch, allow_zero_pad_graft=allow_zero_pad_graft)
+        sc = batch["scalars"]
+        if sc.ndim != 2:
+            raise ValueError(f"scalars must be 2D [B, {self._scalars_dim}], got shape={tuple(sc.shape)}")
+        b = int(sc.shape[0])
+        self._align_or_validate_last_dim(sc, self._scalars_dim, "scalars", allow_zero_pad_graft=allow_zero_pad_graft)
+        ctx = batch["context"]
+        if ctx.ndim != 2 or int(ctx.shape[0]) != b or int(ctx.shape[1]) != 2:
+            raise ValueError(f"context must have shape ({b}, 2), got {tuple(ctx.shape)}")
+        if "packed_card_ids" in batch:
+            p_ext = batch["packed_set_extras"]
+            if p_ext.ndim != 3 or int(p_ext.shape[0]) != b:
+                raise ValueError(
+                    f"packed_set_extras must be 3D ({b}, L, {self._set_extra_dim}), got {tuple(p_ext.shape)}"
+                )
+            self._align_or_validate_last_dim(
+                p_ext, self._set_extra_dim, "packed_set_extras", allow_zero_pad_graft=allow_zero_pad_graft
+            )
+        else:
+            sets = batch["sets"]
+            s_ext = batch["set_extras"]
+            if sets.ndim != 2 or int(sets.shape[0]) != b or int(sets.shape[1]) != self._n_set_slots:
+                raise ValueError(f"sets must have shape ({b}, {self._n_set_slots}), got {tuple(sets.shape)}")
+            if s_ext.ndim != 3 or int(s_ext.shape[0]) != b or int(s_ext.shape[1]) != self._n_set_slots:
+                raise ValueError(
+                    f"set_extras must have shape ({b}, {self._n_set_slots}, {self._set_extra_dim}), got {tuple(s_ext.shape)}"
+                )
+            self._align_or_validate_last_dim(
+                s_ext, self._set_extra_dim, "set_extras", allow_zero_pad_graft=allow_zero_pad_graft
+            )
+        dyn = batch["maps_dyn"]
+        if (
+            dyn.ndim != 4
+            or int(dyn.shape[0]) != b
+            or int(dyn.shape[1]) != self.max_seats
+            or int(dyn.shape[2]) != encode.N_CELLS
+        ):
+            raise ValueError(
+                f"maps_dyn must have shape ({b}, {self.max_seats}, {encode.N_CELLS}, {self._dyn_cell_dim}), "
+                f"got {tuple(dyn.shape)}"
+            )
+        self._align_or_validate_last_dim(dyn, self._dyn_cell_dim, "maps_dyn", allow_zero_pad_graft=allow_zero_pad_graft)
+        bids = batch["maps_bid"]
+        if bids.ndim != 2 or int(bids.shape[0]) != b or int(bids.shape[1]) != self.max_seats:
+            raise ValueError(f"maps_bid must have shape ({b}, {self.max_seats}), got {tuple(bids.shape)}")
+        if require_options:
+            ow = batch["option_words"]
+            oc = batch["option_cards"]
+            on = batch["option_numbers"]
+            ocell = batch["option_cell_ids"]
+            if ow.ndim != 2 or int(ow.shape[1]) != self._opt_words_dim:
+                raise ValueError(f"option_words must be 2D [M, {self._opt_words_dim}], got {tuple(ow.shape)}")
+            m = int(ow.shape[0])
+            if oc.ndim != 2 or int(oc.shape[0]) != m or int(oc.shape[1]) != self._opt_cards_dim:
+                raise ValueError(f"option_cards must have shape ({m}, {self._opt_cards_dim}), got {tuple(oc.shape)}")
+            if ocell.ndim != 2 or int(ocell.shape[0]) != m or int(ocell.shape[1]) != self._opt_cells_dim:
+                raise ValueError(f"option_cell_ids must have shape ({m}, {self._opt_cells_dim}), got {tuple(ocell.shape)}")
+            if on.ndim != 2 or int(on.shape[0]) != m:
+                raise ValueError(f"option_numbers must have shape ({m}, {self._opt_num_dim}), got {tuple(on.shape)}")
+            self._align_or_validate_last_dim(
+                on, self._opt_num_dim, "option_numbers", allow_zero_pad_graft=allow_zero_pad_graft
+            )
+        if require_priv and self.privileged:
+            ps = batch["priv_sets"]
+            pp = batch["priv_positions"]
+            psc = batch["priv_scalars"]
+            if ps.ndim != 2 or int(ps.shape[0]) != b or int(ps.shape[1]) != self._priv_slots:
+                raise ValueError(f"priv_sets must have shape ({b}, {self._priv_slots}), got {tuple(ps.shape)}")
+            if pp.ndim != 3 or int(pp.shape[0]) != b or int(pp.shape[1]) != self._priv_slots or int(pp.shape[2]) != 1:
+                raise ValueError(f"priv_positions must have shape ({b}, {self._priv_slots}, 1), got {tuple(pp.shape)}")
+            if psc.ndim != 2 or int(psc.shape[0]) != b:
+                raise ValueError(f"priv_scalars must have shape ({b}, {self._priv_scalars_dim}), got {tuple(psc.shape)}")
+            self._align_or_validate_last_dim(
+                psc, self._priv_scalars_dim, "priv_scalars", allow_zero_pad_graft=allow_zero_pad_graft
+            )
+        if require_pub_history and self.use_obs_history:
+            ph = batch.get("pub_history")
+            if ph is None:
+                if not allow_zero_pad_graft:
+                    raise ValueError(
+                        f"pub_history is required when use_obs_history=True (expected shape ({b}, {self.obs_history_dim})); "
+                        "refusing silent zero-padding! Pass an explicit tensor or allow_zero_pad_graft=True."
+                    )
+            else:
+                if ph.ndim != 2 or int(ph.shape[0]) != b:
+                    raise ValueError(f"pub_history must have shape ({b}, {self.obs_history_dim}), got {tuple(ph.shape)}")
+                self._align_or_validate_last_dim(
+                    ph, self.obs_history_dim, "pub_history", allow_zero_pad_graft=allow_zero_pad_graft
+                )
+
     def _encode_maps(
         self,
         batch: dict[str, torch.Tensor],
@@ -2163,13 +2564,26 @@ class FastArkNovaPPONet(nn.Module):
         v19_seat: torch.Tensor | None = None,
         moe_gates: torch.Tensor | None = None,
         hex_film: torch.Tensor | None = None,
+        allow_zero_pad_graft: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Pure-`nn.Linear` BF16 MixHop map encoder (ZERO Conv1d, ZERO transposes, upstream v19 & MoE!)."""
         w = self.map_cell.weight
         ad = _act_dtype(w.dtype)
         c_dyn = self._dyn_cell_dim
-        dyn = batch["maps_dyn"].to(ad)
+        dyn = batch["maps_dyn"]
+        if dyn.ndim != 4 or int(dyn.shape[1]) != self.max_seats or int(dyn.shape[2]) != encode.N_CELLS:
+            raise ValueError(
+                f"maps_dyn shape mismatch: got {tuple(dyn.shape)}, expected "
+                f"(B, {self.max_seats}, {encode.N_CELLS}, {c_dyn}) for encoder_version={self.encoder_version}"
+            )
+        _eff_pad = bool(allow_zero_pad_graft or (self.enc_v20 and not self.strict_v20_inputs))
+        dyn = self._align_or_validate_last_dim(
+            dyn, c_dyn, "maps_dyn", allow_zero_pad_graft=_eff_pad
+        ).to(ad)
         b = dyn.shape[0]
+        bids_chk = batch["maps_bid"]
+        if bids_chk.ndim != 2 or int(bids_chk.shape[0]) != b or int(bids_chk.shape[1]) != self.max_seats:
+            raise ValueError(f"maps_bid shape mismatch: got {tuple(bids_chk.shape)}, expected ({b}, {self.max_seats})")
 
         w_d = w[:, :c_dyn].to(ad)
         w_b = w[:, c_dyn:].to(ad)
@@ -2255,16 +2669,122 @@ class FastArkNovaPPONet(nn.Module):
         pooled = torch.cat([h4.mean(dim=2), h4.amax(dim=2)], dim=-1).reshape(b, -1)
         return pooled, h4[:, 0]
 
-    def _run_policy_trunk(self, inputs: torch.Tensor, moe_gates: torch.Tensor | None) -> torch.Tensor:
+    @property
+    def set_extra_dim(self) -> int:
+        return self._set_extra_dim
+
+    @property
+    def map_dyn_dim(self) -> int:
+        return self._dyn_cell_dim
+
+    @property
+    def opt_num_dim(self) -> int:
+        return self._opt_num_dim
+
+    @property
+    def v20_side_dim(self) -> int:
+        return self._v20_side_dim
+
+    def _build_v20_side_input(
+        self,
+        batch: dict[str, torch.Tensor] | None,
+        b: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        parts: list[torch.Tensor] = []
+        if self.enc_v20 and self.v20_global_dim > 0:
+            vg = batch.get("v20_global") if batch is not None else None
+            if vg is None:
+                if self.strict_v20_inputs:
+                    raise ValueError(
+                        "strict_v20_inputs: missing required 'v20_global' tensor in batch "
+                        "(refusing silent zero-padding!)"
+                    )
+                parts.append(torch.zeros((b, self.v20_global_dim), device=device, dtype=dtype))
+            else:
+                vg_t = vg.to(device=device, dtype=dtype)
+                if vg_t.shape[-1] > self.v20_global_dim:
+                    vg_t = vg_t[..., : self.v20_global_dim]
+                elif vg_t.shape[-1] < self.v20_global_dim:
+                    if self.strict_v20_inputs:
+                        raise ValueError(
+                            f"strict_v20_inputs: v20_global last dim {vg_t.shape[-1]} < expected {self.v20_global_dim} "
+                            "(refusing silent zero-padding!)"
+                        )
+                    vg_t = F.pad(vg_t, (0, self.v20_global_dim - vg_t.shape[-1]))
+                parts.append(vg_t)
+        if self.use_v20_public_history and self.v20_history_dim > 0:
+            ph = batch.get("pub_history") if batch is not None else None
+            if ph is None:
+                if self.strict_v20_inputs:
+                    raise ValueError(
+                        "strict_v20_inputs: missing required 'pub_history' tensor in batch "
+                        "(refusing silent zero-padding!)"
+                    )
+                parts.append(torch.zeros((b, self.v20_history_dim), device=device, dtype=dtype))
+            else:
+                ph_t = ph.to(device=device, dtype=dtype)
+                if ph_t.shape[-1] > self.v20_history_dim:
+                    ph_t = ph_t[..., : self.v20_history_dim]
+                elif ph_t.shape[-1] < self.v20_history_dim:
+                    if self.strict_v20_inputs:
+                        raise ValueError(
+                            f"strict_v20_inputs: pub_history last dim {ph_t.shape[-1]} < expected {self.v20_history_dim} "
+                            "(refusing silent zero-padding!)"
+                        )
+                    ph_t = F.pad(ph_t, (0, self.v20_history_dim - ph_t.shape[-1]))
+                parts.append(ph_t)
+        return parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
+
+    def _run_policy_trunk(
+        self,
+        inputs: torch.Tensor,
+        moe_gates: torch.Tensor | None,
+        batch: dict[str, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        side_delta: torch.Tensor | None = None
+        if self.pol_v20_side is not None:
+            side_in = self._build_v20_side_input(batch, inputs.shape[0], inputs.device, inputs.dtype)
+            side_delta = self.pol_v20_side(side_in)
         if self.use_policy_moe:
             assert moe_gates is not None
-            return self.policy_trunk(inputs, moe_gates)
-        return self.policy_trunk(inputs)
+            return self.policy_trunk(inputs, moe_gates, side_delta=side_delta)
+        if side_delta is None:
+            return self.policy_trunk(inputs)
+        assert isinstance(self.policy_trunk, nn.Sequential)
+        h = self.policy_trunk[0](inputs) + side_delta.to(inputs.dtype)
+        for layer in self.policy_trunk[1:]:
+            h = layer(h)
+        return h
+
+    def _run_obs_value_trunk(
+        self,
+        inputs: torch.Tensor,
+        batch: dict[str, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """Run strictly public `obs_value_trunk` with optional `obs_val_v20_side` (ZERO `priv_*`!)."""
+        assert self.obs_value_trunk is not None
+        side_mod = getattr(self, "obs_val_v20_side", None)
+        if side_mod is None:
+            return self.obs_value_trunk(inputs)
+        side_in = self._build_v20_side_input(batch, inputs.shape[0], inputs.device, inputs.dtype)
+        side_delta = side_mod(side_in)
+        h = self.obs_value_trunk[0](inputs) + side_delta.to(inputs.dtype)
+        for layer in self.obs_value_trunk[1:]:
+            h = layer(h)
+        return h
 
     def _encode_state(
-        self, batch: dict[str, torch.Tensor], pack_len: int | None = None
+        self,
+        batch: dict[str, torch.Tensor],
+        pack_len: int | None = None,
+        *,
+        allow_zero_pad_graft: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        cards, card_tok, inputs, actor_cells, p_opt_slots, _ = self._encode_state_full(batch, pack_len=pack_len)
+        cards, card_tok, inputs, actor_cells, p_opt_slots, _ = self._encode_state_full(
+            batch, pack_len=pack_len, allow_zero_pad_graft=allow_zero_pad_graft
+        )
         return cards, card_tok, inputs, actor_cells, p_opt_slots
 
     def _encode_state_full(
@@ -2273,14 +2793,25 @@ class FastArkNovaPPONet(nn.Module):
         pack_len: int | None = None,
         *,
         forced_expert: int | None = None,
+        allow_zero_pad_graft: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        self._check_batch_enc_meta(batch, allow_zero_pad_graft=allow_zero_pad_graft)
         ad = _act_dtype(self.card_id.weight.dtype)
         cards = self.card_id.weight.to(ad) + self.card_printed(self.card_features.to(ad)).to(ad)
         cards = cards * self._card_nonzero_mask.to(ad)
 
         if "packed_card_ids" in batch:
             p_ids = batch["packed_card_ids"].long()
-            p_ext = batch["packed_set_extras"].to(ad)
+            p_ext_raw = batch["packed_set_extras"]
+            if p_ext_raw.ndim != 3 or int(p_ext_raw.shape[0]) != int(p_ids.shape[0]):
+                raise ValueError(
+                    f"packed_set_extras shape mismatch: got {tuple(p_ext_raw.shape)}, expected "
+                    f"({int(p_ids.shape[0])}, L, {self._set_extra_dim})"
+                )
+            _eff_pad = bool(allow_zero_pad_graft or (self.enc_v20 and not self.strict_v20_inputs))
+            p_ext = self._align_or_validate_last_dim(
+                p_ext_raw, self._set_extra_dim, "packed_set_extras", allow_zero_pad_graft=_eff_pad
+            ).to(ad)
             p_kind = batch["packed_slot_kind"].long()
             if pack_len is not None and p_ids.shape[1] > pack_len:
                 p_ids = p_ids[:, :pack_len]
@@ -2288,8 +2819,16 @@ class FastArkNovaPPONet(nn.Module):
                 p_kind = p_kind[:, :pack_len]
             p_opt_slots = batch.get("option_packed_slots")
         else:
-            p_ids, p_ext, p_kind, p_opt_slots = self._unpack_to_packed(batch, pack_len)
-            p_ext = p_ext.to(ad)
+            sets_raw = batch["sets"]
+            if sets_raw.ndim != 2 or int(sets_raw.shape[1]) != self._n_set_slots:
+                raise ValueError(
+                    f"sets shape mismatch: got {tuple(sets_raw.shape)}, expected (B, {self._n_set_slots})"
+                )
+            p_ids, p_ext_raw, p_kind, p_opt_slots = self._unpack_to_packed(batch, pack_len)
+            _eff_pad = bool(allow_zero_pad_graft or (self.enc_v20 and not self.strict_v20_inputs))
+            p_ext = self._align_or_validate_last_dim(
+                p_ext_raw, self._set_extra_dim, "set_extras", allow_zero_pad_graft=_eff_pad
+            ).to(ad)
 
         b = p_ids.shape[0]
         present = p_ids > 0
@@ -2327,9 +2866,19 @@ class FastArkNovaPPONet(nn.Module):
             card_tok = x[:, 1:] * pres_f
 
         pooled_sets = self._pool_packed_slices(card_tok, p_kind, kind_oh=kind_oh)
-        context = F.embedding(batch["context"].long(), self.word.weight.to(ad), padding_idx=0).flatten(1)
+        ctx_t = batch["context"]
+        if ctx_t.ndim != 2 or int(ctx_t.shape[0]) != b or int(ctx_t.shape[1]) != 2:
+            raise ValueError(f"context shape mismatch: got {tuple(ctx_t.shape)}, expected ({b}, 2)")
+        context = F.embedding(ctx_t.long(), self.word.weight.to(ad), padding_idx=0).flatten(1)
 
-        scalars = batch["scalars"].to(ad)
+        scalars_raw = batch["scalars"]
+        if scalars_raw.ndim != 2 or int(scalars_raw.shape[0]) != b:
+            raise ValueError(
+                f"scalars shape mismatch: got {tuple(scalars_raw.shape)}, expected ({b}, {self._scalars_dim})"
+            )
+        scalars = self._align_or_validate_last_dim(
+            scalars_raw, self._scalars_dim, "scalars", allow_zero_pad_graft=allow_zero_pad_graft
+        ).to(ad)
         v19_seat: torch.Tensor | None = None
         v19_flat: torch.Tensor | None = None
         if self.use_v19_map_features:
@@ -2361,7 +2910,11 @@ class FastArkNovaPPONet(nn.Module):
             hex_film = self.hex_film_mlp(self.hex_film_norm(torch.cat(f_parts, dim=1)))
 
         map_feats, actor_cells = self._encode_maps(
-            batch, v19_seat=v19_seat, moe_gates=moe_gates, hex_film=hex_film
+            batch,
+            v19_seat=v19_seat,
+            moe_gates=moe_gates,
+            hex_film=hex_film,
+            allow_zero_pad_graft=allow_zero_pad_graft,
         )
 
         cross_feat: torch.Tensor | None = None
@@ -2385,8 +2938,13 @@ class FastArkNovaPPONet(nn.Module):
         inputs = self.input_norm(torch.cat(parts, dim=1))
         return cards, card_tok, inputs, actor_cells, p_opt_slots, moe_gates
 
-    def _encode_value_state(
-        self, batch: dict[str, torch.Tensor], cards: torch.Tensor, inputs: torch.Tensor
+    def _build_value_in(
+        self,
+        batch: dict[str, torch.Tensor],
+        cards: torch.Tensor,
+        inputs: torch.Tensor,
+        *,
+        allow_zero_pad_graft: bool = False,
     ) -> torch.Tensor:
         # Scale critic->shared-encoder gradient (`0.0` pure critic warmup; `0.10` for 51-bin HL-Gauss CE #69; `1.0` unchoked for Scalar MSE #121!)
         s_g = float(self.val_enc_grad_scale)
@@ -2404,17 +2962,70 @@ class FastArkNovaPPONet(nn.Module):
                 cards_v = cards
             else:
                 cards_v = s_g * cards + (1.0 - s_g) * cards.detach()
+            b = int(inputs.shape[0])
             p_sets = batch["priv_sets"].long()
+            if p_sets.ndim != 2 or int(p_sets.shape[0]) != b or int(p_sets.shape[1]) != self._priv_slots:
+                raise ValueError(
+                    f"priv_sets shape mismatch: got {tuple(p_sets.shape)}, expected ({b}, {self._priv_slots})"
+                )
+            p_pos = batch["priv_positions"]
+            if (
+                p_pos.ndim != 3
+                or int(p_pos.shape[0]) != b
+                or int(p_pos.shape[1]) != self._priv_slots
+                or int(p_pos.shape[2]) != 1
+            ):
+                raise ValueError(
+                    f"priv_positions shape mismatch: got {tuple(p_pos.shape)}, expected ({b}, {self._priv_slots}, 1)"
+                )
+            p_sc_raw = batch["priv_scalars"]
+            if p_sc_raw.ndim != 2 or int(p_sc_raw.shape[0]) != b:
+                raise ValueError(
+                    f"priv_scalars shape mismatch: got {tuple(p_sc_raw.shape)}, expected ({b}, {self._priv_scalars_dim})"
+                )
+            p_sc = self._align_or_validate_last_dim(
+                p_sc_raw, self._priv_scalars_dim, "priv_scalars", allow_zero_pad_graft=allow_zero_pad_graft
+            ).to(ad)
             present = (p_sets > 0).unsqueeze(-1)
             hidden = (
                 _embed_pad0_fast(p_sets, cards_v)
                 + F.embedding(self.priv_slot_kind, self.priv_kind.weight.to(ad))
-                + self.priv_position(batch["priv_positions"].to(ad)).to(ad)
+                + self.priv_position(p_pos.to(ad)).to(ad)
             ) * present.to(ad)
             pooled_priv = self._pool_priv_slices(hidden, present, self.priv_slices)
-            extra = self.priv_norm(torch.cat([pooled_priv, batch["priv_scalars"].to(ad)], dim=1))
-            return self.value_trunk(torch.cat([inputs_v, extra], dim=1))
-        return self.value_trunk(inputs_v)
+            extra = self.priv_norm(torch.cat([pooled_priv, p_sc], dim=1))
+            return torch.cat([inputs_v, extra], dim=1)
+        return inputs_v
+
+    def _encode_value_state(
+        self,
+        batch: dict[str, torch.Tensor],
+        cards: torch.Tensor,
+        inputs: torch.Tensor,
+        *,
+        use_vsearch: bool | None = None,
+        allow_zero_pad_graft: bool = False,
+    ) -> torch.Tensor:
+        v_in = self._build_value_in(batch, cards, inputs, allow_zero_pad_graft=allow_zero_pad_graft)
+        eff_vs = bool(getattr(self, "use_vsearch", False)) if use_vsearch is None else bool(use_vsearch)
+        trunk = (
+            self.vsearch_trunk
+            if (eff_vs and getattr(self, "vsearch_trunk", None) is not None)
+            else self.value_trunk
+        )
+        side_mod = (
+            getattr(self, "vsearch_v20_side", None)
+            if (trunk is self.vsearch_trunk and getattr(self, "vsearch_v20_side", None) is not None)
+            else self.value_trunk_v20_side
+        )
+        if side_mod is not None:
+            side_in = self._build_v20_side_input(batch, v_in.shape[0], v_in.device, v_in.dtype)
+            v_delta = side_mod(side_in)
+            h = trunk[0](v_in) + v_delta.to(v_in.dtype)
+            for layer in trunk[1:]:
+                h = layer(h)
+            return h
+        return trunk(v_in)
 
     def _score_options_common(
         self,
@@ -2485,8 +3096,18 @@ class FastArkNovaPPONet(nn.Module):
         has_slot = (is_act | is_xtok) & has_act
         slot_feats = F.embedding(owner * 5 + act_idx, slot_table) * has_slot.unsqueeze(-1).to(ad)
 
+        opt_num_t = opt_numbers.to(ad)
+        if opt_num_t.shape[-1] > self._opt_num_dim:
+            opt_num_t = opt_num_t[:, : self._opt_num_dim]
+        elif opt_num_t.shape[-1] < self._opt_num_dim and self.enc_v20:
+            if self.strict_v20_inputs:
+                raise ValueError(
+                    f"strict_v20_inputs: option_numbers last dim {opt_num_t.shape[-1]} < expected {self._opt_num_dim} "
+                    "(refusing silent zero-padding!)"
+                )
+            opt_num_t = F.pad(opt_num_t, (0, self._opt_num_dim - opt_num_t.shape[-1]))
         dense_opt = torch.cat(
-            [opt_numbers.to(ad), slot_feats, opt_cell_mean, opt_cell_max],
+            [opt_num_t, slot_feats, opt_cell_mean, opt_cell_max],
             dim=1,
         )
         option = F.silu(
@@ -2500,7 +3121,12 @@ class FastArkNovaPPONet(nn.Module):
         state_h = self.pol_state_proj(state)
         h = state_h.index_select(0, owner) + self.pol_opt_proj(option)
         if self.pol_state_gate is not None and self.pol_opt_gate is not None:
-            h = h + self.pol_state_gate(state).index_select(0, owner) * self.pol_opt_gate(option)
+            if self.option_film_bounded and self.pol_opt_gate_norm is not None:
+                sg = 0.5 * torch.tanh(self.pol_state_gate(state).float()).to(h.dtype)
+                og = torch.tanh(self.pol_opt_gate(self.pol_opt_gate_norm(option)).float()).to(h.dtype)
+                h = h + sg.index_select(0, owner) * og
+            else:
+                h = h + self.pol_state_gate(state).index_select(0, owner) * self.pol_opt_gate(option)
         raw_logits = self.pol_tail(F.silu(h)).squeeze(1).float()
 
         ban_id = int(getattr(self, "ban_upgrade_word_id", -1))
@@ -2774,14 +3400,37 @@ class FastArkNovaPPONet(nn.Module):
         decouple_build_cat: bool = True,
         intra_logit_z_weight: float = 0.0,
         decouple_uow_ent: bool | None = None,
+        allow_zero_pad_graft: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor] | None]:
         owner = batch["owner"].long()
         ow = batch["option_words"].long()
         opt_cards_idx = batch["option_cards"].long()
-        opt_numbers = batch["option_numbers"]
+        opt_numbers_raw = batch["option_numbers"]
         cell_ids = batch["option_cell_ids"].long()
+        if ow.ndim != 2 or int(ow.shape[1]) != self._opt_words_dim:
+            raise ValueError(f"option_words shape mismatch: got {tuple(ow.shape)}, expected (M, {self._opt_words_dim})")
+        m = int(ow.shape[0])
+        if opt_cards_idx.ndim != 2 or int(opt_cards_idx.shape[0]) != m or int(opt_cards_idx.shape[1]) != self._opt_cards_dim:
+            raise ValueError(
+                f"option_cards shape mismatch: got {tuple(opt_cards_idx.shape)}, expected ({m}, {self._opt_cards_dim})"
+            )
+        if cell_ids.ndim != 2 or int(cell_ids.shape[0]) != m or int(cell_ids.shape[1]) != self._opt_cells_dim:
+            raise ValueError(
+                f"option_cell_ids shape mismatch: got {tuple(cell_ids.shape)}, expected ({m}, {self._opt_cells_dim})"
+            )
+        if opt_numbers_raw.ndim != 2 or int(opt_numbers_raw.shape[0]) != m:
+            raise ValueError(
+                f"option_numbers shape mismatch: got {tuple(opt_numbers_raw.shape)}, expected ({m}, {self._opt_num_dim})"
+            )
+        _eff_pad_opt = bool(allow_zero_pad_graft or (self.enc_v20 and not self.strict_v20_inputs))
+        opt_numbers = self._align_or_validate_last_dim(
+            opt_numbers_raw, self._opt_num_dim, "option_numbers", allow_zero_pad_graft=_eff_pad_opt
+        )
         pslots = (p_opt_slots if p_opt_slots is not None else batch["option_packed_slots"]).long()
-        scalars = batch["scalars"]
+        scalars_raw = batch["scalars"]
+        scalars = self._align_or_validate_last_dim(
+            scalars_raw, self._scalars_dim, "scalars", allow_zero_pad_graft=allow_zero_pad_graft
+        )
         ctx0 = batch["context"][:, 0].long()
         if "option_build_cat" in batch:
             b_cat = batch["option_build_cat"].long()
@@ -2887,17 +3536,27 @@ class FastArkNovaPPONet(nn.Module):
         need_value: bool = True,
         apply_vrank: bool | None = None,
         use_vsearch: bool | None = None,
+        allow_zero_pad_graft: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         cards, card_tok, inputs, actor_cells, p_opt_slots, moe_gates = self._encode_state_full(
-            batch, pack_len=pack_len
+            batch, pack_len=pack_len, allow_zero_pad_graft=allow_zero_pad_graft
         )
-        state = self._run_policy_trunk(inputs, moe_gates)
+        state = self._run_policy_trunk(inputs, moe_gates, batch=batch)
         logp, _, _ = self._score_options(
-            batch, cards, card_tok, state, actor_cells, p_opt_slots, return_entropy=False
+            batch,
+            cards,
+            card_tok,
+            state,
+            actor_cells,
+            p_opt_slots,
+            return_entropy=False,
+            allow_zero_pad_graft=allow_zero_pad_graft,
         )
         if not need_value:
             return logp, None, None
-        v_state = self._encode_value_state(batch, cards, inputs)
+        v_state = self._encode_value_state(
+            batch, cards, inputs, use_vsearch=use_vsearch, allow_zero_pad_graft=allow_zero_pad_graft
+        )
         v_win, v_mgn = self.eval_world_value_heads(
             v_state, batch=batch, use_vsearch=use_vsearch, apply_vrank=apply_vrank
         )
@@ -2909,15 +3568,23 @@ class FastArkNovaPPONet(nn.Module):
         expert_id: int,
         *,
         pack_len: int | None = None,
+        allow_zero_pad_graft: bool = False,
     ) -> torch.Tensor:
         """Offline diagnostic helper for `#20` Gate: force MoE expert `expert_id` through `hex_gnn` + `policy_trunk`."""
         assert self.use_policy_moe and 0 <= int(expert_id) < self.moe_experts
         cards, card_tok, inputs, actor_cells, p_opt_slots, moe_gates = self._encode_state_full(
-            batch, pack_len=pack_len, forced_expert=int(expert_id)
+            batch, pack_len=pack_len, forced_expert=int(expert_id), allow_zero_pad_graft=allow_zero_pad_graft
         )
-        state = self._run_policy_trunk(inputs, moe_gates)
+        state = self._run_policy_trunk(inputs, moe_gates, batch=batch)
         logp, _, _ = self._score_options(
-            batch, cards, card_tok, state, actor_cells, p_opt_slots, return_entropy=False
+            batch,
+            cards,
+            card_tok,
+            state,
+            actor_cells,
+            p_opt_slots,
+            return_entropy=False,
+            allow_zero_pad_graft=allow_zero_pad_graft,
         )
         return logp
 
@@ -2980,6 +3647,7 @@ class FastArkNovaPPONet(nn.Module):
         return_inc_aux: bool = False,
         apply_vrank: bool | None = None,
         use_vsearch: bool | None = None,
+        allow_zero_pad_graft: bool = False,
     ) -> tuple[Any, ...]:
         if obs_only:
             if (
@@ -2992,15 +3660,21 @@ class FastArkNovaPPONet(nn.Module):
                     "forward_value(obs_only=True) requested on FastArkNovaPPONet without obs_value_trunk "
                     "(refusing silent fallback to privileged V_world!)"
                 )
-            _cards, _card_tok, inputs, _actor_cells, _ = self._encode_state(batch, pack_len=pack_len)
-            o_state = self.obs_value_trunk(inputs)
+            _cards, _card_tok, inputs, _actor_cells, _ = self._encode_state(
+                batch, pack_len=pack_len, allow_zero_pad_graft=allow_zero_pad_graft
+            )
+            o_state = self._run_obs_value_trunk(inputs, batch=batch)
             vw, vm = self.value_from_logits(self.obs_val_head(o_state), self.obs_mgn_head(o_state), batch=batch)
             if return_inc_aux:
                 inc_o = self.aux_inc_obs(o_state).float() if (self.use_inc_aux and self.aux_inc_obs is not None) else None
                 return (vw, vm, None, None, inc_o) if return_aux else (vw, vm, inc_o)
             return (vw, vm, None, None) if return_aux else (vw, vm)
-        cards, _card_tok, inputs, _actor_cells, _ = self._encode_state(batch, pack_len=pack_len)
-        v_state = self._encode_value_state(batch, cards, inputs)
+        cards, _card_tok, inputs, _actor_cells, _ = self._encode_state(
+            batch, pack_len=pack_len, allow_zero_pad_graft=allow_zero_pad_graft
+        )
+        v_state = self._encode_value_state(
+            batch, cards, inputs, use_vsearch=use_vsearch, allow_zero_pad_graft=allow_zero_pad_graft
+        )
         vw, vm = self.eval_world_value_heads(
             v_state, batch=batch, use_vsearch=use_vsearch, apply_vrank=apply_vrank
         )
@@ -3022,12 +3696,14 @@ class FastArkNovaPPONet(nn.Module):
         inputs: torch.Tensor,
         *,
         pub_history: torch.Tensor | None = None,
+        v20_global: torch.Tensor | None = None,
         return_opp_intent: bool = False,
+        allow_zero_pad_graft: bool = False,
     ) -> tuple[Any, ...]:
         """Run de-privileged BeliefNet + S2 Uncertainty (+ optional OppIntent) on public `inputs` `[B, state_in]`.
 
-        When `use_obs_history=True`, encodes `pub_history` `[B, 128]` (defaulting smoothly to
-        `zeros((B, 128))` when absent) and concatenates `[inputs, obs_history_enc(pub_history)]`.
+        When `use_obs_history=True`, STRICTLY requires `pub_history` `[B, obs_history_dim]` unless
+        `allow_zero_pad_graft=True` is explicitly passed (refusing silent zero-padding!).
         When `return_opp_intent=False` (default), returns exact 3-tuple `(bf, bh, ve)` for V1 compat.
         When `return_opp_intent=True`, returns 4-tuple `(bf, bh, ve, opp_intent_or_None)`.
         """
@@ -3042,20 +3718,51 @@ class FastArkNovaPPONet(nn.Module):
                 "forward_obs_belief requested on FastArkNovaPPONet without obs_belief_trunk "
                 "(refusing silent fallback!)"
             )
+        if inputs.ndim != 2 or int(inputs.shape[1]) != self._state_in:
+            raise ValueError(
+                f"inputs shape mismatch in forward_obs_belief_from_inputs: got {tuple(inputs.shape)}, "
+                f"expected (B, {self._state_in})"
+            )
         if self.use_obs_history:
             assert self.obs_history_enc is not None
+            b = int(inputs.shape[0])
             if pub_history is None:
+                if not allow_zero_pad_graft:
+                    raise ValueError(
+                        f"pub_history is required when use_obs_history=True (expected shape ({b}, {self.obs_history_dim})); "
+                        "refusing silent zero-padding! Pass an explicit tensor or allow_zero_pad_graft=True."
+                    )
                 hist_t = torch.zeros(
-                    (inputs.shape[0], self.obs_history_dim),
+                    (b, self.obs_history_dim),
                     dtype=inputs.dtype,
                     device=inputs.device,
                 )
             else:
-                hist_t = pub_history.to(device=inputs.device, dtype=inputs.dtype)
+                if pub_history.ndim != 2 or int(pub_history.shape[0]) != b:
+                    raise ValueError(
+                        f"pub_history shape mismatch: got {tuple(pub_history.shape)}, "
+                        f"expected ({b}, {self.obs_history_dim})"
+                    )
+                hist_t = self._align_or_validate_last_dim(
+                    pub_history,
+                    self.obs_history_dim,
+                    "pub_history",
+                    allow_zero_pad_graft=allow_zero_pad_graft,
+                ).to(device=inputs.device, dtype=inputs.dtype)
             trunk_in = torch.cat([inputs, self.obs_history_enc(hist_t)], dim=-1)
         else:
             trunk_in = inputs
-        h = self.obs_belief_trunk(trunk_in)
+        belief_side = getattr(self, "obs_belief_v20_side", None)
+        if belief_side is not None:
+            side_batch: dict[str, torch.Tensor] = {}
+            if v20_global is not None:
+                side_batch["v20_global"] = v20_global
+            if pub_history is not None:
+                side_batch["pub_history"] = pub_history
+            side_in = self._build_v20_side_input(side_batch, inputs.shape[0], inputs.device, inputs.dtype)
+            h = self.obs_belief_trunk(trunk_in, side_delta=belief_side(side_in))
+        else:
+            h = self.obs_belief_trunk(trunk_in)
         final_logits = self.obs_belief_final_head(h).float()
         hand_logits = self.obs_belief_hand_head(h).float()
         val_err = F.softplus(self.obs_val_err_head(h).float())
@@ -3074,18 +3781,25 @@ class FastArkNovaPPONet(nn.Module):
         *,
         pack_len: int | None = None,
         return_opp_intent: bool = False,
+        allow_zero_pad_graft: bool = False,
     ) -> tuple[Any, ...]:
         """Strictly public-only root BeliefNet + S2 Uncertainty (+ optional OppIntent) forward (ZERO `priv_*`!).
 
         Works seamlessly on both packed (`v18`) and unpacked (`v17`) batches.
-        Reads optional `batch["pub_history"]` (`[B, 128]`) when `use_obs_history=True` (zero-fallback if absent).
+        Requires `batch["pub_history"]` (`[B, obs_history_dim]`) when `use_obs_history=True` unless
+        `allow_zero_pad_graft=True` is explicitly specified (no silent zero-padding!).
         """
-        _cards, _card_tok, inputs, _actor_cells, _ = self._encode_state(batch, pack_len=pack_len)
-        pub_history = batch.get("pub_history") if self.use_obs_history else None
+        _cards, _card_tok, inputs, _actor_cells, _ = self._encode_state(
+            batch, pack_len=pack_len, allow_zero_pad_graft=allow_zero_pad_graft
+        )
+        pub_history = batch.get("pub_history") if (self.use_obs_history or self.use_v20_public_history) else None
+        v20_global = batch.get("v20_global") if self.enc_v20 else None
         return self.forward_obs_belief_from_inputs(
             inputs,
             pub_history=pub_history,
+            v20_global=v20_global,
             return_opp_intent=return_opp_intent,
+            allow_zero_pad_graft=allow_zero_pad_graft,
         )
 
     def forward_policy_from_encoded(
@@ -3101,9 +3815,10 @@ class FastArkNovaPPONet(nn.Module):
         decouple_build_cat: bool = True,
         intra_logit_z_weight: float = 0.0,
         decouple_uow_ent: bool | None = None,
+        allow_zero_pad_graft: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Policy-only forward from cached `_encode_state` outputs (e.g., Cached-Encoder Pass 2 probe)."""
-        state = self.policy_trunk(inputs)
+        state = self._run_policy_trunk(inputs, None, batch=batch)
         logp, owner, ent_info = self._score_options(
             batch,
             cards,
@@ -3116,6 +3831,7 @@ class FastArkNovaPPONet(nn.Module):
             decouple_build_cat=decouple_build_cat,
             intra_logit_z_weight=intra_logit_z_weight,
             decouple_uow_ent=decouple_uow_ent,
+            allow_zero_pad_graft=allow_zero_pad_graft,
         )
         out: dict[str, torch.Tensor] = {
             "logp": logp,
@@ -3137,11 +3853,12 @@ class FastArkNovaPPONet(nn.Module):
         compute_obs_value: bool = True,
         compute_value: bool = True,
         return_encoded: bool = False,
+        allow_zero_pad_graft: bool = False,
     ) -> dict[str, torch.Tensor]:
         cards, card_tok, inputs, actor_cells, p_opt_slots, moe_gates = self._encode_state_full(
-            batch, pack_len=pack_len
+            batch, pack_len=pack_len, allow_zero_pad_graft=allow_zero_pad_graft
         )
-        state = self._run_policy_trunk(inputs, moe_gates)
+        state = self._run_policy_trunk(inputs, moe_gates, batch=batch)
         logp, owner, ent_info = self._score_options(
             batch,
             cards,
@@ -3154,6 +3871,7 @@ class FastArkNovaPPONet(nn.Module):
             decouple_build_cat=decouple_build_cat,
             intra_logit_z_weight=intra_logit_z_weight,
             decouple_uow_ent=decouple_uow_ent,
+            allow_zero_pad_graft=allow_zero_pad_graft,
         )
         out: dict[str, torch.Tensor] = {
             "logp": logp,
@@ -3182,7 +3900,7 @@ class FastArkNovaPPONet(nn.Module):
         if not compute_value:
             return out
 
-        v_state = self._encode_value_state(batch, cards, inputs)
+        v_state = self._encode_value_state(batch, cards, inputs, allow_zero_pad_graft=allow_zero_pad_graft)
         val_raw = self.val_head(v_state).float()
         mgn_raw = self.mgn_head(v_state).float()
         out["val_logits"] = val_raw
@@ -3196,7 +3914,7 @@ class FastArkNovaPPONet(nn.Module):
             out["mgn_pred_s"] = mgn_raw.squeeze(-1)
 
         if compute_obs_value and self.use_obs_value and self.obs_value_trunk is not None:
-            o_state = self.obs_value_trunk(inputs.detach())
+            o_state = self._run_obs_value_trunk(inputs.detach(), batch=batch)
             ov_raw = self.obs_val_head(o_state).float()
             om_raw = self.obs_mgn_head(o_state).float()
             out["obs_val_logits"] = ov_raw
@@ -3313,28 +4031,38 @@ class ModelEMA:
         init_updates: int = 0,
         obs_warmup: bool = False,
         extra_fast_prefixes: tuple[str, ...] = (),
+        extra_fast_slices: tuple[tuple[str, tuple[slice, ...]], ...] = (),
     ):
         self.decay = float(decay)
         self.updates = max(0, int(init_updates))
         self.extra_fast_prefixes = tuple(extra_fast_prefixes)
-        self.obs_warmup = bool(obs_warmup) or bool(self.extra_fast_prefixes)
+        self.extra_fast_slices = tuple(extra_fast_slices)
+        self.obs_warmup = bool(obs_warmup) or bool(self.extra_fast_prefixes) or bool(self.extra_fast_slices)
         self.obs_updates = 0
+        self.slice_updates = 0
         self.ema = copy.deepcopy(model).eval()
         for p in self.ema.parameters():
             p.requires_grad_(False)
         self._ema_params: list[torch.Tensor] = list(self.ema.parameters())
         self._ema_main_idx: list[int] = []
         self._ema_obs_idx: list[int] = []
+        self._ema_fast_slice_entries: list[tuple[int, tuple[slice, ...]]] = []
         fast_prefixes = (
             (_OBS_EMA_PREFIXES + self.extra_fast_prefixes)
             if bool(obs_warmup)
             else self.extra_fast_prefixes
         )
+        slice_map: dict[str, list[tuple[slice, ...]]] = {}
+        for pname, slc in self.extra_fast_slices:
+            slice_map.setdefault(str(pname), []).append(slc)
         for idx, (name, _) in enumerate(self.ema.named_parameters()):
             if fast_prefixes and name.startswith(fast_prefixes):
                 self._ema_obs_idx.append(idx)
             else:
                 self._ema_main_idx.append(idx)
+                if name in slice_map:
+                    for slc in slice_map[name]:
+                        self._ema_fast_slice_entries.append((idx, slc))
         self._ema_buffers: list[torch.Tensor] = list(self.ema.buffers())
 
     @torch.no_grad()
@@ -3345,16 +4073,26 @@ class ModelEMA:
         is_cuda = bool(self._ema_params and self._ema_params[0].is_cuda)
         # Skip frozen (`requires_grad=False`) parameters so frozen weights (e.g. `obs_*` when
         # `obs_val_coef==0` or frozen backbone in `fit_vobs.py`) keep exact 0.0 bit-identical drift!
-        if self.obs_warmup and self._ema_obs_idx:
+        if self.obs_warmup and (self._ema_obs_idx or self._ema_fast_slice_entries):
             main_ema = [self._ema_params[i] for i in self._ema_main_idx if model_params[i].requires_grad]
             main_src = [model_params[i].detach() for i in self._ema_main_idx if model_params[i].requires_grad]
             obs_ema = [self._ema_params[i] for i in self._ema_obs_idx if model_params[i].requires_grad]
             obs_src = [model_params[i].detach() for i in self._ema_obs_idx if model_params[i].requires_grad]
+            active_slices = [
+                (i, slc, self._ema_params[i][slc].clone())
+                for i, slc in self._ema_fast_slice_entries
+                if model_params[i].requires_grad
+            ]
             if obs_ema:
                 self.obs_updates += 1
                 d_obs = min(self.decay, (1.0 + self.obs_updates) / (10.0 + self.obs_updates))
             else:
                 d_obs = d_main
+            if active_slices:
+                self.slice_updates += 1
+                d_slc = min(self.decay, (1.0 + self.slice_updates) / (10.0 + self.slice_updates))
+            else:
+                d_slc = d_main
             if is_cuda:
                 if main_ema:
                     torch._foreach_lerp_(main_ema, main_src, 1.0 - d_main)
@@ -3365,6 +4103,9 @@ class ModelEMA:
                     p_ema.mul_(d_main).add_(p_src, alpha=1.0 - d_main)
                 for p_ema, p_src in zip(obs_ema, obs_src):
                     p_ema.mul_(d_obs).add_(p_src, alpha=1.0 - d_obs)
+            for idx, slc, pre_slc in active_slices:
+                pre_slc.mul_(d_slc).add_(model_params[idx].detach()[slc], alpha=1.0 - d_slc)
+                self._ema_params[idx][slc].copy_(pre_slc)
         else:
             act_ema = [p_e for p_e, p_m in zip(self._ema_params, model_params) if p_m.requires_grad]
             act_src = [p_m.detach() for p_m in model_params if p_m.requires_grad]
@@ -3404,6 +4145,8 @@ def save_ppo_checkpoint(
         payload["ema_updates"] = ema.updates
         if ema.obs_warmup:
             payload["obs_ema_updates"] = ema.obs_updates
+        if getattr(ema, "extra_fast_slices", ()) or getattr(ema, "slice_updates", 0) > 0:
+            payload["ema_slice_updates"] = int(getattr(ema, "slice_updates", 0))
     if optimizer is not None:
         payload["optimizer"] = optimizer.state_dict()
     tmp = p.with_suffix(p.suffix + ".tmp")
@@ -3418,8 +4161,26 @@ def load_ppo_checkpoint(
     schema = ckpt.get("ppo_schema_version")
     if schema != PPO_NET_SCHEMA_VERSION:
         raise ValueError(f"Checkpoint schema mismatch: got {schema}, expected {PPO_NET_SCHEMA_VERSION}")
-    cfg = ckpt["cfg"]
-    expected_hash = compute_feature_hash(int(cfg["encoder_version"]), int(cfg["max_seats"]))
+    cfg = dict(ckpt["cfg"])
+    if cfg.get("use_option_film", False) and "option_film_bounded" not in cfg:
+        # Legacy pre-fix checkpoint (e.g. forensic M6-Pro distill_ema.pt): preserve unbounded OptionFiLM.
+        cfg["option_film_bounded"] = False
+    cfg_enc = int(cfg["encoder_version"])
+    hdr_enc = ckpt.get("encoder_version")
+    if hdr_enc is not None and int(hdr_enc) != cfg_enc:
+        raise ValueError(
+            f"Checkpoint encoder_version header/cfg mismatch: header={hdr_enc} vs cfg={cfg_enc}"
+        )
+    if cfg_enc not in (17, 18):
+        raise ValueError(
+            f"Unsupported checkpoint encoder_version={cfg_enc} for FastArkNovaPPONet (supported: 17, 18)"
+        )
+    expected_hash = compute_feature_hash(
+        cfg_enc,
+        int(cfg["max_seats"]),
+        enc_v20=bool(cfg.get("enc_v20", False)),
+        use_v20_public_history=bool(cfg.get("use_v20_public_history", False)),
+    )
     saved_hash = ckpt.get("feature_hash")
     if saved_hash != expected_hash:
         raise ValueError(
@@ -3443,6 +4204,9 @@ def load_ppo_checkpoint(
 
 
 OPTION_FILM_GRAFT_KEYS: frozenset[str] = frozenset(
+    {"pol_state_gate.weight", "pol_state_gate.bias", "pol_opt_gate.weight", "pol_opt_gate_norm.weight"}
+)
+OPTION_FILM_GRAFT_KEYS_UNBOUNDED: frozenset[str] = frozenset(
     {"pol_state_gate.weight", "pol_state_gate.bias", "pol_opt_gate.weight"}
 )
 HL_GAUSS_GRAFT_HEAD_PREFIXES: tuple[str, ...] = (
@@ -3457,35 +4221,175 @@ HL_GAUSS_GRAFT_DROP_EXACT: frozenset[str] = frozenset({"vp_skip"})
 def graft_option_film(
     src_model: FastArkNovaPPONet,
     device: torch.device | None = None,
+    *,
+    bounded: bool = True,
 ) -> tuple[FastArkNovaPPONet, bool]:
-    """Zero-init graft `use_option_film=True` onto a pretrained `use_option_film=False` network.
+    """Zero-init graft bounded `use_option_film=True` onto a pretrained `use_option_film=False` network.
 
     Enforces an exact `strict=False` whitelist (`OPTION_FILM_GRAFT_KEYS`) so zero unintended keys
     are missing or unexpected. Zero-initializes `pol_opt_gate.weight` while keeping `pol_state_gate`
-    at standard non-zero init (LoRA-style bilinear zero-init), guaranteeing:
+    at standard non-zero init (and `_RMSNorm` + `0.5*tanh`/`tanh` bounds when `bounded=True`), guaranteeing:
       - Step-0 forward policy logits match `src_model` within `<= 1e-6` (`0.00e+00` in fp32), AND
       - Step-0 backward produces non-zero finite gradients on `pol_opt_gate.weight` (and on both
         `pol_state_gate` and `pol_opt_gate` after a single optimizer step).
     """
-    if src_model.use_option_film and src_model.pol_state_gate is not None and src_model.pol_opt_gate is not None:
+    want_bounded = bool(bounded)
+    if (
+        src_model.use_option_film
+        and src_model.pol_state_gate is not None
+        and src_model.pol_opt_gate is not None
+        and bool(src_model.option_film_bounded) == want_bounded
+    ):
         out = src_model.to(device) if device is not None else src_model
         return out, False
 
     cfg = dict(src_model.cfg)
     cfg["use_option_film"] = True
+    cfg["option_film_bounded"] = want_bounded
     grafted = FastArkNovaPPONet(**cfg)
     incompat = grafted.load_state_dict(src_model.state_dict(), strict=False)
     if incompat.unexpected_keys:
         raise RuntimeError(f"Unexpected keys during option_film graft: {incompat.unexpected_keys}")
     missing_set = set(incompat.missing_keys)
-    if missing_set != OPTION_FILM_GRAFT_KEYS:
+    expected_keys = OPTION_FILM_GRAFT_KEYS if want_bounded else OPTION_FILM_GRAFT_KEYS_UNBOUNDED
+    if missing_set != expected_keys:
         raise RuntimeError(
             f"Missing-key whitelist mismatch during option_film graft: "
-            f"got {sorted(missing_set)}, expected {sorted(OPTION_FILM_GRAFT_KEYS)}"
+            f"got {sorted(missing_set)}, expected {sorted(expected_keys)}"
         )
     assert grafted.pol_opt_gate is not None and grafted.pol_state_gate is not None
     with torch.no_grad():
         grafted.pol_opt_gate.weight.zero_()
+    grafted.ban_upgrade_word_id = src_model.ban_upgrade_word_id
+    grafted.ban_upgrade_card = src_model.ban_upgrade_card
+    if device is not None:
+        grafted = grafted.to(device)
+    return grafted, True
+
+
+def slice_v20_batch_to_v18(batch: dict[str, Any]) -> dict[str, Any]:
+    """Explicitly project a `v20` batch onto its bit-identical `v18` prefix (zero-copy views).
+
+    Used strictly when a legacy `v18` (`enc_v20=False`) opponent or anchor model evaluates
+    states produced by an `enc_v20=True` collector/buffer, without weakening `FastArkNovaPPONet`'s
+    fail-fast T0-6 schema guard against accidental silent truncation.
+    """
+    out: dict[str, Any] = {}
+    for k, v in batch.items():
+        if k in ("v20_global", "pub_history"):
+            continue
+        if isinstance(v, torch.Tensor):
+            if k in ("packed_set_extras", "set_extras") and v.shape[-1] == SET_EXTRA_V20:
+                out[k] = v[..., :9]
+            elif k == "maps_dyn" and v.shape[-1] == MAP_DYN_V20:
+                out[k] = v[..., :13]
+            elif k == "option_numbers" and v.shape[-1] == OPT_NUMBERS_V20:
+                out[k] = v[..., :15]
+            else:
+                out[k] = v
+        else:
+            out[k] = v
+    return out
+
+
+def graft_v20(
+    src_model: FastArkNovaPPONet,
+    device: torch.device | None = None,
+    *,
+    enc_v20: bool = True,
+    use_v20_public_history: bool = False,
+    v20_side_hidden: int = V20_SIDE_HIDDEN,
+) -> tuple[FastArkNovaPPONet, bool]:
+    """Zero-init graft `v20` representation extensions (+ optional `128d` public history) onto a `v18+v19` network.
+
+    Preserves mathematically exact `0.00e+00` Step-0 forward parity (`logp`, `v_win`, `v_mgn`) on
+    `4.5B` / `3.0B` / `T_bu_20m` checkpoints even with arbitrary finite values in all new `v20` channels:
+      1. `card_context.weight`: copies `[:9]` and zeros suffix `[9:18]` (no pre-RMSNorm).
+      2. `map_cell.weight`: copies `w_d[:, :13]`, zeros `[13:21]`, shifts `w_b[:, 13:] -> [:, 21:]`.
+      3. `opt_dense.weight`: copies `opt_numbers[:, :15]`, zeros `[15:34]`, shifts `[slot, cell_mean, cell_max]`.
+      4. `pol_v20_side` & `value_trunk_v20_side`: parallel `_RMSNorm -> Linear(192) -> SiLU -> zero-init Linear`
+         added directly after `policy_trunk[0]` and `value_trunk[0]` (leaving `scalars`/`input_norm` untouched!).
+    """
+    want_v20 = bool(enc_v20) or bool(src_model.enc_v20)
+    want_hist = bool(use_v20_public_history) or bool(src_model.use_v20_public_history)
+    if (not want_v20) and (not want_hist):
+        out = src_model.to(device) if device is not None else src_model
+        return out, False
+    if bool(src_model.enc_v20) == want_v20 and bool(src_model.use_v20_public_history) == want_hist:
+        out = src_model.to(device) if device is not None else src_model
+        return out, False
+    if src_model._v20_side_dim > 0:
+        raise ValueError(
+            "Cannot re-graft v20 side-adapter width onto a model that already has a v20 side-adapter "
+            "(changing _RMSNorm denominator would break Step-0 parity). Graft from a v18 base checkpoint."
+        )
+
+    cfg = dict(src_model.cfg)
+    cfg["enc_v20"] = want_v20
+    cfg["use_v20_public_history"] = want_hist
+    cfg["v20_side_hidden"] = int(v20_side_hidden)
+    grafted = FastArkNovaPPONet(**cfg)
+
+    src_sd = src_model.state_dict()
+    dst_sd = grafted.state_dict()
+    for k, src_t in src_sd.items():
+        if k not in dst_sd:
+            raise RuntimeError(f"Unexpected source key missing from v20 target: {k}")
+        if k == "card_context.weight" and src_t.shape != dst_sd[k].shape:
+            se_old = src_model._set_extra_dim
+            se_new = grafted._set_extra_dim
+            assert src_t.shape == (grafted.card_dim, se_old) and dst_sd[k].shape == (grafted.card_dim, se_new)
+            w_new = torch.zeros_like(dst_sd[k])
+            w_new[:, :se_old] = src_t
+            dst_sd[k] = w_new
+        elif k == "map_cell.weight" and src_t.shape != dst_sd[k].shape:
+            c_old = src_model._dyn_cell_dim
+            c_new = grafted._dyn_cell_dim
+            bf = encode.BOARD_FEATURES
+            assert src_t.shape == (grafted.map_cell_dim, c_old + bf)
+            assert dst_sd[k].shape == (grafted.map_cell_dim, c_new + bf)
+            w_new = torch.zeros_like(dst_sd[k])
+            w_new[:, :c_old] = src_t[:, :c_old]
+            w_new[:, c_new:] = src_t[:, c_old:]
+            dst_sd[k] = w_new
+        elif k == "opt_dense.weight" and src_t.shape != dst_sd[k].shape:
+            o_old = src_model._opt_num_dim
+            o_new = grafted._opt_num_dim
+            tail = 5 + 2 * grafted.map_cell_dim
+            assert src_t.shape == (grafted.option_dim, o_old + tail)
+            assert dst_sd[k].shape == (grafted.option_dim, o_new + tail)
+            w_new = torch.zeros_like(dst_sd[k])
+            w_new[:, :o_old] = src_t[:, :o_old]
+            w_new[:, o_new:] = src_t[:, o_old:]
+            dst_sd[k] = w_new
+        else:
+            if src_t.shape != dst_sd[k].shape:
+                raise RuntimeError(
+                    f"Shape mismatch during v20 graft on {k}: {tuple(src_t.shape)} vs {tuple(dst_sd[k].shape)}"
+                )
+            dst_sd[k] = src_t.clone()
+
+    extra_keys = [k for k in dst_sd.keys() if k not in src_sd]
+    bad_extra = [k for k in extra_keys if not k.startswith(V20_SIDE_PREFIXES)]
+    if bad_extra:
+        raise RuntimeError(f"Non-whitelist new keys during v20 graft: {sorted(bad_extra)}")
+    grafted.load_state_dict(dst_sd, strict=True)
+    with torch.no_grad():
+        if grafted.pol_v20_side is not None:
+            nn.init.zeros_(grafted.pol_v20_side[-1].weight)
+            nn.init.zeros_(grafted.pol_v20_side[-1].bias)
+        if grafted.value_trunk_v20_side is not None:
+            nn.init.zeros_(grafted.value_trunk_v20_side[-1].weight)
+            nn.init.zeros_(grafted.value_trunk_v20_side[-1].bias)
+        if getattr(grafted, "obs_val_v20_side", None) is not None:
+            nn.init.zeros_(grafted.obs_val_v20_side[-1].weight)
+            nn.init.zeros_(grafted.obs_val_v20_side[-1].bias)
+        if getattr(grafted, "obs_belief_v20_side", None) is not None:
+            nn.init.zeros_(grafted.obs_belief_v20_side[-1].weight)
+            nn.init.zeros_(grafted.obs_belief_v20_side[-1].bias)
+        if getattr(grafted, "vsearch_v20_side", None) is not None:
+            nn.init.zeros_(grafted.vsearch_v20_side[-1].weight)
+            nn.init.zeros_(grafted.vsearch_v20_side[-1].bias)
     grafted.ban_upgrade_word_id = src_model.ban_upgrade_word_id
     grafted.ban_upgrade_card = src_model.ban_upgrade_card
     if device is not None:
@@ -3579,6 +4483,7 @@ def strip_obs_belief_to_vobs_only(
         "vsearch_res_hidden",
         "vsearch_dropout",
         "vsearch_use_res",
+        "vsearch_use_trunk",
     ):
         cfg.pop(k, None)
     stripped = FastArkNovaPPONet(**cfg)
@@ -3597,6 +4502,73 @@ def strip_obs_belief_to_vobs_only(
         stripped = stripped.to(device)
     stripped.eval()
     return stripped
+
+
+def export_vsearch_trunk_as_base_world(
+    src_model: FastArkNovaPPONet,
+    device: torch.device | None = None,
+    *,
+    strip_obs_belief: bool = False,
+) -> FastArkNovaPPONet:
+    """Promote trained `vsearch_trunk` + `vsearch_val_head` + `vsearch_mgn_head` directly into
+    base `value_trunk` / `val_head` / `mgn_head` (keeping policy, encoders, V_obs, BeliefNet 100%
+    bit-identical) for zero-overhead drop-in deployment to `18793/18796`."""
+    if not getattr(src_model, "use_vsearch_head", False) or getattr(src_model, "vsearch_trunk", None) is None:
+        raise ValueError("export_vsearch_trunk_as_base_world requires use_vsearch_head=True and vsearch_trunk")
+    if getattr(src_model, "vsearch_res_mlp", None) is not None:
+        raise ValueError("Cannot promote vsearch_trunk when vsearch_res_mlp is also active")
+    cfg = dict(src_model.cfg)
+    drop_keys = [
+        "use_vsearch",
+        "vsearch_res_hidden",
+        "vsearch_dropout",
+        "vsearch_use_res",
+        "vsearch_use_trunk",
+        "use_vrank_head",
+        "vrank_hidden",
+        "vrank_max_delta",
+        "vrank_dropout",
+    ]
+    if strip_obs_belief:
+        drop_keys.extend(
+            [
+                "use_obs_belief",
+                "obs_belief_hidden",
+                "obs_belief_final_dim",
+                "obs_belief_hand_dim",
+                "obs_belief_dropout",
+                "use_obs_history",
+                "obs_history_dim",
+                "use_obs_opp_intent",
+            ]
+        )
+    for k in drop_keys:
+        cfg.pop(k, None)
+    promoted = FastArkNovaPPONet(**cfg)
+    src_sd = src_model.state_dict()
+    skip_pfx = VRANK_PREFIXES + VSEARCH_PREFIXES + (OBS_BELIEF_PREFIXES if strip_obs_belief else ())
+    out_sd: dict[str, torch.Tensor] = {}
+    for k, v in src_sd.items():
+        if k.startswith(skip_pfx):
+            continue
+        out_sd[k] = v.detach().clone()
+    for src_pfx, dst_pfx in (
+        ("vsearch_trunk.", "value_trunk."),
+        ("vsearch_v20_side.", "value_trunk_v20_side."),
+        ("vsearch_val_head.", "val_head."),
+        ("vsearch_mgn_head.", "mgn_head."),
+    ):
+        for k, v in src_sd.items():
+            if k.startswith(src_pfx):
+                out_sd[dst_pfx + k[len(src_pfx) :]] = v.detach().clone()
+    incompat = promoted.load_state_dict(out_sd, strict=True)
+    assert not incompat.missing_keys and not incompat.unexpected_keys
+    promoted.ban_upgrade_word_id = src_model.ban_upgrade_word_id
+    promoted.ban_upgrade_card = src_model.ban_upgrade_card
+    if device is not None:
+        promoted = promoted.to(device)
+    promoted.eval()
+    return promoted
 
 
 def compute_policy_surrogate(
@@ -4160,6 +5132,74 @@ def _run_cpu_unit_tests() -> None:
     assert any(isinstance(m, nn.Dropout) for m in net_att.obs_val_head)
     assert not any(isinstance(m, nn.Dropout) for m in net_att.val_head)
     print("[model_ppo Track #2 Guard PASS] obs_only ValueError + obs_val_dropout key preservation OK!")
+
+    # T0-6 Strict Schema & No-Silent-Zero-Padding Guard Tests
+    def _expect_val_err(fn, label: str) -> None:
+        try:
+            with torch.no_grad():
+                fn()
+        except ValueError:
+            return
+        raise AssertionError(f"Expected ValueError for {label}, but call succeeded silently!")
+
+    net_hist = FastArkNovaPPONet(
+        encoder_version=18,
+        set_encoder="set_film",
+        set_attention=1,
+        set_queries=12,
+        map_cell_dim=32,
+        hex_gnn_layers=1,
+        value_head="mse",
+        privileged_value=True,
+        use_obs_value=True,
+        use_obs_belief=True,
+        use_obs_history=True,
+        obs_history_dim=128,
+        val_dropout=0.0,
+    ).eval()
+
+    # 1. Exact spec passes; wrong spec raises ValueError
+    net_hist.validate_obs_spec(
+        encoder_version=18, max_seats=2, scalars_dim=493, set_extra_dim=9, map_dyn_dim=13, opt_num_dim=15, pub_history_dim=128
+    )
+    _expect_val_err(lambda: net_hist.validate_obs_spec(encoder_version=20), "validate_obs_spec enc_v20")
+    _expect_val_err(lambda: net_hist.validate_obs_spec(enc_v20=True), "validate_obs_spec enc_v20=True")
+    _expect_val_err(lambda: net_hist.validate_obs_spec(set_extra_dim=18), "validate_obs_spec set_extra=18")
+    _expect_val_err(lambda: net_hist.validate_obs_spec(map_dyn_dim=21), "validate_obs_spec map_dyn=21")
+    _expect_val_err(lambda: net_hist.validate_obs_spec(opt_num_dim=34), "validate_obs_spec opt_num=34")
+
+    # 2. Strict default rejects mismatched dims, enc_version, v20_global, and missing/wrong pub_history
+    b_bad_enc = {**packed, "encoder_version": 20}
+    _expect_val_err(lambda: net_hist.forward_act(b_bad_enc), "batch encoder_version=20 on v18 model")
+    b_v20_g = {**packed, "v20_global": torch.zeros((B, 70))}
+    _expect_val_err(lambda: net_hist.forward_act(b_v20_g), "v20_global on v18 model")
+    b_wide_se = {**packed, "packed_set_extras": torch.zeros((B, p_ids.shape[1], 18))}
+    _expect_val_err(lambda: net_hist.forward_act(b_wide_se), "wide set_extras=18 default")
+    _expect_val_err(lambda: net_hist.forward_act(b_wide_se, allow_zero_pad_graft=True), "wide set_extras=18 even with graft")
+    b_narrow_se = {**packed, "packed_set_extras": packed["packed_set_extras"][..., :4]}
+    _expect_val_err(lambda: net_hist.forward_act(b_narrow_se), "narrow set_extras=4 default")
+    b_narrow_map = {**packed, "maps_dyn": packed["maps_dyn"][..., :11]}
+    _expect_val_err(lambda: net_hist.forward_act(b_narrow_map), "narrow maps_dyn=11 default")
+    b_wide_opt = {**packed, "option_numbers": torch.zeros((M, 34))}
+    _expect_val_err(lambda: net_hist.forward_act(b_wide_opt), "wide option_numbers=34 default")
+    _expect_val_err(lambda: net_hist.forward_obs_belief(packed), "missing pub_history when use_obs_history=True")
+    b_short_ph = {**packed, "pub_history": torch.zeros((B, 64))}
+    _expect_val_err(lambda: net_hist.forward_obs_belief(b_short_ph), "short pub_history=64 default")
+    b_wide_ph = {**packed, "pub_history": torch.zeros((B, 192))}
+    _expect_val_err(lambda: net_hist.forward_obs_belief(b_wide_ph, allow_zero_pad_graft=True), "wide pub_history=192 even with graft")
+
+    # 3. Explicit allow_zero_pad_graft=True allows strictly narrower right-zero-padding and matches explicit zeros!
+    with torch.no_grad():
+        b_ok_ph = {**packed, "pub_history": torch.zeros((B, 128))}
+        bf_exp, bh_exp, ve_exp = net_hist.forward_obs_belief(b_ok_ph)
+        bf_gr, bh_gr, ve_gr = net_hist.forward_obs_belief(packed, allow_zero_pad_graft=True)
+        bf_sp, bh_sp, ve_sp = net_hist.forward_obs_belief(b_short_ph, allow_zero_pad_graft=True)
+        assert float((bf_exp - bf_gr).abs().max().item()) == 0.0
+        assert float((bh_exp - bh_sp).abs().max().item()) == 0.0
+        assert float((ve_exp - ve_gr).abs().max().item()) == 0.0
+        lp_gr, vw_gr, _ = net_hist.forward_act(b_narrow_se, allow_zero_pad_graft=True)
+        assert torch.isfinite(lp_gr).all() and vw_gr is not None and torch.isfinite(vw_gr).all()
+    print("[model_ppo T0-6 Strict Schema & No-Silent-Zero-Pad Guard PASS] all mismatch/graft checks OK!")
 
 
 if __name__ == "__main__":

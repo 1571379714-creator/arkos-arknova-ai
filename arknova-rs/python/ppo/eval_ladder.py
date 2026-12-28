@@ -36,7 +36,7 @@ import torch
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str((Path(__file__).resolve().parents[3] / "oracle" / "python-marine-draft")),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/research/python-marine-draft-20261114",
     )
 )
 DL_ROOT = Path("/mnt/c/Users/Administrator/Downloads")
@@ -46,6 +46,12 @@ if str(ORACLE_ROOT) not in sys.path:
     sys.path.insert(0, str(ORACLE_ROOT))
 if str(RS_ROOT) not in sys.path:
     sys.path.insert(0, str(RS_ROOT))
+_PY_EXT_DIR = RS_ROOT / "py_ext"
+if _PY_EXT_DIR.is_dir():
+    _py_ext_s = str(_PY_EXT_DIR)
+    if _py_ext_s in sys.path:
+        sys.path.remove(_py_ext_s)
+    sys.path.insert(0, _py_ext_s)
 
 import arknova_rs
 from arknova import cards as an_cards, engine as an_engine
@@ -218,6 +224,9 @@ def _to_tensors_pol(batch: dict, device: torch.device, keys=UNPACKED_POL_KEYS) -
         else:
             target_dtype = torch.float32
         out[k] = _PIN_CACHE.to_device(k, batch[k], target_dtype, device, use_pin=use_pin)
+    for opt_k in ("v20_global", "pub_history"):
+        if opt_k in batch and opt_k not in out:
+            out[opt_k] = _PIN_CACHE.to_device(opt_k, batch[opt_k], torch.float32, device, use_pin=use_pin)
     return out
 
 
@@ -308,13 +317,15 @@ def _forward_policy_value(
             keys = UNPACKED_POL_KEYS if use_obs else _UNPACKED_VAL_KEYS
         tbatch = _to_tensors_pol(batch, device, keys=keys)
         with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
-            cards, card_tok, inputs, actor_cells, p_opt_slots = model._encode_state(tbatch, pack_len=pack_len)
-            state = model.policy_trunk(inputs)
+            cards, card_tok, inputs, actor_cells, p_opt_slots, moe_gates = model._encode_state_full(
+                tbatch, pack_len=pack_len
+            )
+            state = model._run_policy_trunk(inputs, moe_gates, batch=tbatch)
             logp, _, _ = model._score_options(
                 tbatch, cards, card_tok, state, actor_cells, p_opt_slots, return_entropy=False
             )
             if use_obs:
-                o_state = model.obs_value_trunk(inputs)
+                o_state = model._run_obs_value_trunk(inputs, batch=tbatch)
                 vw, vm = model.value_from_logits(
                     model.obs_val_head(o_state), model.obs_mgn_head(o_state), batch=tbatch
                 )
@@ -595,8 +606,12 @@ def eval_rust_h2h(
         s = seed_base + d
         games.append((s, 0))
         games.append((s, 1))
-    a_v18 = bool(getattr(model_a, "encoder_version", 17) >= 18)
-    b_v18 = bool(getattr(model_b, "encoder_version", 17) >= 18)
+    a_enc_v20 = bool(getattr(model_a, "enc_v20", False))
+    b_enc_v20 = bool(getattr(model_b, "enc_v20", False))
+    a_collect_hist = bool(getattr(model_a, "use_v20_public_history", False))
+    b_collect_hist = bool(getattr(model_b, "use_v20_public_history", False))
+    a_v18 = bool(getattr(model_a, "encoder_version", 17) >= 18) or a_enc_v20
+    b_v18 = bool(getattr(model_b, "encoder_version", 17) >= 18) or b_enc_v20
     a_priv = bool(
         a_sims > 0
         and (not a_obs_value)
@@ -607,8 +622,7 @@ def eval_rust_h2h(
         and (not b_obs_value)
         and (getattr(model_b, "privileged", False) or getattr(model_b, "use_world_value", False))
     )
-    runner = arknova_rs.HeadToHeadRunner(
-        games,
+    h2h_base_kw = dict(
         a_sims=a_sims,
         a_build_sims=a_build_sims,
         a_sub_sims=a_sub_sims,
@@ -631,13 +645,32 @@ def eval_rust_h2h(
         map_pool=map_pool,
         b_map_pool=b_map_pool,
     )
+    h2h_v20_kw = dict(
+        a_enc_v20=a_enc_v20,
+        b_enc_v20=b_enc_v20,
+        a_collect_history=a_collect_hist,
+        b_collect_history=b_collect_hist,
+    )
+    try:
+        runner = arknova_rs.HeadToHeadRunner(games, **h2h_base_kw, **h2h_v20_kw)
+    except TypeError:
+        if a_enc_v20 or b_enc_v20 or a_collect_hist or b_collect_hist:
+            raise
+        runner = arknova_rs.HeadToHeadRunner(games, **h2h_base_kw)
     need_dynamic_board = bool(b_map_pool) or (bool(map_pool) and (len(map_pool) > 1 or map_pool[0].lower() != "map0"))
     saved_fb = []
-    if need_dynamic_board:
-        for mdl in (model_a, model_b):
-            if hasattr(mdl, "fixed_board_id") and getattr(mdl, "fixed_board_id") is not None:
-                saved_fb.append((mdl, mdl.fixed_board_id))
-                mdl.fixed_board_id = None
+    saved_strict = []
+    _seen_mdl = set()
+    for mdl in (model_a, model_b):
+        if id(mdl) in _seen_mdl:
+            continue
+        _seen_mdl.add(id(mdl))
+        if need_dynamic_board and hasattr(mdl, "fixed_board_id") and getattr(mdl, "fixed_board_id") is not None:
+            saved_fb.append((mdl, mdl.fixed_board_id))
+            mdl.fixed_board_id = None
+        if (bool(getattr(mdl, "enc_v20", False)) or bool(getattr(mdl, "use_v20_public_history", False))) and hasattr(mdl, "strict_v20_inputs"):
+            saved_strict.append((mdl, bool(mdl.strict_v20_inputs)))
+            mdl.strict_v20_inputs = True
     t0 = time.perf_counter()
     cards_stats = [0, 0]  # [cards_picks, total_act_picks] for Model A
     batch_idx = 0
@@ -675,6 +708,8 @@ def eval_rust_h2h(
         torch.cuda.synchronize(device)
     for mdl, fb in saved_fb:
         mdl.fixed_board_id = fb
+    for mdl, st_flag in saved_strict:
+        mdl.strict_v20_inputs = st_flag
     dt = time.perf_counter() - t0
 
     raw = runner.results()
@@ -1227,6 +1262,11 @@ def main() -> None:
                 map_pool=map_pool,
                 b_map_pool=b_map_pool,
             )
+            s["seed_base"] = int(args.seed_base)
+            s["deals"] = int(args.deals)
+            s["seed_range"] = [int(args.seed_base), int(args.seed_base) + int(args.deals) - 1]
+            s["map_pool"] = list(map_pool)
+            s["ckpt"] = str(args.ckpt)
             results[r] = s
             print(format_eval_line(f"vs {r}", s), flush=True)
         if args.out_json:

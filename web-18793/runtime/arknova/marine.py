@@ -343,7 +343,7 @@ def reveal_sponsors(state, p, count):
         state.discard.extend(revealed)
 
 
-def search_icon(state, p, icon, *, recycle=False):
+def search_icon(state, p, icon, *, recycle=True):
     """Reveal in draw order, take the first matching icon, and return misses to the bottom."""
     def matches(card):
         facts = cards.opening_card(state, card)
@@ -557,8 +557,10 @@ def _project_reward_options(state, frame):
             label = E.equivalent_gains(state, p, gains + token_gains)
             if label:
                 return [Option(("done",), label)]
-    if token is not None and program:
+    if token is not None and len(program) == 1:
         return [Option(("project",)), Option(("cube",))]
+    if token is not None and len(program) > 1:
+        return [Option(("cube",))] + [Option(("project", idx)) for idx, _ in enumerate(program)]
     if token is not None:
         return [Option(("cube",))]
     return [Option(("project", idx)) for idx, _ in enumerate(program)]
@@ -575,11 +577,13 @@ def _project_reward_order(state, frame, option):
             push(state, "marine_project_cube", p, token=token)
         push(state, "marine_project_rewards", p, source=data["source"], program=program)
     elif option.key == ("cube",):
-        if program:
+        if len(program) == 1:
+            push(state, "marine_project_rewards", p, source=data["source"], program=program)
+        elif program:
             push(state, "marine_project_reward_order", p, source=data["source"], token=None, program=program)
         E.take_map_token(state, p, token)
     elif option.key == ("project",):
-        push(state, "marine_project_reward_order", p, source=data["source"], token=token, program=[])
+        push(state, "marine_project_cube", p, token=token)
         if len(program) == 1:
             push(state, "marine_project_rewards", p, source=data["source"], program=program)
         else:
@@ -587,8 +591,12 @@ def _project_reward_order(state, frame, option):
     else:
         idx = option.key[1]
         remaining = [eff for i, eff in enumerate(program) if i != idx]
-        if remaining:
-            push(state, "marine_project_reward_order", p, source=data["source"], token=None, program=remaining)
+        if len(remaining) == 1 and token is None:
+            push(state, "marine_project_effect", p, source=data["source"], effect=remaining[0])
+        elif remaining:
+            push(state, "marine_project_reward_order", p, source=data["source"], token=token, program=remaining)
+        elif token is not None:
+            push(state, "marine_project_cube", p, token=token)
         push(state, "marine_project_effect", p, source=data["source"], effect=program[idx])
 
 

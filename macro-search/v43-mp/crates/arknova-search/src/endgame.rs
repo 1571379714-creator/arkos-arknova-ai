@@ -578,6 +578,7 @@ impl EndgameMatchRunner {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: false,
+            euclid_rel_seat: false,
         };
         let batch = encode_batch(&items, enc_cfg, data);
         self.pending_kind = Some(kind);
@@ -862,6 +863,7 @@ impl EndgameMatchRunner {
             } else {
                 self.endgame_v18_housing
             },
+            euclid_rel_seat: false,
         };
         let batch = encode_batch(&items, enc_cfg, data);
         self.pending_kind = Some(kind);

@@ -24,12 +24,9 @@ PROJECT_TRACK_TILE = "base_project_requirement_icon_1"
 def _workers_needed(player, task):
     """Workers the task would take, or None when it is blocked."""
     out = player.workers_out.get(task, 0)
-    if out == 0:
-        need = 1
-    elif out < (2 if player.ruleset == "marine" else 3):
-        need = 2
-    else:
+    if out >= 2:
         return None
+    need = 1 if out == 0 else 2
     return need if player.active_workers >= need else None
 
 
@@ -239,6 +236,7 @@ def commit_donation(state, p, data=None):
     player = state.players[p]
     player.money -= _donation_cost(state, p, data)
     state.donations += 1
+    state.donation_seats.append(p)
     player.donations += 1
     E.gain(state, p, "conservation", 1)
 
@@ -253,8 +251,16 @@ def _can_take_card(state, p, d):
 
 
 def _anything_possible(state, p, d):
+    player = state.players[p]
+    can_extra_shift = (
+        d["side2"]
+        and state.ruleset == "marine"
+        and player.has_track_tile("extra_shift_1")
+        and any(player.workers_out.values())
+        and (d["remaining"] >= 2 or d["variant"] == 2)
+    )
     return (bool(_task_options(state, p, d["remaining"], d["used"], d["side2"], d["variant"]))
-            or _can_donate(state, p, d) or _can_take_card(state, p, d))
+            or _can_donate(state, p, d) or _can_take_card(state, p, d) or can_extra_shift)
 
 
 def feasible(state, p, strength):
@@ -315,6 +321,7 @@ def _apply(state, frame, option):
             return
         player.money -= _donation_cost(state, p, d)
         state.donations += 1
+        state.donation_seats.append(p)
         player.donations += 1
         d["donated"] = True
 

@@ -1295,13 +1295,9 @@ pub fn take_partner_zoo(
         state.partner_zoos_available &= !continent.bit();
     }
     if state.is_marine() {
-        with_marine_collector(state, p, true, data, |st| {
+        with_marine_collector(state, p, false, data, |st| {
             icons_played(st, p, &[(continent.to_icon(), 1)], &before, data);
-        });
-        state.push(Frame::MarineDevRewards {
-            player: p,
-            kind: DevRewardKind::PartnerZooSlots,
-            slot,
+            development_rewards(st, p, DevRewardKind::PartnerZooSlots, slot, data);
         });
     } else {
         icons_played(state, p, &[(continent.to_icon(), 1)], &before, data);
@@ -1413,28 +1409,80 @@ pub fn take_university(
         University::ScienceRep => 1,
         _ => 0,
     };
-    if state.is_marine() {
-        with_marine_collector(state, p, true, data, |st| {
-            if science > 0 {
-                icons_played(st, p, &[(Icon::Science, science)], &before, data);
-            }
-        });
-        state.push(Frame::MarineDevRewards {
-            player: p,
-            kind: DevRewardKind::UniversitySlots,
-            slot,
-        });
-    } else {
-        if science > 0 {
-            icons_played(state, p, &[(Icon::Science, science)], &before, data);
-        }
-        development_rewards(state, p, DevRewardKind::UniversitySlots, slot, data);
-    }
     let rep = match uni {
         University::Hand => 1,
         University::ScienceRep => 2,
         _ => 0,
     };
+    if state.is_marine() {
+        with_marine_collector(state, p, false, data, |st| {
+            if science > 0 {
+                icons_played(st, p, &[(Icon::Science, science)], &before, data);
+            }
+            development_rewards(st, p, DevRewardKind::UniversitySlots, slot, data);
+            if rep > 0 {
+                collect_marine_item(
+                    st,
+                    p,
+                    MarineEffectItem {
+                        source: MarineEffectSource::Static(uni.as_str()),
+                        op: MarineEffectOp::Gain {
+                            kind: ResourceKind::Reputation,
+                            amount: rep,
+                        },
+                    },
+                );
+            }
+        });
+        return;
+    }
+    if science > 0 {
+        icons_played(state, p, &[(Icon::Science, science)], &before, data);
+    }
+    let mdef = data.map(state.map_id_for(p));
+    let mut program: SmallVec<[MapReward; 4]> = mdef.university_slots[slot].iter().copied().collect();
+    for pd in &mdef.paired_development {
+        let bit = 1u8 << pd.ordinal;
+        let pl = &mut state.players[p as usize];
+        if (pl.development_claims & bit) == 0
+            && pl.partner_zoos.len() >= pd.req_pz as usize
+            && pl.universities.len() >= pd.req_uni as usize
+        {
+            pl.development_claims |= bit;
+            program.extend_from_slice(&pd.effects);
+        }
+    }
+    if rep > 0 && !program.is_empty() {
+        let mut items: Vec<MarineEffectItem> = Vec::with_capacity(program.len() + 1);
+        for &reward in &program {
+            if matches!(
+                reward,
+                MapReward::MaskNextActionStrength | MapReward::UnlockTournamentDiscardBoost
+            ) || (state.turn.is_some()
+                && matches!(
+                    reward,
+                    MapReward::OptionalMoveActionCard(_) | MapReward::MarkDisplayAnimal
+                ))
+            {
+                execute_marine_map_reward(state, p, reward, data);
+            } else {
+                items.push(MarineEffectItem {
+                    source: MarineEffectSource::Static("map"),
+                    op: MarineEffectOp::MapReward(reward),
+                });
+            }
+        }
+        items.push(MarineEffectItem {
+            source: MarineEffectSource::Static(uni.as_str()),
+            op: MarineEffectOp::Gain {
+                kind: ResourceKind::Reputation,
+                amount: rep,
+            },
+        });
+        queue_marine_effects(state, p, items, false, data);
+        return;
+    }
+    apply_map_rewards(state, p, &program, data);
     if rep > 0 {
         gain(
             state,
@@ -1474,17 +1522,6 @@ pub fn place_building(
         name.unwrap_or(CardId::NONE),
     );
 
-    if let Some(before) = before_aq {
-        with_marine_collector(state, p, false, data, |st| {
-            icons_played(st, p, &[(Icon::Water, 1)], &before, data);
-        });
-    }
-
-    // AFTER_BUILD_HOOKS (`effects.py:806-807`):
-    // Registered order: relocate.after_special_built, sponsor_effects._terrain_build_hook,
-    // sponsor_rules._archaeologist, map_rules._outdoor, map_rules._hollywood -> executed in REVERSED order!
-    // (In Python: _hollywood, _outdoor, _archaeologist, _terrain_build_hook, after_special_built;
-    //  all are push-stack or pure gains, keep exact reverse order!)
     if !state.is_marine() {
         let h_mask = data.map(mid).hollywood_mask;
         if h_mask != 0 {
@@ -1501,44 +1538,40 @@ pub fn place_building(
         while m != 0 {
             let idx = m.trailing_zeros() as usize;
             m &= m - 1;
-            if let Some(bonus) = mdef.cells[idx].bonus {
-                let reward = [crate::data::Map0Def::placement_reward(bonus)];
-                apply_map_rewards(state, p, &reward, data);
+            if mdef.cells[idx].bonus.is_some() {
+                state.push(Frame::Archaeologist { player: p });
             }
         }
     }
-    sponsors::terrain_build_hook(state, p, cells_mask, data);
     relocate::after_special_built(state, p, bid, data);
 
-    if kind == BuildingKind::Pavilion {
-        if collecting_marine_effects(state, p) {
-            state.players[p as usize].appeal += 1;
-        } else {
+    with_marine_collector(state, p, false, data, |st| {
+        if let Some(before) = before_aq {
+            icons_played(st, p, &[(Icon::Water, 1)], &before, data);
+        }
+        sponsors::terrain_build_hook(st, p, cells_mask, data);
+        if kind == BuildingKind::Pavilion {
             gain(
-                state,
+                st,
                 p,
                 ResourceKind::Appeal,
                 1,
                 MarineEffectSource::Static("build"),
                 data,
             );
-        }
-        if state.is_marine() && state.players[p as usize].has_card(data.special.c276) {
-            let bit = 1u8 << p;
-            let already = state
-                .turn
-                .as_ref()
-                .is_some_and(|t| (t.pavilion_x_paid & bit) != 0);
-            if !already {
-                if let Some(ref mut turn) = state.turn {
-                    turn.pavilion_x_paid |= bit;
-                }
-                if collecting_marine_effects(state, p) {
-                    let pl = &mut state.players[p as usize];
-                    pl.xtokens = (pl.xtokens + 1).min(T::MAX_XTOKENS);
-                } else {
+            if st.is_marine() && st.players[p as usize].has_card(data.special.c276) {
+                let bit = 1u8 << p;
+                let already = match st.turn.as_ref() {
+                    Some(t) => (t.pavilion_x_paid & bit) != 0,
+                    None => (st.turn_flags.break_pavilion_x_paid & bit) != 0,
+                };
+                if !already {
+                    match st.turn.as_mut() {
+                        Some(t) => t.pavilion_x_paid |= bit,
+                        None => st.turn_flags.break_pavilion_x_paid |= bit,
+                    }
                     gain(
-                        state,
+                        st,
                         p,
                         ResourceKind::XToken,
                         1,
@@ -1548,9 +1581,8 @@ pub fn place_building(
                 }
             }
         }
-    }
-
-    coverage_rewards(state, p, &bonuses, bonus_repeats, cells_mask, true, data);
+        coverage_rewards(st, p, &bonuses, bonus_repeats, cells_mask, true, data);
+    });
     bid
 }
 
@@ -1941,8 +1973,17 @@ pub fn project_reward_options(
             }
         }
     }
-    if token.is_some() {
+    if token.is_some() && program.len() == 1 {
         vec![ActionKey::ProjectOrderProject, ActionKey::ProjectOrderCube]
+    } else if token.is_some() && program.len() > 1 {
+        let mut out = Vec::with_capacity(1 + program.len());
+        out.push(ActionKey::ProjectOrderCube);
+        for idx in 0..program.len() {
+            out.push(ActionKey::ProjectOrderIdx(idx));
+        }
+        out
+    } else if token.is_some() {
+        vec![ActionKey::ProjectOrderCube]
     } else {
         (0..program.len()).map(ActionKey::ProjectOrderIdx).collect()
     }
@@ -1977,7 +2018,7 @@ pub fn project_reward_apply(state: &mut GameState, option: &ActionKey, data: &Ga
                     source,
                     program,
                 });
-            } else {
+            } else if !program.is_empty() {
                 state.push(Frame::MarineProjectRewardOrder {
                     player,
                     source,
@@ -2010,7 +2051,7 @@ pub fn project_reward_apply(state: &mut GameState, option: &ActionKey, data: &Ga
         ActionKey::ProjectOrderIdx(idx) => {
             let mut rem = program;
             let chosen = rem.remove(idx);
-            if rem.len() == 1 {
+            if rem.len() == 1 && token.is_none() {
                 let last = rem.pop().unwrap();
                 state.push(Frame::MarineProjectEffect {
                     player,
@@ -2022,8 +2063,10 @@ pub fn project_reward_apply(state: &mut GameState, option: &ActionKey, data: &Ga
                     player,
                     source,
                     program: rem,
-                    token: None,
+                    token,
                 });
+            } else if let Some(tok) = token {
+                state.push(Frame::MarineProjectCube { player, token: tok });
             }
             state.push(Frame::MarineProjectEffect {
                 player,
@@ -2080,7 +2123,7 @@ pub fn run_project_effect(
                 );
             }
             ProjectEffectSpec::RevealUntilIcon(icon) => {
-                search_icon(state, p, icon, false, data);
+                search_icon(state, p, icon, true, data);
             }
             ProjectEffectSpec::TriggerReefDwellers => {
                 state.push(Frame::MarineReefGroup { player: p });
@@ -2419,5 +2462,229 @@ pub fn run_break_income_entry(
         BreakIncomeItem::Sponsor(cid) => {
             sponsors::run_income(state, p, cid, data);
         }
+    }
+}
+
+#[cfg(test)]
+mod issue3_base_university_tests {
+    use super::*;
+    use crate::data::game_data;
+    use crate::engine;
+    use crate::ids::{MapId, Ruleset};
+    use crate::state::GameConfig;
+
+    fn run_uni_order_case(
+        ruleset: Ruleset,
+        map_id: MapId,
+        uni: University,
+        upgrade_first: bool,
+    ) -> i32 {
+        let data = game_data();
+        let cfg = GameConfig {
+            n_players: 2,
+            ruleset,
+            marine_draft: ruleset == Ruleset::Marine,
+            peaceful: false,
+            seat_maps: smallvec![map_id, map_id],
+            promo_packs: if ruleset == Ruleset::Marine { 0b11 } else { 0 },
+            merge_effect_choices: false,
+        };
+        let mut st = engine::new_game_with_config(7, &cfg, data, false);
+        st.stack.clear();
+        st.push(Frame::Turn { player: 0 });
+        st.players[0].reputation = 9;
+        assert!(!is_upgraded(&st, 0, ActionKind::Cards));
+        if map_id == MapId::Plant1 {
+            st.players[0].partner_zoos.push(Continent::Africa);
+        } else {
+            st.players[0].universities.push(University::Science2);
+        }
+        take_university(&mut st, 0, uni, false, data);
+        engine::settle(&mut st, data);
+
+        let opts = engine::legal_options(&st, data);
+        assert_eq!(
+            opts.len(),
+            2,
+            "expected 2 order choices on ({ruleset:?}, {map_id:?}), got {opts:?}"
+        );
+        assert_eq!(opts[0], ActionKey::Reef { source: None, idx: 0 });
+        assert_eq!(opts[1], ActionKey::Reef { source: None, idx: 1 });
+
+        let first_pick = if upgrade_first { opts[0].clone() } else { opts[1].clone() };
+        engine::step(&mut st, &first_pick, data).unwrap();
+
+        for _ in 0..8 {
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) {
+                break;
+            }
+            let cur_opts = engine::legal_options(&st, data);
+            if let Some(upg) = cur_opts
+                .iter()
+                .find(|k| matches!(k, ActionKey::Upgrade(ActionKind::Cards)))
+                .cloned()
+            {
+                engine::step(&mut st, &upg, data).unwrap();
+            } else {
+                engine::step(&mut st, &cur_opts[0].clone(), data).unwrap();
+            }
+        }
+        assert!(is_upgraded(&st, 0, ActionKind::Cards));
+        st.players[0].reputation
+    }
+
+    #[test]
+    fn base_university_rep_can_follow_map_upgrade_marine_and_base() {
+        for ruleset in [Ruleset::Marine, Ruleset::Base] {
+            for map_id in [MapId::Map0, MapId::Plan7, MapId::Plan13, MapId::Plant1] {
+                assert_eq!(run_uni_order_case(ruleset, map_id, University::Hand, true), 10);
+                assert_eq!(run_uni_order_case(ruleset, map_id, University::Hand, false), 9);
+                assert_eq!(
+                    run_uni_order_case(ruleset, map_id, University::ScienceRep, true),
+                    11
+                );
+                assert_eq!(
+                    run_uni_order_case(ruleset, map_id, University::ScienceRep, false),
+                    9
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn first_base_university_on_empty_slot_adds_no_extra_order_frame() {
+        let data = game_data();
+        let mut st = engine::new_game_with_map(7, MapId::Map0, data, false);
+        st.stack.clear();
+        st.push(Frame::Turn { player: 0 });
+        st.players[0].reputation = 5;
+        take_university(&mut st, 0, University::Hand, false, data);
+        engine::settle(&mut st, data);
+        assert!(
+            matches!(st.stack.last(), Some(Frame::Turn { .. })) && st.stack.len() == 1,
+            "expected no extra choice frame on empty slot 0, got {:?}",
+            st.stack
+        );
+        assert_eq!(st.players[0].reputation, 6);
+    }
+
+    #[test]
+    fn reptile_house_capacity_is_5_not_7_and_promo_282_flat_threshold() {
+        let data = game_data();
+        let mut st = engine::new_game_with_map(7, MapId::Map0, data, false);
+        let mdef = data.map(MapId::Map0);
+        let rh_mask = mdef.std_shapes[8][0].mask;
+        let (bid, _) = st.players[0]
+            .zoo
+            .place(mdef, BuildingKind::ReptileHouse, 5, rh_mask, CardId::NONE);
+        let rep_card = data
+            .cards
+            .iter()
+            .find(|c| {
+                c.card_type == CardType::Animal
+                    && c.enc_water == 0
+                    && c.enc_rock == 0
+                    && c.accommodations.iter().any(|a| {
+                        a.kind == crate::data::AccommodationKind::ReptileHouse && a.capacity == 1
+                    })
+            })
+            .expect("size-1 reptile card");
+        st.players[0].zoo.buildings[bid as usize].used = 4;
+        assert!(crate::actions::animals::housings(&st.players[0], rep_card, data)
+            .iter()
+            .any(|&(b, _)| b == bid));
+        st.players[0].zoo.buildings[bid as usize].used = 5;
+        assert!(!crate::actions::animals::housings(&st.players[0], rep_card, data)
+            .iter()
+            .any(|&(b, _)| b == bid));
+
+        // Promo #282: flat 1 CP at >=5 person sponsors (not 2 CP at 10)
+        let c282 = data.special.c282;
+        let others: Vec<CardId> = data
+            .cards
+            .iter()
+            .enumerate()
+            .filter(|&(i, c)| c.is_person_sponsor && CardId(i as u16) != c282)
+            .map(|(i, _)| CardId(i as u16))
+            .collect();
+        for (extra_count, want_cp) in [(3usize, 0i32), (4, 1), (9, 1)] {
+            let mut s2 = engine::new_game_with_map(7, MapId::Map0, data, false);
+            s2.players[0].zoo_cards.clear();
+            s2.players[0].conservation = 0;
+            s2.players[0].zoo_cards.push(c282);
+            s2.players[0]
+                .zoo_cards
+                .extend_from_slice(&others[..extra_count]);
+            scoring::score_promo_endgame(&mut s2, data);
+            assert_eq!(s2.players[0].conservation, want_cp);
+        }
+    }
+
+    #[test]
+    fn base_rules_fixes_sponsors_tokens_and_upgrade_cap() {
+        let data = game_data();
+        let cfg = GameConfig {
+            n_players: 2,
+            ruleset: Ruleset::Base,
+            marine_draft: false,
+            peaceful: false,
+            seat_maps: smallvec![MapId::Map0, MapId::Plan3],
+            promo_packs: 0,
+            merge_effect_choices: false,
+        };
+        let mut st = engine::new_game_with_config(7, &cfg, data, false);
+        st.stack.clear();
+        st.push(Frame::Turn { player: 0 });
+        // Base Map0 token 0 = Snap; Plan3 token 3 = OptionalExtraAction; Plan7 token 3 = OptionalPouch(2)
+        assert_eq!(data.map(MapId::Map0).base_tokens[0].0.as_slice(), &[MapReward::Snap]);
+        assert_eq!(
+            data.map(MapId::Plan3).base_tokens[3].0.as_slice(),
+            &[MapReward::OptionalExtraAction]
+        );
+        assert_eq!(
+            data.map(MapId::Plan7).base_tokens[3].0.as_slice(),
+            &[MapReward::OptionalPouch(2)]
+        );
+        // Base 4-upgrade cap on Map0 (upgrading 4 cards leaves only Skip on 5th upgrade)
+        for &k in &[
+            ActionKind::Animals,
+            ActionKind::Build,
+            ActionKind::Cards,
+            ActionKind::Sponsors,
+        ] {
+            st.push(Frame::Upgrade { player: 0 });
+            engine::step(&mut st, &ActionKey::Upgrade(k), data).unwrap();
+        }
+        st.push(Frame::Upgrade { player: 0 });
+        assert_eq!(engine::legal_options(&st, data), vec![ActionKey::Skip]);
+        st.stack.pop();
+
+        // Base #229 Expert in Small Animals immediate: +1 appeal per small animal in zoo
+        let small_animal = data
+            .cards
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.card_type == CardType::Animal && c.is_small)
+            .map(|(i, _)| CardId(i as u16))
+            .expect("small animal card");
+        st.players[0].zoo_cards.push(small_animal);
+        let a0 = st.players[0].appeal;
+        crate::sponsors::run_base_immediate(&mut st, 0, data.special.c229, data);
+        assert_eq!(st.players[0].appeal, a0 + 1);
+
+        // Search icon recycles discard
+        let bird_id = data
+            .cards
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.card_type == CardType::Animal && c.tags.contains(&Icon::Bird))
+            .map(|(i, _)| CardId(i as u16))
+            .expect("bird card");
+        st.deck.clear();
+        st.discard.clear();
+        st.discard.push(bird_id);
+        st.players[0].hand.clear();
+        search_icon(&mut st, 0, Icon::Bird, true, data);
+        assert!(st.players[0].hand.contains(&bird_id));
     }
 }

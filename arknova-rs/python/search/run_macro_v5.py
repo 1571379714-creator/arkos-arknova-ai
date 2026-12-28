@@ -2,7 +2,7 @@
 """MacroSearch v5.0 (`E0 / E1 / E2b / E2c`) Search Harness, Single-Move Runner,
 Zero-Leak Root Public Winrate Estimator, and HIP/CUDA Graph Micro-Benchmark.
 
-Built for the Arkos 2.0 `arknova-rs/` workspace (`_THIS_REPO`,
+Built exclusively for the isolated repo workspace (`_THIS_REPO`, e.g. `/root/arknova-rs-v6/`,
 `M5-v4-20M`: `max_seats=2`, `encoder_version=18`, `use_v19_map_features=True`,
 `privileged_value=True`, `use_obs_value=False`, `use_aux_heads=True`, `use_inc_aux=True`).
 
@@ -30,6 +30,7 @@ import os
 import re
 import sys
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -38,16 +39,16 @@ import torch
 
 _THIS_REPO = Path(__file__).resolve().parents[2]
 _PY_EXT_DIR = (_THIS_REPO / "py_ext").resolve()
-_DEFAULT_ORACLE_ROOT = str((_THIS_REPO.parent / "oracle" / "python-marine-draft").resolve())
+_DEFAULT_ORACLE_ROOT = (
+    "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+    "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/"
+    "research/python-marine-draft-20261114"
+)
 os.environ.setdefault("ARKNOVA_RS_ROOT", str(_THIS_REPO))
-_EXTRA_PKG = os.environ.get("ARKOS_RS_V20_PKG") or os.environ.get("ARKNOVA_RS_V20_PKG") or ""
 for _p in (
     os.environ.get("ARKNOVA_ORACLE_ROOT", _DEFAULT_ORACLE_ROOT),
     str(_THIS_REPO),
     str(_PY_EXT_DIR),
-    str((_THIS_REPO / "pylibs").resolve()),
-    str((_THIS_REPO / "py_pkg").resolve()),
-    _EXTRA_PKG,
 ):
     if _p and os.path.isdir(_p):
         if _p in sys.path:
@@ -58,25 +59,16 @@ import arknova_rs
 
 
 def assert_isolated_arknova_rs() -> Path:
-    """Guarantee `arknova_rs` is loaded from `<_THIS_REPO>/{py_ext,pylibs,py_pkg}` or `ARKOS_RS_V20_PKG`."""
+    """Guarantee `arknova_rs` is loaded strictly from `<_THIS_REPO>/py_ext`."""
     raw_file = getattr(arknova_rs, "__file__", "") or ""
     if not raw_file:
         raise RuntimeError(
             f"ISOLATION VIOLATION: arknova_rs has no __file__ (expected inside {_PY_EXT_DIR})"
         )
     so_path = Path(raw_file).resolve()
-    allowed = {
-        _PY_EXT_DIR,
-        (_THIS_REPO / "pylibs").resolve(),
-        (_THIS_REPO / "py_pkg").resolve(),
-    }
-    for env_k in ("ARKOS_RS_V20_PKG", "ARKNOVA_RS_V20_PKG", "ARKOS_RS_PKG"):
-        ev = os.environ.get(env_k)
-        if ev:
-            allowed.add(Path(ev).expanduser().resolve())
-    if so_path.parent not in allowed and not hasattr(arknova_rs, "MacroSearcher"):
+    if so_path.parent != _PY_EXT_DIR:
         raise RuntimeError(
-            f"ISOLATION VIOLATION: arknova_rs loaded from {so_path}, expected inside {sorted(str(a) for a in allowed)}"
+            f"ISOLATION VIOLATION: arknova_rs loaded from {so_path}, expected strictly inside {_PY_EXT_DIR}"
         )
     return so_path
 
@@ -92,9 +84,8 @@ configure_rocm_sdpa()
 _OPT_OVERFLOW_RE = re.compile(r"M=(\d+)")
 
 RESERVED_HOLDOUT_RANGES = (
-    (20261209, 20261218),
-    (20261219, 20261299),
-    (20262000, 20262399),
+    (20261200, 20261299),
+    (20262000, 20264499),
 )
 
 FAST_RUSH_MAPS = frozenset({"plana", "map0", "plan3", "plan3a"})
@@ -106,6 +97,8 @@ UNPACKED_POL_KEYS = (
     "set_extras",
     "maps_dyn",
     "maps_bid",
+    "v20_global",
+    "pub_history",
     "counts",
     "option_words",
     "option_cards",
@@ -124,6 +117,8 @@ UNPACKED_VAL_STATE_KEYS = (
     "set_extras",
     "maps_dyn",
     "maps_bid",
+    "v20_global",
+    "pub_history",
     "priv_sets",
     "priv_positions",
     "priv_scalars",
@@ -136,6 +131,8 @@ UNPACKED_OBS_VAL_STATE_KEYS = (
     "set_extras",
     "maps_dyn",
     "maps_bid",
+    "v20_global",
+    "pub_history",
 )
 
 PACKED_VAL_STATE_KEYS = (
@@ -146,6 +143,8 @@ PACKED_VAL_STATE_KEYS = (
     "packed_slot_kind",
     "maps_dyn",
     "maps_bid",
+    "v20_global",
+    "pub_history",
     "priv_sets",
     "priv_positions",
     "priv_scalars",
@@ -159,10 +158,15 @@ PACKED_OBS_VAL_STATE_KEYS = (
     "packed_slot_kind",
     "maps_dyn",
     "maps_bid",
+    "v20_global",
+    "pub_history",
 )
 
 # Exact `E0` (`MacroSearch v4.3 + Public-Info v2`) baseline for `M5-v4-20M` (`max_seats=2`).
-# Every `v5_*` toggle is OFF so `E0` is 0.00e+00 behavior-equivalent to `v4.3`.
+# Dead/shadowed legacy fields removed (`RT-84`): `opp_minimax_w` is shadowed when `opp_pikl_eta > 0`,
+# `verify_margin` is shadowed when `verify_t_thresh > 0`, `me_next_p_thresh`/`me_max_w` are inert when
+# `me_next_cands == 0`, and zero/False Rust defaults (`rollout_temp`, `endgame_proj_blend`,
+# `belief_final_beta`, `opp_sub_fork`, `me_sub_fork`, `traj_val_turn2`, `traj_val_weight2`) are omitted.
 V43_E0_BASE: dict[str, Any] = {
     "kind": "macro",
     "max_seats": 2,
@@ -181,113 +185,49 @@ V43_E0_BASE: dict[str, Any] = {
     "turn_skip_p1_thresh": 0.988,
     "endgame_skip_p1_thresh": 0.992,
     "min_cand_prob": 0.008,
+    "build_per_bucket": 1,
     "frame_scope": 2,
     "prior_weight": 0.003,
-    "endgame_proj_blend": 0.0,
     "halving_first_worlds": 6,
-    "rollout_temp": 0.0,
     "term_mgn_w": 0.15,
-    "belief_final_beta": 0.0,
     "expand_turn_macros": 2,
     "opp_reply_cands": 2,
     "opp_reply_p_thresh": 0.85,
-    "opp_minimax_w": 0.70,
     "opp_pikl_eta": 6.0,
     "traj_val_turn": 8,
     "traj_val_weight": 0.45,
+    # 3-ply actor follow-up requires `me_next_cands >= 2` (0 or 1 runs 2-ply).
     "me_next_cands": 0,
-    "me_next_p_thresh": 0.80,
-    "me_max_w": 0.75,
     "verify_extra_worlds": 12,
-    "verify_margin": 0.07,
     "verify_top_k": 3,
-    "opp_sub_fork": False,
-    "me_sub_fork": False,
-    "traj_val_turn2": 0,
-    "traj_val_weight2": 0.0,
     "verify_t_thresh": 2.2,
     "verify_stage3_worlds": 16,
     "verify_stage3_t_thresh": 1.9,
-    "terminal_anchor_mode": 1,
+    # Current baseline `C*_Uniform` (pending RT-85 unconfounded true-CRN + SPRT re-verification after RT-63):
+    # - `terminal_anchor_mode=0, soft_term_anchor_turns=2`: near-terminal (<= root+8) returns exact `tv`,
+    #   while far single-trajectory terminals (>= root+10) apply 2-turn TD anchor variance damping.
+    #   Rust `terminal_anchor_mode >= 1` semantics remain strictly exact `tv` (pass `--exact-terminal-only` /
+    #   `--terminal-anchor-mode 1` / `--soft-term-anchor-turns 0` to switch to pure exact `tv`).
+    # - `dynamic_score_center=True, legacy_nonterm_score_center_zero=False`: post-graph unified
+    #   `c = +root_vp_lead` across both terminal & non-terminal leaves.
+    "terminal_anchor_mode": 0,
     "soft_term_anchor_turns": 2,
     "dynamic_score_center": True,
     "score_center_scale": 20.0,
-    "top_two_racing": False,
+    "legacy_nonterm_score_center_zero": False,
     "use_public_info_v2": True,
     "use_packed_obs": True,
-    "force_expand_all_upgrades": False,
-    "upgrade_prior_weight": -1.0,
-    # --- MacroSearch v5.0 toggles (ALL OFF in E0!) ---
-    # E1: aux_inc_world dynamic endgame & break alignment + post-crossing 2-ply exact Expectimax
-    "v5_aux_root_gating": False,
-    "v5_root_probe_worlds": 6,
-    "v5_endgame_rem_turns_thresh": 6.5,
-    "v5_endgame_rem_breaks_thresh": 0.35,
-    "v5_proj_race_thresh": 0.35,
-    "v5_break_align_thresh": 2,
-    "v5_break_align_max_extra_steps": 0,
-    "v5_exact_post_crossing": False,
-    "v5_post_crossing_worlds": 12,
-    "v5_post_crossing_max_cands": 6,
-    "v5_post_crossing_macro_sub": 3,
-    "v5_post_crossing_opp_replies": 3,
-    # E2b: act_build Top-2 global priority + 25-map full-signature exact dedup
-    "v5_build_top2_strat": False,
-    "v5_build_exact_dedup": False,
-    # E2c: 3 high-leverage adaptive windows + Stage-0 zero-leak decided fast-skip + stage time budget
-    "v5_adaptive_windows": False,
-    "v5_opening_worlds": 32,
-    "v5_opening_max_cands": 8,
-    "v5_opening_horizon_turns": 18,
-    "v5_first_upgrade_expand_all": False,
-    "v5_pre_break_thresh": 3,
-    "v5_pre_break_worlds": 24,
-    "v5_pre_break_opp_replies": 3,
-    "v5_precross_worlds": 24,
-    "v5_precross_verify_worlds": 24,
-    "v5_precross_opp_replies": 3,
-    "v5_precross_me_next": 2,
-    "v5_decided_v_thresh": 0.85,
-    "v5_decided_worlds": 8,
-    "v5_build_skip_p1_thresh": 0.88,
     "time_budget_ms": 0,
-    # --- Route 1 + Route 2 Learned BeliefNet & S2 Adaptive Worlds (ALL default OFF!) ---
+    # --- Route 1 Learned BeliefNet (ALL default OFF; BeliefHand default Off, BeliefFinal min_turn=13) ---
+    # NOTE: `belief_final_temp` is an INVERSE-temperature multiplier (larger = sharper: 0.80 > 0.50; <=0 disables).
     "use_learned_belief": False,
     "belief_final_temp": 0.0,
-    "belief_final_min_turn": 6,
+    "belief_final_min_turn": 13,
     "belief_hand_beta": 0.0,
-    "s2_adaptive_worlds": False,
-    "s2_gap_lo": 0.08,
-    "s2_gap_hi": 0.22,
-    "s2_lo_mult": 0.70,
-    "s2_hi_mult": 1.45,
-    # --- Plan 1 (BeliefNet V2 + Public History + Opponent Next-Turn Intent; default OFF!) ---
-    "opp_intent_beta": 0.0,
-    # --- M1 MacroSearch v6.0 (M1.1 Setup Funnel + ActionDraft, M1.2 Endgame Beam, M1.3 Cond Deepen; ALL default OFF!) ---
-    "v6_setup_funnel": False,
-    "v6_setup_stage1_cands": 20,
-    "v6_setup_stage1_worlds": 8,
-    "v6_setup_stage1_horizon": 18,
-    "v6_setup_stage2_cands": 4,
-    "v6_setup_stage2_horizon": 28,
-    "v6_expand_all_action_draft": False,
-    "v6_endgame_beam": False,
-    "v6_endgame_vp_trigger": -16,
-    "v6_endgame_beam_depth": 4,
-    "v6_endgame_beam_width": 3,
-    "v6_endgame_worlds": 12,
-    "v6_endgame_max_nodes": 256,
-    "v6_cond_deepen": False,
-    "v6_cond_deepen_margin": 0.08,
-    "v6_cond_deepen_t_thresh": 2.0,
-    "v6_cond_deepen_top_k": 2,
-    "v6_cond_deepen_worlds": 16,
-    "v6_cond_deepen_opp_sub_fork": True,
-    "v6_cond_deepen_me_next": 2,
-    "v6_cond_deepen_me_sub_fork": True,
+    "belief_hand_mode": "off",
 }
 
-# Full heavy Gen4_Titan compute budget (matches `scripts/run_3b_baseline_local.py`)
+# Full heavy Gen4_Titan compute budget (matches `scripts/run_3b_baseline_local.py`; dead fields stripped per RT-84)
 TITAN_BUDGET: dict[str, Any] = {
     "num_worlds": 24,
     "horizon_turns": 16,
@@ -303,29 +243,22 @@ TITAN_BUDGET: dict[str, Any] = {
     "turn_skip_p1_thresh": 0.988,
     "endgame_skip_p1_thresh": 0.992,
     "min_cand_prob": 0.008,
+    "build_per_bucket": 1,
     "frame_scope": 2,
     "prior_weight": 0.003,
-    "endgame_proj_blend": 0.0,
     "halving_first_worlds": 0,
-    "rollout_temp": 0.0,
     "term_mgn_w": 0.15,
-    "belief_final_beta": 0.0,
     "expand_turn_macros": 3,
     "opp_reply_cands": 2,
     "opp_reply_p_thresh": 0.85,
-    "opp_minimax_w": 0.70,
     "traj_val_turn": 8,
     "traj_val_weight": 0.45,
+    # `>= 2` activates 3-ply actor follow-up (0 or 1 runs 2-ply).
     "me_next_cands": 2,
     "me_next_p_thresh": 0.80,
     "me_max_w": 0.75,
     "verify_extra_worlds": 40,
-    "verify_margin": 0.07,
     "verify_top_k": 3,
-    "opp_sub_fork": False,
-    "me_sub_fork": False,
-    "traj_val_turn2": 0,
-    "traj_val_weight2": 0.0,
     "verify_t_thresh": 2.2,
     "verify_stage3_worlds": 64,
     "verify_stage3_t_thresh": 1.9,
@@ -338,17 +271,18 @@ V41_ALGO_FLAGS: dict[str, Any] = {
     "dynamic_score_center": False,
     "score_center_scale": 20.0,
     "opp_pikl_eta": 0.0,
-    "top_two_racing": False,
+    "opp_minimax_w": 0.70,
     "use_public_info_v2": False,
 }
 
 V43_ALGO_FLAGS: dict[str, Any] = {
-    "terminal_anchor_mode": 1,
+    # Current baseline `C*_Uniform` (pending RT-85 true-CRN + SPRT confirmation).
+    "terminal_anchor_mode": 0,
     "soft_term_anchor_turns": 2,
     "dynamic_score_center": True,
     "score_center_scale": 20.0,
+    "legacy_nonterm_score_center_zero": False,
     "opp_pikl_eta": 6.0,
-    "top_two_racing": False,
     "use_public_info_v2": True,
 }
 
@@ -424,6 +358,8 @@ def build_v5_macro_spec(
     preset: str = "e0",
     max_seats: int = 2,
     v18_housing: bool = True,
+    enc_v20: bool = False,
+    collect_history: bool = False,
     obs_value: bool = False,
     e1_aux_gating: bool | None = None,
     e1_break_align_steps: int | None = None,
@@ -439,6 +375,17 @@ def build_v5_macro_spec(
     belief_final_temp: float | None = None,
     belief_final_min_turn: int | None = None,
     belief_hand_beta: float | None = None,
+    belief_hand_mode: str | None = None,
+    dynamic_score_center: bool | None = None,
+    legacy_nonterm_score_center_zero: bool | None = None,
+    legacy_soft_term_anchor_turns: int | None = None,
+    terminal_anchor_mode: int | None = None,
+    exact_terminal_only: bool | None = None,
+    build_per_bucket: int | None = None,
+    me_next_cands: int | None = None,
+    halving_first_worlds: int | None = None,
+    opp_pikl_eta: float | None = None,
+    term_mgn_w: float | None = None,
     s2_adaptive_worlds: bool | None = None,
     s2_gap_lo: float | None = None,
     s2_gap_hi: float | None = None,
@@ -482,7 +429,9 @@ def build_v5_macro_spec(
         spec: dict[str, Any] = {
             "kind": "greedy",
             "max_seats": int(max_seats),
-            "v18_housing": bool(v18_housing),
+            "v18_housing": bool(v18_housing or enc_v20),
+            "enc_v20": bool(enc_v20),
+            "collect_history": bool(collect_history),
             "use_packed_obs": True,
         }
         if overrides:
@@ -531,7 +480,7 @@ def build_v5_macro_spec(
     # Independent per-feature overrides
     if e1_aux_gating is not None:
         spec["v5_aux_root_gating"] = bool(e1_aux_gating)
-        if e1_aux_gating and spec["v5_break_align_max_extra_steps"] == 0 and e1_break_align_steps is None:
+        if e1_aux_gating and spec.get("v5_break_align_max_extra_steps", 0) == 0 and e1_break_align_steps is None:
             spec["v5_break_align_max_extra_steps"] = 3
         elif (not e1_aux_gating) and e1_break_align_steps is None:
             spec["v5_break_align_max_extra_steps"] = 0
@@ -563,6 +512,39 @@ def build_v5_macro_spec(
         spec["belief_final_min_turn"] = int(belief_final_min_turn)
     if belief_hand_beta is not None:
         spec["belief_hand_beta"] = float(belief_hand_beta)
+    if belief_hand_mode is not None:
+        spec["belief_hand_mode"] = normalize_belief_hand_mode(belief_hand_mode)
+    if dynamic_score_center is not None:
+        spec["dynamic_score_center"] = bool(dynamic_score_center)
+    if legacy_nonterm_score_center_zero is not None:
+        spec["legacy_nonterm_score_center_zero"] = bool(legacy_nonterm_score_center_zero)
+    if legacy_soft_term_anchor_turns is not None:
+        st = max(0, int(legacy_soft_term_anchor_turns))
+        spec["soft_term_anchor_turns"] = st
+        # `st > 0` selects the 2-turn TD anchor ramp (`terminal_anchor_mode=0`);
+        # explicit `st == 0` switches cleanly to exact `tv` (`terminal_anchor_mode=1`),
+        # unless overridden below by explicit `terminal_anchor_mode=0` (v4.1 full blend).
+        spec["terminal_anchor_mode"] = 0 if st > 0 else 1
+    if exact_terminal_only is True:
+        spec["terminal_anchor_mode"] = 1
+        spec["soft_term_anchor_turns"] = 0
+    if terminal_anchor_mode is not None:
+        tam = int(terminal_anchor_mode)
+        if tam not in (0, 1, 2):
+            raise ValueError(f"terminal_anchor_mode must be 0, 1, or 2 (got {tam})")
+        spec["terminal_anchor_mode"] = tam
+        if tam >= 1 and legacy_soft_term_anchor_turns is None:
+            spec["soft_term_anchor_turns"] = 0
+    if build_per_bucket is not None:
+        spec["build_per_bucket"] = max(1, int(build_per_bucket))
+    if me_next_cands is not None:
+        spec["me_next_cands"] = max(0, int(me_next_cands))
+    if halving_first_worlds is not None:
+        spec["halving_first_worlds"] = max(0, int(halving_first_worlds))
+    if opp_pikl_eta is not None:
+        spec["opp_pikl_eta"] = max(0.0, float(opp_pikl_eta))
+    if term_mgn_w is not None:
+        spec["term_mgn_w"] = float(term_mgn_w)
     if s2_adaptive_worlds is not None:
         spec["s2_adaptive_worlds"] = bool(s2_adaptive_worlds)
     if s2_gap_lo is not None:
@@ -621,10 +603,13 @@ def build_v5_macro_spec(
         spec["v6_cond_deepen_me_sub_fork"] = bool(v6_cond_deepen_me_sub_fork)
 
     spec["max_seats"] = int(max_seats)
-    spec["v18_housing"] = bool(v18_housing)
+    spec["v18_housing"] = bool(v18_housing or enc_v20)
+    spec["enc_v20"] = bool(enc_v20)
+    spec["collect_history"] = bool(collect_history)
     spec["privileged"] = not bool(obs_value)
     if overrides:
         spec.update(overrides)
+    validate_macro_spec(spec, role=f"preset={preset}")
     return spec
 
 
@@ -658,12 +643,16 @@ def spec_needs_opp_intent(spec: dict[str, Any]) -> bool:
 
 
 def assert_non_holdout_seed(seed_base: int, n_deals: int) -> None:
+    """Strictly refuse any closed seed interval `[seed_base, seed_base + deals - 1]`
+    overlapping `RESERVED_HOLDOUT_RANGES` (for `n_deals <= 0`, still checks `[seed_base, seed_base]`)."""
     lo = int(seed_base)
-    hi = lo + max(1, int(n_deals)) - 1
+    deals = int(n_deals)
+    hi = lo + max(1, deals) - 1
     for r_lo, r_hi in RESERVED_HOLDOUT_RANGES:
         if lo <= r_hi and hi >= r_lo:
             raise ValueError(
-                f"SAFETY REFUSAL: seed range {lo}..{hi} overlaps sacred holdout range {r_lo}..{r_hi}!"
+                f"SAFETY REFUSAL: seed range [{lo}, {hi}] (deals={deals}) "
+                f"overlaps sacred holdout range [{r_lo}, {r_hi}]!"
             )
 
 
@@ -693,7 +682,8 @@ def coop_gpu_lock(
         lock_dir = Path(
             os.environ.get(
                 "ARKNOVA_COOP_LOCK_DIR",
-                str(_THIS_REPO / ".coop_locks"),
+                "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+                "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/.coop_locks",
             )
         )
         lock_dir.mkdir(parents=True, exist_ok=True)
@@ -757,6 +747,162 @@ def _assert_has_vrank(model: Any, apply_vrank: bool | None) -> bool | None:
     return apply_vrank
 
 
+def normalize_belief_hand_mode(mode: Any) -> str:
+    """Validate and normalize `belief_hand_mode` to `'off' | 'legacy'` (`'off'` is default; `'exact_cond'` removed)."""
+    if mode is None:
+        return "off"
+    s = str(mode).strip().lower()
+    if s in ("", "off", "none", "disabled"):
+        return "off"
+    if s == "legacy":
+        return "legacy"
+    raise ValueError(
+        f"Invalid belief_hand_mode={mode!r} (expected 'off' or 'legacy'; 'exact_cond' was removed)"
+    )
+
+
+def validate_macro_spec(spec: dict[str, Any], *, role: str = "macro") -> dict[str, Any]:
+    """Validate a `MacroConfig` spec dict and warn on misconfigurations (e.g., `me_next_cands=1`)."""
+    if spec.get("kind", "macro") != "macro":
+        return spec
+    spec["belief_hand_mode"] = normalize_belief_hand_mode(spec.get("belief_hand_mode", "off"))
+    if "build_per_bucket" in spec:
+        bpb = int(spec["build_per_bucket"])
+        if bpb < 1:
+            raise ValueError(f"[{role}] build_per_bucket must be >= 1 (got {bpb})")
+        spec["build_per_bucket"] = bpb
+    me_next = int(spec.get("me_next_cands", 0))
+    if me_next == 1:
+        msg = (
+            f"[{role}] me_next_cands=1 degenerates to 2-ply (3-ply actor follow-up expansion "
+            "requires me_next_cands >= 2 in macro_search.rs); use 0 for 2-ply or >= 2 for 3-ply."
+        )
+        warnings.warn(msg, UserWarning, stacklevel=2)
+        print(f"[WARN] {msg}", file=sys.stderr, flush=True)
+    return spec
+
+
+def _assert_model_obs_contract(
+    model: Any,
+    spec: dict[str, Any] | None = None,
+    *,
+    buf: PinnedStagingBuffer | None = None,
+    role: str = "model",
+) -> None:
+    """Fail-fast obs-dimension & encoder-version guard for search inference.
+
+    Refuses silent zero-padding or truncation when a checkpoint's `encoder_version`,
+    `max_seats`, or projection input dimensions diverge from the `arknova-rs-v6`
+    v17/v18 Rust encoder or `PinnedStagingBuffer`.
+    """
+    enc_v = int(getattr(model, "encoder_version", 18))
+    is_v20 = bool(getattr(model, "enc_v20", False))
+    use_v20_hist = bool(getattr(model, "use_v20_public_history", False))
+    if enc_v not in (17, 18):
+        raise ValueError(
+            f"[{role}] Unsupported encoder_version={enc_v}: "
+            "MacroSearch encodes v17/v18 (+ optional enc_v20) only; refusing silent zero-padding!"
+        )
+    if bool(getattr(model, "allow_zero_pad_graft", False)):
+        raise ValueError(
+            f"[{role}] allow_zero_pad_graft=True is forbidden during search inference "
+            "(refusing silent zero-padding!)."
+        )
+    ms = int(getattr(model, "max_seats", 2))
+    if spec is not None:
+        spec_ms = int(spec.get("max_seats", ms))
+        if spec_ms != ms:
+            raise ValueError(
+                f"[{role}] max_seats mismatch: model={ms} vs spec={spec_ms}"
+            )
+        expected_v18 = bool(enc_v >= 18 or is_v20)
+        spec_v18 = bool(spec.get("v18_housing", expected_v18))
+        if spec_v18 != expected_v18:
+            raise ValueError(
+                f"[{role}] encoder_version mismatch: model encoder_version={enc_v} "
+                f"(v18_housing={expected_v18}) vs spec v18_housing={spec_v18}"
+            )
+        spec_v20 = bool(spec.get("enc_v20", False))
+        if spec_v20 != is_v20:
+            raise ValueError(
+                f"[{role}] enc_v20 mismatch: model enc_v20={is_v20} vs spec enc_v20={spec_v20}"
+            )
+        if use_v20_hist and not bool(spec.get("collect_history", False)):
+            raise ValueError(
+                f"[{role}] model requires use_v20_public_history=True but spec collect_history=False!"
+            )
+    try:
+        from arknova.rl import encode as _enc
+        from python.ppo.buffers import MAP_DYN_V20, OPT_NUMBERS_V20, SET_EXTRA_V20
+
+        size = _enc.sizes(max_seats=ms)
+        exp_scalars = int(size["scalars"])
+        exp_se = SET_EXTRA_V20 if is_v20 else (int(size["set_extra"]) + (5 if enc_v >= 18 else 0))
+        exp_cell = MAP_DYN_V20 if is_v20 else (int(_enc.CELL_FEATURES) + (2 if enc_v >= 18 else 0))
+        exp_board = int(_enc.BOARD_FEATURES)
+        exp_opt_num = OPT_NUMBERS_V20 if is_v20 else int(size["option_numbers"])
+    except Exception:
+        return
+
+    model_se = getattr(model, "_set_extra_dim", None)
+    if model_se is not None and int(model_se) != exp_se:
+        raise ValueError(
+            f"[{role}] set_extra_dim mismatch: model={model_se} vs v{enc_v} encoder={exp_se}"
+        )
+    card_ctx = getattr(model, "card_context", None)
+    if card_ctx is not None and hasattr(card_ctx, "in_features") and int(card_ctx.in_features) != exp_se:
+        raise ValueError(
+            f"[{role}] card_context.in_features={card_ctx.in_features} != v{enc_v} set_extra_dim={exp_se}"
+        )
+    model_cell = getattr(model, "_dyn_cell_dim", None)
+    if model_cell is not None and int(model_cell) != exp_cell:
+        raise ValueError(
+            f"[{role}] dyn_cell_dim mismatch: model={model_cell} vs v{enc_v} encoder={exp_cell}"
+        )
+    map_cell = getattr(model, "map_cell", None)
+    if (
+        map_cell is not None
+        and hasattr(map_cell, "in_features")
+        and int(map_cell.in_features) != (exp_cell + exp_board)
+    ):
+        raise ValueError(
+            f"[{role}] map_cell.in_features={map_cell.in_features} != "
+            f"v{enc_v} (dyn_cell={exp_cell} + board={exp_board})"
+        )
+    opt_num = getattr(model, "opt_num", None)
+    if opt_num is not None and hasattr(opt_num, "in_features") and int(opt_num.in_features) != exp_opt_num:
+        raise ValueError(
+            f"[{role}] opt_num.in_features={opt_num.in_features} != v{enc_v} option_numbers={exp_opt_num}"
+        )
+    if hasattr(model, "validate_obs_spec"):
+        model.validate_obs_spec(
+            encoder_version=enc_v,
+            max_seats=ms,
+            scalars_dim=exp_scalars,
+            set_extra_dim=exp_se,
+            map_dyn_dim=exp_cell,
+            opt_num_dim=exp_opt_num,
+            pub_history_dim=128 if (getattr(model, "use_obs_history", False) or use_v20_hist) else None,
+            enc_v20=is_v20,
+        )
+    if buf is not None:
+        if (
+            int(buf.encoder_version) != enc_v
+            or int(buf.max_seats) != ms
+            or int(buf.n_scalars) != exp_scalars
+            or int(buf.se_dim) != exp_se
+            or int(buf.cell_dim) != exp_cell
+            or int(buf.opt_num_dim) != exp_opt_num
+        ):
+            raise ValueError(
+                f"[{role}] PinnedStagingBuffer obs contract mismatch: "
+                f"buf(enc={buf.encoder_version}, seats={buf.max_seats}, sc={buf.n_scalars}, "
+                f"se={buf.se_dim}, cell={buf.cell_dim}, opt_num={buf.opt_num_dim}) vs "
+                f"model(enc={enc_v}, seats={ms}, sc={exp_scalars}, se={exp_se}, "
+                f"cell={exp_cell}, opt_num={exp_opt_num})"
+            )
+
+
 def _assert_has_vsearch(model: Any, use_vsearch: bool | None) -> bool | None:
     if use_vsearch is True and (
         (not getattr(model, "use_vsearch_head", False))
@@ -801,17 +947,35 @@ def blend_leaf_value(
     vm: torch.Tensor,
     *,
     leaf_mgn_w: float = 0.15,
-    score_center: float = 0.0,
+    score_center: float | np.ndarray | torch.Tensor = 0.0,
     score_scale: float = 20.0,
 ) -> torch.Tensor:
-    """Unified Arkos 2.0 leaf value formula:
+    """Unified Arkos 2.0 leaf value formula (strictly post-graph; zero CUDA/HIP Graph impact):
     `(1 - w) * clamp(vw, -1, 1) + w * tanh((vm - score_center) / score_scale)`.
+
+    `score_center` may be a scalar float OR a per-item 1D array/tensor (`float32[B]`) supplied by
+    Rust `last_value_score_centers()` in the perspective of each leaf's `to_move` player so
+    terminal and non-terminal leaves share the exact same KataGo Dynamic Score Center!
     """
     w_m = float(leaf_mgn_w)
     sc = max(1.0, float(score_scale))
-    return (1.0 - w_m) * vw.float().clamp(-1.0, 1.0) + w_m * torch.tanh(
-        (vm.float() - float(score_center)) / sc
-    )
+    vw_f = vw.float()
+    vm_f = vm.float()
+    if isinstance(score_center, (int, float)):
+        center_t: float | torch.Tensor = float(score_center)
+    else:
+        center_t = (
+            score_center.to(device=vm_f.device, dtype=torch.float32)
+            if isinstance(score_center, torch.Tensor)
+            else torch.as_tensor(score_center, device=vm_f.device, dtype=torch.float32)
+        )
+        if center_t.ndim > 0:
+            if center_t.numel() != vm_f.numel():
+                raise ValueError(
+                    f"score_center length mismatch: got {center_t.numel()} elements for vm shape {tuple(vm_f.shape)}"
+                )
+            center_t = center_t.reshape(vm_f.shape)
+    return (1.0 - w_m) * vw_f.clamp(-1.0, 1.0) + w_m * torch.tanh((vm_f - center_t) / sc)
 
 
 def extract_aux_vectors(
@@ -844,8 +1008,467 @@ def extract_aux_vectors(
     return aux_rem_turns, aux_rem_breaks, aux_proj_race
 
 
-def _two_sided_p(t_stat: float) -> float:
+def _betacf(a: float, b: float, x: float) -> float:
+    """Modified Lentz continued fraction for regularized incomplete beta I_x(a, b)."""
+    max_iter = 200
+    eps = 3.0e-12
+    fpmin = 1.0e-300
+    qab = a + b
+    qap = a + 1.0
+    qam = a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < fpmin:
+        d = fpmin
+    d = 1.0 / d
+    h = d
+    for m in range(1, max_iter + 1):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < eps:
+            break
+    return h
+
+
+def _betainc_reg(a: float, b: float, x: float) -> float:
+    """Exact regularized incomplete beta function I_x(a, b) in [0, 1] (no scipy dependency)."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    log_bt = (
+        math.lgamma(a + b)
+        - math.lgamma(a)
+        - math.lgamma(b)
+        + a * math.log(x)
+        + b * math.log(1.0 - x)
+    )
+    bt = math.exp(log_bt)
+    if x < (a + 1.0) / (a + b + 2.0):
+        val = bt * _betacf(a, b, x) / a
+    else:
+        val = 1.0 - bt * _betacf(b, a, 1.0 - x) / b
+    return float(max(0.0, min(1.0, val)))
+
+
+def _norm_cdf(z: float) -> float:
+    return 0.5 * math.erfc(-float(z) / math.sqrt(2.0))
+
+
+def _norm_ppf(p: float) -> float:
+    """Acklam's rational approximation to standard normal quantile Phi^{-1}(p) (~1e-9 accuracy)."""
+    p = float(p)
+    if p <= 0.0:
+        return float("-inf")
+    if p >= 1.0:
+        return float("inf")
+    if p == 0.5:
+        return 0.0
+    a = (-3.969683028665376e01, 2.209460984245205e02, -2.759285104469687e02,
+         1.383577518672690e02, -3.066479806614716e01, 2.506628277459239e00)
+    b = (-5.447609879822406e01, 1.615858368580409e02, -1.556989798598866e02,
+         6.680131188771972e01, -1.328068155288572e01)
+    c = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e00,
+         -2.549732539343734e00, 4.374664141464968e00, 2.938163982698783e00)
+    d = (7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e00,
+         3.754408661907416e00)
+    p_low = 0.02425
+    if p < p_low:
+        q = math.sqrt(-2.0 * math.log(p))
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+            (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+        )
+    if p <= 1.0 - p_low:
+        q = p - 0.5
+        r = q * q
+        return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (
+            ((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0
+        )
+    q = math.sqrt(-2.0 * math.log(1.0 - p))
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+        (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+    )
+
+
+def _student_t_two_sided_p(t_stat: float, df: int) -> float:
+    """Exact two-sided Student-t p-value `P(|T_df| >= |t_stat|) = I_{df/(df+t^2)}(df/2, 1/2)` (`RT-71`)."""
+    t = abs(float(t_stat))
+    if not math.isfinite(t):
+        return 0.0
+    if t == 0.0:
+        return 1.0
+    if df <= 0:
+        return float(math.erfc(t / math.sqrt(2.0)))
+    x = float(df) / (float(df) + t * t)
+    return _betainc_reg(0.5 * float(df), 0.5, x)
+
+
+def _student_t_quantile(p: float, df: int) -> float:
+    """Upper quantile `t_{p, df}` for `p in (0.5, 1)` via bisection on exact Student-t CDF."""
+    p = float(p)
+    if p <= 0.5:
+        return 0.0
+    if df <= 0:
+        return _norm_ppf(p)
+    target_two_sided = 2.0 * (1.0 - p)
+    lo = 0.0
+    hi = max(4.0, _norm_ppf(p) * 2.0 + 2.0)
+    while _student_t_two_sided_p(hi, df) > target_two_sided and hi < 1e6:
+        hi *= 2.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if _student_t_two_sided_p(mid, df) > target_two_sided:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _two_sided_p(t_stat: float, df: int | None = None) -> float:
+    """Exact two-sided Student-t p-value when `df >= 1` is provided; normal fallback if `df is None`."""
+    if df is not None and int(df) >= 1:
+        return _student_t_two_sided_p(t_stat, int(df))
     return float(math.erfc(abs(float(t_stat)) / math.sqrt(2.0)))
+
+
+_GL8_NODES = (
+    -0.9602898564975363,
+    -0.7966664774136267,
+    -0.5255324099163290,
+    -0.1834346424956498,
+    0.1834346424956498,
+    0.5255324099163290,
+    0.7966664774136267,
+    0.9602898564975363,
+)
+_GL8_WEIGHTS = (
+    0.1012285362903763,
+    0.2223810344533745,
+    0.3137066458778873,
+    0.3626837833783620,
+    0.3626837833783620,
+    0.3137066458778873,
+    0.2223810344533745,
+    0.1012285362903763,
+)
+
+
+def _noncentral_t_two_sided_power(df: int, t_crit: float, ncp: float) -> float:
+    """Exact two-sided non-central Student-t rejection probability `P(|T_{df}(ncp)| > t_crit)`.
+
+    Integrates over `X = sqrt(V / df)` with `V ~ chi2_df`:
+        P(|Z + ncp| > t_crit * X) = E_X[ Phi(ncp - t_crit * X) + Phi(-ncp - t_crit * X) ]
+    using composite 8-point Gauss-Legendre quadrature (16 panels, 128 points) in log-density space.
+    Guarantees exact `alpha` at `ncp = 0` and strict monotonicity `alpha <= power <= 1` for all `df >= 1`.
+    """
+    nu = int(df)
+    tc = abs(float(t_crit))
+    mu = abs(float(ncp))
+    if nu <= 0:
+        inv_s2 = 1.0 / math.sqrt(2.0)
+        return float(min(1.0, max(0.0, 0.5 * math.erfc((tc - mu) * inv_s2) + 0.5 * math.erfc((tc + mu) * inv_s2))))
+    if tc <= 0.0:
+        return 1.0
+    if not math.isfinite(mu):
+        return 1.0
+
+    # Density of X = sqrt(V / nu) on (0, inf):
+    #   log f_X(x) = log(2) + (nu/2)*log(nu/2) - lgamma(nu/2) + (nu - 1)*log(x) - (nu/2)*x^2
+    half_nu = 0.5 * float(nu)
+    log_norm = math.log(2.0) + half_nu * math.log(half_nu) - math.lgamma(half_nu)
+    mode = math.sqrt(float(nu - 1) / float(nu)) if nu > 1 else 0.0
+    sigma_x = 1.0 / math.sqrt(2.0 * float(nu))
+    x_lo = max(0.0, mode - 12.0 * sigma_x)
+    # cond_p(x) = Phi(mu - tc*x) + Phi(-mu - tc*x) < 1e-20 whenever tc*x - mu > 9.5
+    x_hi = min(mode + 12.0 * sigma_x, (mu + 9.5) / tc)
+    if x_hi <= x_lo:
+        return 0.0
+
+    # Place breakpoints around the sigmoid transition x* = mu / tc and the density mode
+    # so sharp transitions (e.g., df=1, t_crit=12.71 or alpha=0.001) achieve <1e-12 quadrature error.
+    x_star = mu / tc
+    trans_w = 6.0 / tc
+    cuts = [x_lo, x_hi]
+    for pt in (x_star - trans_w, x_star, x_star + trans_w, mode):
+        if x_lo < pt < x_hi:
+            cuts.append(pt)
+    cuts.sort()
+    spans: list[tuple[float, float]] = []
+    for i in range(len(cuts) - 1):
+        if cuts[i + 1] - cuts[i] > 1e-14:
+            spans.append((cuts[i], cuts[i + 1]))
+
+    inv_s2 = 1.0 / math.sqrt(2.0)
+    nu_m1 = float(nu - 1)
+    n_panels = 8
+    total = 0.0
+    for sa, sb in spans:
+        panel_w = (sb - sa) / float(n_panels)
+        half_w = 0.5 * panel_w
+        for p in range(n_panels):
+            mid = sa + (p + 0.5) * panel_w
+            panel_acc = 0.0
+            for node, weight in zip(_GL8_NODES, _GL8_WEIGHTS):
+                x = mid + half_w * node
+                if x <= 0.0:
+                    continue
+                log_fx = log_norm + (nu_m1 * math.log(x) if nu > 1 else 0.0) - half_nu * x * x
+                if log_fx < -700.0:
+                    continue
+                fx = math.exp(log_fx)
+                tcx = tc * x
+                # Phi(mu - tcx) + Phi(-mu - tcx) = 0.5*erfc((tcx - mu)/sqrt(2)) + 0.5*erfc((tcx + mu)/sqrt(2))
+                cond_p = 0.5 * math.erfc((tcx - mu) * inv_s2) + 0.5 * math.erfc((tcx + mu) * inv_s2)
+                panel_acc += weight * cond_p * fx
+            total += half_w * panel_acc
+    return float(max(0.0, min(1.0, total)))
+
+
+def _noncentral_t_ncp_for_power(df: int, t_crit: float, target_power: float) -> float:
+    """Invert `_noncentral_t_two_sided_power(df, t_crit, ncp) == target_power` via bisection."""
+    tp = float(target_power)
+    if tp <= 0.0:
+        return 0.0
+    base_p = _noncentral_t_two_sided_power(df, t_crit, 0.0)
+    if tp <= base_p:
+        return 0.0
+    lo = 0.0
+    hi = max(1.0, t_crit + _norm_ppf(min(0.999999, tp)))
+    while _noncentral_t_two_sided_power(df, t_crit, hi) < tp and hi < 1e6:
+        hi *= 2.0
+    for _ in range(50):
+        mid = 0.5 * (lo + hi)
+        if _noncentral_t_two_sided_power(df, t_crit, mid) < tp:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def compute_paired_power_stats(
+    vals: list[float] | np.ndarray,
+    *,
+    alpha: float = 0.05,
+    target_power: float = 0.80,
+) -> dict[str, Any]:
+    """Compute empirical paired SD, exact non-central Student-t 80%-power MDE, and power at +1/+2 VP (`RT-65`)."""
+    arr = np.asarray(vals, dtype=np.float64)
+    n = int(arr.size)
+    if n < 2:
+        return {
+            "paired_deals": n,
+            "paired_sd": None,
+            "se_vp": None,
+            "mde_80pct_vp": None,
+            "power_at_1vp": None,
+            "power_at_2vp": None,
+            "deals_needed_80pct_1vp": None,
+            "games_needed_80pct_1vp": None,
+            "deals_needed_80pct_2vp": None,
+            "games_needed_80pct_2vp": None,
+        }
+    sd = float(arr.std(ddof=1))
+    se = sd / math.sqrt(n)
+    df = n - 1
+    t_crit = _student_t_quantile(1.0 - 0.5 * alpha, df)
+    z_crit = _norm_ppf(1.0 - 0.5 * alpha)
+    z_beta = _norm_ppf(target_power)
+    ncp_target = _noncentral_t_ncp_for_power(df, t_crit, target_power)
+    mde_80 = ncp_target * se
+    if se > 1e-12:
+        ncp1 = 1.0 / se
+        ncp2 = 2.0 / se
+        pwr1 = _noncentral_t_two_sided_power(df, t_crit, ncp1)
+        pwr2 = _noncentral_t_two_sided_power(df, t_crit, ncp2)
+    else:
+        pwr1 = 1.0
+        pwr2 = 1.0
+
+    def _deals_needed_exact(delta: float) -> int:
+        if sd <= 1e-12:
+            return 2
+        est = max(2, int(math.ceil((((z_crit + z_beta) * sd) / delta) ** 2)))
+        # Refine small/moderate sample sizes with exact non-central Student-t power
+        while est < 100000:
+            tc_e = _student_t_quantile(1.0 - 0.5 * alpha, est - 1)
+            ncp_e = delta / (sd / math.sqrt(float(est)))
+            if _noncentral_t_two_sided_power(est - 1, tc_e, ncp_e) >= target_power:
+                return est
+            est += 1
+        return est
+
+    deals_1 = _deals_needed_exact(1.0)
+    deals_2 = _deals_needed_exact(2.0)
+    return {
+        "paired_deals": n,
+        "paired_sd": round(sd, 3),
+        "se_vp": round(se, 3),
+        "mde_80pct_vp": round(mde_80, 3),
+        "power_at_1vp": round(pwr1, 4),
+        "power_at_2vp": round(pwr2, 4),
+        "deals_needed_80pct_1vp": deals_1,
+        "games_needed_80pct_1vp": 2 * deals_1,
+        "deals_needed_80pct_2vp": deals_2,
+        "games_needed_80pct_2vp": 2 * deals_2,
+    }
+
+
+def compute_paired_vp_sprt(
+    deal_mgns: list[float] | np.ndarray,
+    *,
+    vp0: float = 0.0,
+    vp1: float = 1.5,
+    alpha: float = 0.05,
+    beta: float = 0.05,
+    min_deals: int = 200,
+) -> dict[str, Any]:
+    """Wald SPRT on paired deal VP differences testing H0: mu <= vp0 vs H1: mu >= vp1 (`RT-65`).
+
+    Uses the empirical paired variance `s^2` (ddof=1) on accumulated deals `d_1..d_N`:
+        LLR_N = N * (vp1 - vp0) * (mean_d - 0.5 * (vp0 + vp1)) / s^2
+    Upper boundary `A = ln((1 - beta) / alpha)` accepts H1; lower boundary `B = ln(beta / (1 - alpha))`
+    rejects H1 (accepts H0). Early stopping is gated by `N >= min_deals` to stabilize variance estimation.
+    """
+    if vp1 <= vp0:
+        raise ValueError(f"SPRT requires vp1 > vp0 (got vp0={vp0}, vp1={vp1})")
+    if not (0.0 < alpha < 0.5 and 0.0 < beta < 0.5):
+        raise ValueError(f"SPRT requires alpha, beta in (0, 0.5) (got alpha={alpha}, beta={beta})")
+    arr = np.asarray(deal_mgns, dtype=np.float64)
+    n = int(arr.size)
+    bound_high = math.log((1.0 - beta) / alpha)
+    bound_low = math.log(beta / (1.0 - alpha))
+    if n < 2:
+        return {
+            "deals": n,
+            "games": 2 * n,
+            "mean_vp": round(float(arr.mean()), 3) if n == 1 else 0.0,
+            "paired_sd": None,
+            "se_vp": None,
+            "t_vp": 0.0,
+            "p_vp": 1.0,
+            "vp0": float(vp0),
+            "vp1": float(vp1),
+            "alpha": float(alpha),
+            "beta": float(beta),
+            "min_deals": int(min_deals),
+            "llr": 0.0,
+            "bound_low": round(bound_low, 4),
+            "bound_high": round(bound_high, 4),
+            "decision": "CONTINUE",
+        }
+    mu = float(arr.mean())
+    var = float(arr.var(ddof=1))
+    sd = math.sqrt(max(0.0, var))
+    se = sd / math.sqrt(n)
+    t_st = mu / se if se > 1e-12 else 0.0
+    p_val = _two_sided_p(t_st, df=n - 1)
+    mid = 0.5 * (vp0 + vp1)
+    if var > 1e-12:
+        llr = float(n * (vp1 - vp0) * (mu - mid) / var)
+    else:
+        if mu > mid:
+            llr = bound_high + 1.0
+        elif mu < mid:
+            llr = bound_low - 1.0
+        else:
+            llr = 0.0
+    if n < int(min_deals):
+        decision = "CONTINUE"
+    elif llr >= bound_high:
+        decision = "H1_ACCEPT"
+    elif llr <= bound_low:
+        decision = "H0_REJECT"
+    else:
+        decision = "CONTINUE"
+    return {
+        "deals": n,
+        "games": 2 * n,
+        "mean_vp": round(mu, 3),
+        "paired_sd": round(sd, 3),
+        "se_vp": round(se, 3),
+        "t_vp": round(t_st, 3),
+        "p_vp": round(p_val, 6),
+        "vp0": float(vp0),
+        "vp1": float(vp1),
+        "alpha": float(alpha),
+        "beta": float(beta),
+        "min_deals": int(min_deals),
+        "llr": round(llr, 4),
+        "bound_low": round(bound_low, 4),
+        "bound_high": round(bound_high, 4),
+        "decision": decision,
+    }
+
+
+def validate_turn0_map_route_gate(
+    summary: dict[str, Any],
+    *,
+    mode: str = "turn0_map_id",
+    min_paired_deals: int = 200,
+    max_p_vp: float = 0.05,
+    max_compute_ratio: float = 1.05,
+) -> dict[str, Any]:
+    """Hard admission gate for specialist routing (`RT-87`).
+
+    - Explicitly REJECTS turn-level multi-expert Q-voting / cross-policy rollout blending
+      (disproved by cross-expert value intercept mismatch and OOD rollout continuation collapse).
+    - Allows ONLY zero-overhead deterministic Turn-0 `map_id` routing, strictly gated on:
+      1. True swap-CRN paired search evidence (`failed == 0`, `truncated == 0`, `deals >= min_paired_deals`),
+      2. Positive paired VP gain (`paired_vp > 0`) with exact Student-t `p_vp < max_p_vp`,
+      3. Compute parity (`total_states_ratio_ab <= max_compute_ratio`).
+    """
+    m = str(mode).strip().lower()
+    if m != "turn0_map_id":
+        raise ValueError(
+            f"RT-87 POLICY REFUSAL: routing mode={mode!r} is banned (turn-level multi-expert "
+            "Q-voting / cross-policy blending is deprecated due to uncalibrated value intercepts "
+            "and OOD rollout collapse); ONLY deterministic 'turn0_map_id' routing is permitted."
+        )
+    reasons: list[str] = []
+    deals = int(summary.get("n_deals", summary.get("deals", 0)))
+    failed = int(summary.get("failed", 0))
+    truncated = int(summary.get("truncated", 0))
+    paired_vp = float(summary.get("paired_vp", 0.0))
+    p_vp = float(summary.get("p_vp", 1.0))
+    cp = summary.get("compute_parity") or {}
+    st_ratio = cp.get("total_states_ratio_ab")
+    if failed > 0 or truncated > 0:
+        reasons.append(f"nonzero_fail_or_trunc(failed={failed}, truncated={truncated})")
+    if deals < int(min_paired_deals):
+        reasons.append(f"insufficient_deals({deals} < {min_paired_deals})")
+    if paired_vp <= 0.0:
+        reasons.append(f"non_positive_paired_vp({paired_vp:+.3f})")
+    if not (p_vp < float(max_p_vp)):
+        reasons.append(f"not_significant(p_vp={p_vp:.6f} >= {max_p_vp})")
+    if st_ratio is not None and float(st_ratio) > float(max_compute_ratio):
+        reasons.append(f"compute_parity_exceeded(ratio={float(st_ratio):.3f} > {max_compute_ratio})")
+    return {
+        "passed": len(reasons) == 0,
+        "mode": "turn0_map_id",
+        "deals": deals,
+        "paired_vp": paired_vp,
+        "p_vp": p_vp,
+        "total_states_ratio_ab": st_ratio,
+        "reasons": reasons,
+    }
 
 
 def _batch_to_tensors(
@@ -893,7 +1516,10 @@ def _forward_model_policy_value_tensors(
             cards, card_tok, inputs, actor_cells, p_opt_slots, moe_gates = model._encode_state_full(
                 tbatch, pack_len=pack_len
             )
-            state = model._run_policy_trunk(inputs, moe_gates)
+            if getattr(model, "pol_v20_side", None) is not None:
+                state = model._run_policy_trunk(inputs, moe_gates, batch=tbatch)
+            else:
+                state = model._run_policy_trunk(inputs, moe_gates)
         else:
             cards, card_tok, inputs, actor_cells, p_opt_slots = model._encode_state(
                 tbatch, pack_len=pack_len
@@ -905,7 +1531,11 @@ def _forward_model_policy_value_tensors(
         aux_inc: torch.Tensor | None = None
         aux_bin: torch.Tensor | None = None
         if obs_only:
-            o_state = model.obs_value_trunk(inputs)
+            # RT-67: Always route through `_run_obs_value_trunk` so `obs_val_v20_side` is active!
+            if hasattr(model, "_run_obs_value_trunk"):
+                o_state = model._run_obs_value_trunk(inputs, batch=tbatch)
+            else:
+                o_state = model.obs_value_trunk(inputs)
             vw, vm = model.value_from_logits(
                 model.obs_val_head(o_state), model.obs_mgn_head(o_state), batch=tbatch
             )
@@ -916,7 +1546,7 @@ def _forward_model_policy_value_tensors(
             ):
                 aux_inc = model.aux_inc_obs(o_state).float()
         else:
-            v_state = model._encode_value_state(tbatch, cards, inputs)
+            v_state = model._encode_value_state(tbatch, cards, inputs, use_vsearch=use_vsearch)
             if hasattr(model, "eval_world_value_heads"):
                 vw, vm = model.eval_world_value_heads(
                     v_state, batch=tbatch, use_vsearch=use_vsearch, apply_vrank=apply_vrank
@@ -966,6 +1596,7 @@ def _forward_unpacked_value_only(
     *,
     obs_only: bool = False,
     leaf_mgn_w: float = 0.15,
+    score_center: float | np.ndarray | torch.Tensor = 0.0,
     score_scale: float = 20.0,
     need_aux: bool = False,
     apply_vrank: bool | None = None,
@@ -1002,7 +1633,9 @@ def _forward_unpacked_value_only(
                 apply_vrank=apply_vrank,
                 use_vsearch=use_vsearch,
             )
-        v_leaf = blend_leaf_value(vw, vm, leaf_mgn_w=leaf_mgn_w, score_scale=score_scale)
+        v_leaf = blend_leaf_value(
+            vw, vm, leaf_mgn_w=leaf_mgn_w, score_center=score_center, score_scale=score_scale
+        )
     v_np = np.ascontiguousarray(v_leaf.reshape(-1).cpu().numpy(), dtype=np.float32)
     if not need_aux:
         return v_np, None, None, None
@@ -1019,6 +1652,7 @@ def _forward_unpacked_policy_value(
     *,
     obs_only: bool = False,
     leaf_mgn_w: float = 0.15,
+    score_center: float | np.ndarray | torch.Tensor = 0.0,
     score_scale: float = 20.0,
     need_aux: bool = False,
     apply_vrank: bool | None = None,
@@ -1040,7 +1674,9 @@ def _forward_unpacked_policy_value(
         apply_vrank=apply_vrank,
         use_vsearch=use_vsearch,
     )
-    v_leaf = blend_leaf_value(vw, vm, leaf_mgn_w=leaf_mgn_w, score_scale=score_scale)
+    v_leaf = blend_leaf_value(
+        vw, vm, leaf_mgn_w=leaf_mgn_w, score_center=score_center, score_scale=score_scale
+    )
     lp_np = np.ascontiguousarray(lp.float().reshape(-1).cpu().numpy(), dtype=np.float32)
     v_np = np.ascontiguousarray(v_leaf.reshape(-1).cpu().numpy(), dtype=np.float32)
     if not need_aux:
@@ -1083,6 +1719,7 @@ def _forward_packed_value_only(
     *,
     obs_only: bool = False,
     leaf_mgn_w: float = 0.15,
+    score_center: float | np.ndarray | torch.Tensor = 0.0,
     score_scale: float = 20.0,
     need_aux: bool = False,
     cg_runner: CudaGraphPolicyRunner | None = None,
@@ -1099,6 +1736,8 @@ def _forward_packed_value_only(
     aux_inc: torch.Tensor | None = None
     aux_bin: torch.Tensor | None = None
     if cg_runner is not None:
+        # Static CUDA/HIP Graph captures strictly `(vw, vm, aux_inc, aux_bin)`;
+        # `blend_leaf_value(..., score_center=...)` stays 100% OUTSIDE the graph (0 eager fallback!).
         vw, vm, aux_inc, aux_bin = cg_runner.forward_value_with_aux(
             tbatch,
             pack_len=pack_len,
@@ -1109,7 +1748,9 @@ def _forward_packed_value_only(
             apply_vrank=apply_vrank,
             use_vsearch=use_vsearch,
         )
-        v_leaf = blend_leaf_value(vw, vm, leaf_mgn_w=leaf_mgn_w, score_scale=score_scale)
+        v_leaf = blend_leaf_value(
+            vw, vm, leaf_mgn_w=leaf_mgn_w, score_center=score_center, score_scale=score_scale
+        )
     else:
         with torch.inference_mode(), torch.autocast(
             "cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)
@@ -1134,7 +1775,9 @@ def _forward_packed_value_only(
                     apply_vrank=apply_vrank,
                     use_vsearch=use_vsearch,
                 )
-            v_leaf = blend_leaf_value(vw, vm, leaf_mgn_w=leaf_mgn_w, score_scale=score_scale)
+            v_leaf = blend_leaf_value(
+                vw, vm, leaf_mgn_w=leaf_mgn_w, score_center=score_center, score_scale=score_scale
+            )
     v_np = np.ascontiguousarray(v_leaf.reshape(-1).cpu().numpy(), dtype=np.float32)
     if not need_aux:
         return v_np, None, None, None
@@ -1153,6 +1796,7 @@ def _forward_packed_policy_value(
     *,
     obs_only: bool = False,
     leaf_mgn_w: float = 0.15,
+    score_center: float | np.ndarray | torch.Tensor = 0.0,
     score_scale: float = 20.0,
     need_aux: bool = False,
     apply_vrank: bool | None = None,
@@ -1171,7 +1815,9 @@ def _forward_packed_policy_value(
         apply_vrank=apply_vrank,
         use_vsearch=use_vsearch,
     )
-    v_leaf = blend_leaf_value(vw, vm, leaf_mgn_w=leaf_mgn_w, score_scale=score_scale)
+    v_leaf = blend_leaf_value(
+        vw, vm, leaf_mgn_w=leaf_mgn_w, score_center=score_center, score_scale=score_scale
+    )
     lp_np = np.ascontiguousarray(lp.float().reshape(-1).cpu().numpy(), dtype=np.float32)
     v_np = np.ascontiguousarray(v_leaf.reshape(-1).cpu().numpy(), dtype=np.float32)
     if not need_aux:
@@ -1185,17 +1831,23 @@ def _forward_root_belief_tensors(
     tbatch: dict[str, torch.Tensor],
     pack_len: int | None,
     use_bf16: bool,
+    *,
+    belief_hand_mode: str = "off",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
     """Strictly public-only root BeliefNet V1/V2 + S2 Uncertainty + optional OppIntent forward
     (runs eager, ZERO HIP/CUDA Graph bucket impact).
 
-    Returns `(belief_final [B, 17], belief_hand [B, 16], s2_gap [B], opp_intent [B, 5] | None)`
-    as contiguous float32 arrays.
+    - In `belief_hand_mode == "off"` (default): zeroes out `belief_hand` (Zone 2 uniform).
+    - In `belief_hand_mode == "legacy"` (deprecated, H2H reproduction only): subtracts the globally
+      pooled `obs_belief_hand_prior_logits` (matching pre-Clean `18793/18796`).
+    - Returns `(belief_final [B, 17], belief_hand [B, 16], s2_gap [B], opp_intent [B, 5] | None)`
+      as contiguous float32 arrays.
     """
     _assert_has_obs_belief(model, True)
     assert "priv_sets" not in tbatch and "priv_positions" not in tbatch and "priv_scalars" not in tbatch, (
         "ZERO-LEAK VIOLATION: privileged tensors MUST NEVER enter forward_obs_belief!"
     )
+    hand_mode = normalize_belief_hand_mode(belief_hand_mode)
     is_cuda = tbatch["scalars"].device.type == "cuda"
     has_opp_intent = bool(
         getattr(model, "use_obs_opp_intent", False)
@@ -1213,17 +1865,17 @@ def _forward_root_belief_tensors(
             final_logits, hand_logits, val_err = model.forward_obs_belief(
                 tbatch, pack_len=pack_len
             )
-    # Subtract empirical base-rate prior logits so Rust receives exact Bayesian log-odds
-    # increments `logit(P(b|s)) - logit(P_base(b))` (exact 0.0 at zero signal; positive boost
-    # whenever posterior exceeds base rate, preventing negative-logit multi-tag penalty!).
-    hand_delta = hand_logits.detach().float()
-    prior_logits = getattr(model, "obs_belief_hand_prior_logits", None)
-    if prior_logits is not None:
-        hand_delta = hand_delta - prior_logits.detach().to(
-            device=hand_delta.device, dtype=torch.float32
-        )
+    hand_out = hand_logits.detach().float()
+    if hand_mode == "legacy":
+        prior_logits = getattr(model, "obs_belief_hand_prior_logits", None)
+        if prior_logits is not None:
+            hand_out = hand_out - prior_logits.detach().to(
+                device=hand_out.device, dtype=torch.float32
+            )
+        bh_np = np.ascontiguousarray(hand_out.cpu().numpy(), dtype=np.float32)
+    else:
+        bh_np = np.zeros(hand_out.shape, dtype=np.float32)
     bf_np = np.ascontiguousarray(final_logits.detach().float().cpu().numpy(), dtype=np.float32)
-    bh_np = np.ascontiguousarray(hand_delta.cpu().numpy(), dtype=np.float32)
     # `val_err[:, 0]` predicts hidden-info gap `|V_world(s) - V_obs(s)|` for S2 adaptive world allocation
     s2_np = np.ascontiguousarray(
         val_err[:, 0].detach().float().reshape(-1).cpu().numpy(), dtype=np.float32
@@ -1245,6 +1897,7 @@ def _forward_packed_root_belief(
     use_bf16: bool,
     *,
     pub_history_np: np.ndarray | None = None,
+    belief_hand_mode: str = "off",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
     """Zero-copy packed public-only `root_belief` forward (`include_priv=False, include_options=False`)."""
     tbatch = buf.to_gpu(
@@ -1262,7 +1915,9 @@ def _forward_packed_root_belief(
             tbatch["pub_history"] = torch.from_numpy(
                 np.ascontiguousarray(buf.rust_dict["pub_history"][:n], dtype=np.float32)
             ).to(device, non_blocking=nb)
-    return _forward_root_belief_tensors(model, tbatch, pack_len, use_bf16)
+    return _forward_root_belief_tensors(
+        model, tbatch, pack_len, use_bf16, belief_hand_mode=belief_hand_mode
+    )
 
 
 def _forward_unpacked_root_belief(
@@ -1271,10 +1926,14 @@ def _forward_unpacked_root_belief(
     pack_len: int,
     device: torch.device,
     use_bf16: bool,
+    *,
+    belief_hand_mode: str = "off",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
     """Unpacked public-only `root_belief` forward (routes `pub_history`, strictly drops `priv_*`)."""
     tbatch = _batch_to_tensors(batch, device, UNPACKED_OBS_VAL_STATE_KEYS + ("pub_history",))
-    return _forward_root_belief_tensors(model, tbatch, pack_len, use_bf16)
+    return _forward_root_belief_tensors(
+        model, tbatch, pack_len, use_bf16, belief_hand_mode=belief_hand_mode
+    )
 
 
 def estimate_root_public_winrate(
@@ -1302,7 +1961,10 @@ def estimate_root_public_winrate(
     NEVER evaluates `V_world` on the real un-determinized state.
     """
     dev = torch.device(device)
+    _assert_model_obs_contract(model, role="estimate_root_public_winrate")
     enc_v = int(getattr(model, "encoder_version", 18))
+    enc_v20 = bool(getattr(model, "enc_v20", False))
+    use_v20_hist = bool(getattr(model, "use_v20_public_history", False))
     max_seats = int(getattr(model, "max_seats", 2))
     if isinstance(det_worlds, dict):
         batch = det_worlds
@@ -1311,11 +1973,13 @@ def estimate_root_public_winrate(
             det_worlds,
             num_worlds=int(num_worlds),
             det_seed=int(det_seed),
-            v18_housing=bool(enc_v >= 18),
+            v18_housing=bool(enc_v >= 18 or enc_v20),
             max_seats=max_seats,
             privileged=True,
             belief_final_beta=float(belief_final_beta),
             use_public_info_v2=bool(use_public_info_v2),
+            enc_v20=enc_v20,
+            collect_history=use_v20_hist,
         )
 
     pack_len = int(batch["pack_len"]) if "pack_len" in batch else None
@@ -1384,8 +2048,12 @@ def estimate_root_vobs_winrate(
     Accepts either an `arknova_rs.ParityEnv` or a pre-encoded batch dict.
     """
     _assert_has_obs_value(model, True)
+    _assert_model_obs_contract(model, role="estimate_root_vobs_winrate")
     dev = torch.device(device)
     enc_v = int(getattr(model, "encoder_version", 18))
+    enc_v20 = bool(getattr(model, "enc_v20", False))
+    use_v20_hist = bool(getattr(model, "use_v20_public_history", False))
+    use_obs_hist = bool(getattr(model, "use_obs_history", False))
     max_seats = int(getattr(model, "max_seats", 2))
     if isinstance(env_or_batch, dict):
         batch = env_or_batch
@@ -1395,13 +2063,32 @@ def estimate_root_vobs_winrate(
             max_seats=max_seats,
             compact_option_cells=True,
             omit_option_effects=True,
-            v18_housing=bool(enc_v >= 18),
+            v18_housing=bool(enc_v >= 18 or enc_v20),
+            enc_v20=enc_v20,
+            collect_history=bool(use_v20_hist or use_obs_hist or include_uncertainty),
         )
 
     pack_len = int(batch["pack_len"]) if "pack_len" in batch else None
     is_packed = "packed_card_ids" in batch
     keys = PACKED_OBS_VAL_STATE_KEYS if is_packed else UNPACKED_OBS_VAL_STATE_KEYS
     tbatch = _batch_to_tensors(batch, dev, keys)
+    hist_t: torch.Tensor | None = None
+    if pub_history is not None:
+        hist_arr = np.ascontiguousarray(pub_history, dtype=np.float32)
+        if hist_arr.ndim == 1:
+            hist_arr = hist_arr[None, :]
+        hist_t = torch.from_numpy(hist_arr).to(dev)
+        tbatch["pub_history"] = hist_t
+    elif "pub_history" in tbatch:
+        hist_t = tbatch["pub_history"]
+    elif "pub_history" in batch:
+        raw_h = batch["pub_history"]
+        hist_t = (
+            raw_h.to(dev)
+            if isinstance(raw_h, torch.Tensor)
+            else torch.from_numpy(np.ascontiguousarray(raw_h, dtype=np.float32)).to(dev)
+        )
+        tbatch["pub_history"] = hist_t
     is_cuda = dev.type == "cuda"
 
     info_gap: float | None = None
@@ -1416,7 +2103,11 @@ def estimate_root_vobs_winrate(
         )
         if want_unc:
             _cards, _card_tok, inputs, _actor_cells, _ = model._encode_state(tbatch, pack_len=pack_len)
-            o_state = model.obs_value_trunk(inputs)
+            # RT-67: Route through `_run_obs_value_trunk` & pass `v20_global` to belief trunk!
+            if hasattr(model, "_run_obs_value_trunk"):
+                o_state = model._run_obs_value_trunk(inputs, batch=tbatch)
+            else:
+                o_state = model.obs_value_trunk(inputs)
             vw, vm = model.value_from_logits(
                 model.obs_val_head(o_state), model.obs_mgn_head(o_state), batch=tbatch
             )
@@ -1425,22 +2116,15 @@ def estimate_root_vobs_winrate(
                 if (getattr(model, "use_inc_aux", False) and getattr(model, "aux_inc_obs", None) is not None)
                 else None
             )
-            hist_t: torch.Tensor | None = None
-            if pub_history is not None:
-                hist_arr = np.ascontiguousarray(pub_history, dtype=np.float32)
-                if hist_arr.ndim == 1:
-                    hist_arr = hist_arr[None, :]
-                hist_t = torch.from_numpy(hist_arr).to(dev)
-            elif "pub_history" in batch:
-                raw_h = batch["pub_history"]
-                hist_t = (
-                    raw_h.to(dev)
-                    if isinstance(raw_h, torch.Tensor)
-                    else torch.from_numpy(np.ascontiguousarray(raw_h, dtype=np.float32)).to(dev)
+            v20_g_t = tbatch.get("v20_global") if enc_v20 else None
+            if v20_g_t is not None or enc_v20:
+                _fl, _hl, val_err = model.forward_obs_belief_from_inputs(
+                    inputs, pub_history=hist_t, v20_global=v20_g_t
                 )
-            _fl, _hl, val_err = model.forward_obs_belief_from_inputs(
-                inputs, pub_history=hist_t
-            )
+            else:
+                _fl, _hl, val_err = model.forward_obs_belief_from_inputs(
+                    inputs, pub_history=hist_t
+                )
             ve_np = val_err.detach().float().cpu().numpy()
             info_gap = float(np.mean(ve_np[:, 0]))
             total_err = float(np.mean(ve_np[:, 1]))
@@ -1518,13 +2202,14 @@ def run_single_macro_search(
     num_threads: int = 2,
     max_batch_size: int = 2048,
     obs_value: bool = False,
-    leaf_mgn_w: float = 0.15,
+    leaf_mgn_w: float | None = None,
     score_scale: float = 20.0,
     use_bf16: bool = True,
     use_packed_obs: bool = True,
     cg_runner: CudaGraphPolicyRunner | None = None,
     buf: PinnedStagingBuffer | None = None,
     pub_history: np.ndarray | None = None,
+    opp_pub_history: np.ndarray | None = None,
     apply_vrank: bool | None = None,
     use_vsearch: bool | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1532,10 +2217,20 @@ def run_single_macro_search(
     dev = torch.device(device)
     sa = dict(spec)
     enc_v = int(getattr(model, "encoder_version", 18))
+    enc_v20 = bool(getattr(model, "enc_v20", False))
+    use_v20_hist = bool(getattr(model, "use_v20_public_history", False))
     max_seats = int(getattr(model, "max_seats", sa.get("max_seats", 2)))
     sa["max_seats"] = max_seats
-    sa.setdefault("v18_housing", bool(enc_v >= 18))
+    sa["enc_v20"] = enc_v20
+    sa["collect_history"] = bool(sa.get("collect_history", False) or use_v20_hist)
+    sa["v18_housing"] = bool(sa.get("v18_housing", enc_v >= 18) or enc_v20)
     sa["privileged"] = not bool(obs_value)
+    validate_macro_spec(sa, role="single_macro_search")
+    # RT-84: Propagate `spec["term_mgn_w"]` when caller does not override `leaf_mgn_w` (never hardcode 0.15!).
+    eff_leaf_mgn_w = float(sa.get("term_mgn_w", 0.15)) if leaf_mgn_w is None else float(leaf_mgn_w)
+    eff_score_scale = float(sa.get("score_center_scale", score_scale))
+    hand_mode = sa["belief_hand_mode"]
+    _assert_model_obs_contract(model, sa, buf=buf, role="single_macro_search")
     if obs_value:
         _assert_has_obs_value(model, True)
     _assert_has_vrank(model, apply_vrank)
@@ -1554,7 +2249,10 @@ def run_single_macro_search(
             privileged=(not obs_value),
             option_cap=max(65536, eff_bs * 64),
             pin_memory=(dev.type == "cuda"),
+            enc_v20=enc_v20,
+            collect_history=bool(sa["collect_history"]),
         )
+        _assert_model_obs_contract(model, sa, buf=buf, role="single_macro_search")
 
     t0 = time.perf_counter()
     searcher_kwargs: dict[str, Any] = {
@@ -1562,220 +2260,259 @@ def run_single_macro_search(
         "num_threads": int(num_threads),
         "max_batch_size": eff_bs,
     }
+    # RT-68: Support both `pub_history` and `opp_pub_history` without hitting RT-39 ValueError,
+    # while keeping live `env.history` dynamic in-tree rollouts active inside `MacroSearcher`!
     if pub_history is not None:
         searcher_kwargs["pub_history"] = np.ascontiguousarray(pub_history, dtype=np.float32)
+        if opp_pub_history is not None:
+            searcher_kwargs["opp_pub_history"] = np.ascontiguousarray(opp_pub_history, dtype=np.float32)
+        elif sa["collect_history"] and hasattr(env, "pub_history") and hasattr(env, "to_move"):
+            opp_seat = (int(env.to_move()) + 1) % max_seats
+            try:
+                searcher_kwargs["opp_pub_history"] = np.ascontiguousarray(
+                    env.pub_history(opp_seat), dtype=np.float32
+                )
+            except TypeError:
+                pass
+    elif opp_pub_history is not None:
+        searcher_kwargs["opp_pub_history"] = np.ascontiguousarray(opp_pub_history, dtype=np.float32)
+        if sa["collect_history"] and hasattr(env, "pub_history"):
+            searcher_kwargs["pub_history"] = np.ascontiguousarray(env.pub_history(), dtype=np.float32)
     searcher = arknova_rs.MacroSearcher(env, sa, **searcher_kwargs)
     empty_f32 = np.zeros(0, dtype=np.float32)
+    saved_strict = getattr(model, "strict_v20_inputs", None)
+    if (enc_v20 or use_v20_hist) and hasattr(model, "strict_v20_inputs"):
+        model.strict_v20_inputs = True
+
     gpu_s = rust_s = 0.0
     batches = pol_st = val_st = pv_st = bel_st = opt_resizes = 0
 
-    if use_packed_obs:
-        assert buf is not None
-        while not searcher.is_done():
-            tr0 = time.perf_counter()
-            while True:
-                try:
-                    nxt = searcher.next_batch_into(buf.rust_dict)
+    try:
+        if use_packed_obs:
+            assert buf is not None
+            while not searcher.is_done():
+                tr0 = time.perf_counter()
+                while True:
+                    try:
+                        nxt = searcher.next_batch_into(buf.rust_dict)
+                        break
+                    except BufferError as exc:
+                        msg = str(exc)
+                        if "option buffer overflow" not in msg and "M=" not in msg:
+                            raise
+                        m_match = _OPT_OVERFLOW_RE.search(msg)
+                        needed = int(m_match.group(1)) if m_match else (buf.option_cap * 2)
+                        buf.ensure_option_cap(needed)
+                        opt_resizes += 1
+                rust_s += time.perf_counter() - tr0
+                if nxt is None:
                     break
-                except BufferError as exc:
-                    msg = str(exc)
-                    if "option buffer overflow" not in msg and "M=" not in msg:
-                        raise
-                    m_match = _OPT_OVERFLOW_RE.search(msg)
-                    needed = int(m_match.group(1)) if m_match else (buf.option_cap * 2)
-                    buf.ensure_option_cap(needed)
-                    opt_resizes += 1
-            rust_s += time.perf_counter() - tr0
-            if nxt is None:
-                break
-            kind, bs, tot_opts, pk, _priv = nxt
-            batches += 1
-            tg0 = time.perf_counter()
-            rt_np = rb_np = pr_np = None
-            bf_np = bh_np = s2_np = oi_np = None
-            if kind == "policy":
-                pol_st += bs
-                l_np = _forward_packed_policy_only(
-                    model, buf, bs, tot_opts, pk, dev, use_bf16, cg_runner=cg_runner
-                )
-                v_np = empty_f32
-            elif kind == "value":
-                val_st += bs
-                l_np = empty_f32
-                v_np, rt_np, rb_np, pr_np = _forward_packed_value_only(
-                    model,
-                    buf,
-                    bs,
-                    pk,
-                    dev,
-                    use_bf16,
-                    obs_only=obs_value,
-                    leaf_mgn_w=leaf_mgn_w,
-                    score_scale=score_scale,
-                    need_aux=need_aux,
-                    cg_runner=cg_runner,
-                    apply_vrank=apply_vrank,
-                    use_vsearch=use_vsearch,
-                )
-            elif kind == "root_belief":
-                bel_st += bs
-                l_np = empty_f32
-                v_np = empty_f32
-                hist_np = (
-                    None
-                    if ("pub_history" in buf.rust_dict)
-                    else (
-                        searcher.last_root_belief_history()
-                        if hasattr(searcher, "last_root_belief_history")
-                        else None
+                kind, bs, tot_opts, pk, _priv = nxt
+                batches += 1
+                tg0 = time.perf_counter()
+                rt_np = rb_np = pr_np = None
+                bf_np = bh_np = s2_np = oi_np = None
+                if kind == "policy":
+                    pol_st += bs
+                    l_np = _forward_packed_policy_only(
+                        model, buf, bs, tot_opts, pk, dev, use_bf16, cg_runner=cg_runner
                     )
-                )
-                bf_np, bh_np, s2_np, oi_np = _forward_packed_root_belief(
-                    model, buf, bs, pk, dev, use_bf16, pub_history_np=hist_np
-                )
-            elif kind in ("policy_value", "policy_and_value"):
-                pv_st += bs
-                l_np, v_np, rt_np, rb_np, pr_np = _forward_packed_policy_value(
-                    model,
-                    buf,
-                    bs,
-                    tot_opts,
-                    pk,
-                    dev,
-                    use_bf16,
-                    obs_only=obs_value,
-                    leaf_mgn_w=leaf_mgn_w,
-                    score_scale=score_scale,
-                    need_aux=need_aux,
-                    apply_vrank=apply_vrank,
-                    use_vsearch=use_vsearch,
-                )
-            else:
-                raise ValueError(f"Unknown MacroBatchKind in MacroSearcher: {kind!r}")
-            if dev.type == "cuda":
-                torch.cuda.synchronize(dev)
-            gpu_s += time.perf_counter() - tg0
-            tr1 = time.perf_counter()
-            if kind == "root_belief":
-                if oi_np is not None:
-                    searcher.submit_evals(
-                        l_np,
-                        v_np,
-                        belief_final=bf_np,
-                        belief_hand=bh_np,
-                        s2_gap=s2_np,
-                        opp_intent=oi_np,
+                    v_np = empty_f32
+                elif kind == "value":
+                    val_st += bs
+                    l_np = empty_f32
+                    sc_np = (
+                        searcher.last_value_score_centers()
+                        if hasattr(searcher, "last_value_score_centers")
+                        else 0.0
+                    )
+                    v_np, rt_np, rb_np, pr_np = _forward_packed_value_only(
+                        model,
+                        buf,
+                        bs,
+                        pk,
+                        dev,
+                        use_bf16,
+                        obs_only=obs_value,
+                        leaf_mgn_w=eff_leaf_mgn_w,
+                        score_center=sc_np,
+                        score_scale=eff_score_scale,
+                        need_aux=need_aux,
+                        cg_runner=cg_runner,
+                        apply_vrank=apply_vrank,
+                        use_vsearch=use_vsearch,
+                    )
+                elif kind == "root_belief":
+                    bel_st += bs
+                    l_np = empty_f32
+                    v_np = empty_f32
+                    hist_np = (
+                        None
+                        if ("pub_history" in buf.rust_dict)
+                        else (
+                            searcher.last_root_belief_history()
+                            if hasattr(searcher, "last_root_belief_history")
+                            else None
+                        )
+                    )
+                    bf_np, bh_np, s2_np, oi_np = _forward_packed_root_belief(
+                        model,
+                        buf,
+                        bs,
+                        pk,
+                        dev,
+                        use_bf16,
+                        pub_history_np=hist_np,
+                        belief_hand_mode=hand_mode,
+                    )
+                elif kind in ("policy_value", "policy_and_value"):
+                    pv_st += bs
+                    l_np, v_np, rt_np, rb_np, pr_np = _forward_packed_policy_value(
+                        model,
+                        buf,
+                        bs,
+                        tot_opts,
+                        pk,
+                        dev,
+                        use_bf16,
+                        obs_only=obs_value,
+                        leaf_mgn_w=eff_leaf_mgn_w,
+                        score_scale=eff_score_scale,
+                        need_aux=need_aux,
+                        apply_vrank=apply_vrank,
+                        use_vsearch=use_vsearch,
                     )
                 else:
+                    raise ValueError(f"Unknown MacroBatchKind in MacroSearcher: {kind!r}")
+                if dev.type == "cuda":
+                    torch.cuda.synchronize(dev)
+                gpu_s += time.perf_counter() - tg0
+                tr1 = time.perf_counter()
+                if kind == "root_belief":
+                    if oi_np is not None:
+                        searcher.submit_evals(
+                            l_np,
+                            v_np,
+                            belief_final=bf_np,
+                            belief_hand=bh_np,
+                            s2_gap=s2_np,
+                            opp_intent=oi_np,
+                        )
+                    else:
+                        searcher.submit_evals(
+                            l_np,
+                            v_np,
+                            belief_final=bf_np,
+                            belief_hand=bh_np,
+                            s2_gap=s2_np,
+                        )
+                elif rt_np is not None or rb_np is not None or pr_np is not None:
                     searcher.submit_evals(
                         l_np,
                         v_np,
-                        belief_final=bf_np,
-                        belief_hand=bh_np,
-                        s2_gap=s2_np,
-                    )
-            elif rt_np is not None or rb_np is not None or pr_np is not None:
-                searcher.submit_evals(
-                    l_np,
-                    v_np,
-                    aux_rem_turns=rt_np,
-                    aux_rem_breaks=rb_np,
-                    aux_proj_race=pr_np,
-                )
-            else:
-                searcher.submit_evals(l_np, v_np)
-            rust_s += time.perf_counter() - tr1
-    else:
-        while not searcher.is_done():
-            tr0 = time.perf_counter()
-            nxt_u = searcher.next_batch()
-            rust_s += time.perf_counter() - tr0
-            if nxt_u is None:
-                break
-            kind, batch = nxt_u
-            pk = int(batch.pop("pack_len"))
-            bs = int(batch["scalars"].shape[0])
-            batches += 1
-            tg0 = time.perf_counter()
-            rt_np = rb_np = pr_np = None
-            bf_np = bh_np = s2_np = oi_np = None
-            if kind == "policy":
-                pol_st += bs
-                l_np = _forward_unpacked_policy_only(model, batch, pk, dev, use_bf16)
-                v_np = empty_f32
-            elif kind == "value":
-                val_st += bs
-                l_np = empty_f32
-                v_np, rt_np, rb_np, pr_np = _forward_unpacked_value_only(
-                    model,
-                    batch,
-                    pk,
-                    dev,
-                    use_bf16,
-                    obs_only=obs_value,
-                    leaf_mgn_w=leaf_mgn_w,
-                    score_scale=score_scale,
-                    need_aux=need_aux,
-                    apply_vrank=apply_vrank,
-                    use_vsearch=use_vsearch,
-                )
-            elif kind == "root_belief":
-                bel_st += bs
-                l_np = empty_f32
-                v_np = empty_f32
-                bf_np, bh_np, s2_np, oi_np = _forward_unpacked_root_belief(
-                    model, batch, pk, dev, use_bf16
-                )
-            elif kind in ("policy_value", "policy_and_value"):
-                pv_st += bs
-                l_np, v_np, rt_np, rb_np, pr_np = _forward_unpacked_policy_value(
-                    model,
-                    batch,
-                    pk,
-                    dev,
-                    use_bf16,
-                    obs_only=obs_value,
-                    leaf_mgn_w=leaf_mgn_w,
-                    score_scale=score_scale,
-                    need_aux=need_aux,
-                    apply_vrank=apply_vrank,
-                    use_vsearch=use_vsearch,
-                )
-            else:
-                raise ValueError(f"Unknown MacroBatchKind in MacroSearcher: {kind!r}")
-            if dev.type == "cuda":
-                torch.cuda.synchronize(dev)
-            gpu_s += time.perf_counter() - tg0
-            tr1 = time.perf_counter()
-            if kind == "root_belief":
-                if oi_np is not None:
-                    searcher.submit_evals(
-                        l_np,
-                        v_np,
-                        belief_final=bf_np,
-                        belief_hand=bh_np,
-                        s2_gap=s2_np,
-                        opp_intent=oi_np,
+                        aux_rem_turns=rt_np,
+                        aux_rem_breaks=rb_np,
+                        aux_proj_race=pr_np,
                     )
                 else:
+                    searcher.submit_evals(l_np, v_np)
+                rust_s += time.perf_counter() - tr1
+        else:
+            while not searcher.is_done():
+                tr0 = time.perf_counter()
+                nxt_u = searcher.next_batch()
+                rust_s += time.perf_counter() - tr0
+                if nxt_u is None:
+                    break
+                kind, batch = nxt_u
+                pk = int(batch.pop("pack_len"))
+                bs = int(batch["scalars"].shape[0])
+                batches += 1
+                tg0 = time.perf_counter()
+                rt_np = rb_np = pr_np = None
+                bf_np = bh_np = s2_np = oi_np = None
+                if kind == "policy":
+                    pol_st += bs
+                    l_np = _forward_unpacked_policy_only(model, batch, pk, dev, use_bf16)
+                    v_np = empty_f32
+                elif kind == "value":
+                    val_st += bs
+                    l_np = empty_f32
+                    sc_np = batch.get("score_center", 0.0)
+                    v_np, rt_np, rb_np, pr_np = _forward_unpacked_value_only(
+                        model,
+                        batch,
+                        pk,
+                        dev,
+                        use_bf16,
+                        obs_only=obs_value,
+                        leaf_mgn_w=eff_leaf_mgn_w,
+                        score_center=sc_np,
+                        score_scale=eff_score_scale,
+                        need_aux=need_aux,
+                        apply_vrank=apply_vrank,
+                        use_vsearch=use_vsearch,
+                    )
+                elif kind == "root_belief":
+                    bel_st += bs
+                    l_np = empty_f32
+                    v_np = empty_f32
+                    bf_np, bh_np, s2_np, oi_np = _forward_unpacked_root_belief(
+                        model, batch, pk, dev, use_bf16, belief_hand_mode=hand_mode
+                    )
+                elif kind in ("policy_value", "policy_and_value"):
+                    pv_st += bs
+                    l_np, v_np, rt_np, rb_np, pr_np = _forward_unpacked_policy_value(
+                        model,
+                        batch,
+                        pk,
+                        dev,
+                        use_bf16,
+                        obs_only=obs_value,
+                        leaf_mgn_w=eff_leaf_mgn_w,
+                        score_scale=eff_score_scale,
+                        need_aux=need_aux,
+                        apply_vrank=apply_vrank,
+                        use_vsearch=use_vsearch,
+                    )
+                else:
+                    raise ValueError(f"Unknown MacroBatchKind in MacroSearcher: {kind!r}")
+                if dev.type == "cuda":
+                    torch.cuda.synchronize(dev)
+                gpu_s += time.perf_counter() - tg0
+                tr1 = time.perf_counter()
+                if kind == "root_belief":
+                    if oi_np is not None:
+                        searcher.submit_evals(
+                            l_np,
+                            v_np,
+                            belief_final=bf_np,
+                            belief_hand=bh_np,
+                            s2_gap=s2_np,
+                            opp_intent=oi_np,
+                        )
+                    else:
+                        searcher.submit_evals(
+                            l_np,
+                            v_np,
+                            belief_final=bf_np,
+                            belief_hand=bh_np,
+                            s2_gap=s2_np,
+                        )
+                elif rt_np is not None or rb_np is not None or pr_np is not None:
                     searcher.submit_evals(
                         l_np,
                         v_np,
-                        belief_final=bf_np,
-                        belief_hand=bh_np,
-                        s2_gap=s2_np,
+                        aux_rem_turns=rt_np,
+                        aux_rem_breaks=rb_np,
+                        aux_proj_race=pr_np,
                     )
-            elif rt_np is not None or rb_np is not None or pr_np is not None:
-                searcher.submit_evals(
-                    l_np,
-                    v_np,
-                    aux_rem_turns=rt_np,
-                    aux_rem_breaks=rb_np,
-                    aux_proj_race=pr_np,
-                )
-            else:
-                searcher.submit_evals(l_np, v_np)
-            rust_s += time.perf_counter() - tr1
+                else:
+                    searcher.submit_evals(l_np, v_np)
+                rust_s += time.perf_counter() - tr1
+    finally:
+        if saved_strict is not None:
+            model.strict_v20_inputs = saved_strict
 
     res = searcher.result()
     wall_s = time.perf_counter() - t0
@@ -1807,8 +2544,8 @@ def run_macro_v5_h2h(
     max_batch_size: int = 2048,
     a_obs_value: bool = False,
     b_obs_value: bool = False,
-    a_leaf_mgn_w: float = 0.15,
-    b_leaf_mgn_w: float = 0.15,
+    a_leaf_mgn_w: float | None = None,
+    b_leaf_mgn_w: float | None = None,
     score_scale: float = 20.0,
     map_pool: list[str] | None = None,
     b_map_pool: list[str] | None = None,
@@ -1821,6 +2558,8 @@ def run_macro_v5_h2h(
     apply_vrank_b: bool | None = None,
     use_vsearch_a: bool | None = None,
     use_vsearch_b: bool | None = None,
+    preset_a: str | None = None,
+    preset_b: str | None = None,
 ) -> dict[str, Any]:
     """2P deal-paired `MacroH2HRunner` evaluation for MacroSearch v5.0 with full v5 telemetry."""
     dev = torch.device(device)
@@ -1846,12 +2585,30 @@ def run_macro_v5_h2h(
         )
     enc_a = int(getattr(model_a, "encoder_version", 18))
     enc_b = int(getattr(model_b, "encoder_version", 18))
+    enc_v20_a = bool(getattr(model_a, "enc_v20", False))
+    enc_v20_b = bool(getattr(model_b, "enc_v20", False))
+    hist_a = bool(getattr(model_a, "use_v20_public_history", False))
+    hist_b = bool(getattr(model_b, "use_v20_public_history", False))
     ms_a = int(getattr(model_a, "max_seats", sa.get("max_seats", 2)))
     ms_b = int(getattr(model_b, "max_seats", sb.get("max_seats", 2)))
     sa["max_seats"] = ms_a
     sb["max_seats"] = ms_b
-    sa.setdefault("v18_housing", bool(enc_a >= 18))
-    sb.setdefault("v18_housing", bool(enc_b >= 18))
+    sa["enc_v20"] = enc_v20_a
+    sb["enc_v20"] = enc_v20_b
+    sa["collect_history"] = bool(sa.get("collect_history", False) or hist_a)
+    sb["collect_history"] = bool(sb.get("collect_history", False) or hist_b)
+    sa["v18_housing"] = bool(sa.get("v18_housing", enc_a >= 18) or enc_v20_a)
+    sb["v18_housing"] = bool(sb.get("v18_housing", enc_b >= 18) or enc_v20_b)
+    validate_macro_spec(sa, role="seat_a")
+    validate_macro_spec(sb, role="seat_b")
+    a_hand_mode = sa.get("belief_hand_mode", "off")
+    b_hand_mode = sb.get("belief_hand_mode", "off")
+    eff_a_leaf_mgn_w = float(sa.get("term_mgn_w", 0.15)) if a_leaf_mgn_w is None else float(a_leaf_mgn_w)
+    eff_b_leaf_mgn_w = float(sb.get("term_mgn_w", 0.15)) if b_leaf_mgn_w is None else float(b_leaf_mgn_w)
+    a_score_scale = float(sa.get("score_center_scale", score_scale))
+    b_score_scale = float(sb.get("score_center_scale", score_scale))
+    _assert_model_obs_contract(model_a, sa, role="seat_a")
+    _assert_model_obs_contract(model_b, sb, role="seat_b")
     if sa.get("kind") in ("macro", "gumbel"):
         sa["privileged"] = not bool(a_obs_value)
         if a_obs_value:
@@ -1894,16 +2651,28 @@ def run_macro_v5_h2h(
     )
 
     saved_fb: list[tuple[Any, Any]] = []
+    saved_strict: list[tuple[Any, bool]] = []
+    seen_mdl_ids: set[int] = set()
     for mdl in (model_a, model_b):
+        if id(mdl) in seen_mdl_ids:
+            continue
+        seen_mdl_ids.add(id(mdl))
         if hasattr(mdl, "fixed_board_id") and getattr(mdl, "fixed_board_id") is not None:
             saved_fb.append((mdl, mdl.fixed_board_id))
             mdl.fixed_board_id = None
+        if (bool(getattr(mdl, "enc_v20", False)) or bool(getattr(mdl, "use_v20_public_history", False))) and hasattr(
+            mdl, "strict_v20_inputs"
+        ):
+            saved_strict.append((mdl, bool(mdl.strict_v20_inputs)))
+            mdl.strict_v20_inputs = True
 
     buf_a: PinnedStagingBuffer | None = None
     buf_b: PinnedStagingBuffer | None = None
     if packed_active:
         a_priv_alloc = bool(sa.get("kind") in ("macro", "gumbel") and not a_obs_value)
         b_priv_alloc = bool(sb.get("kind") in ("macro", "gumbel") and not b_obs_value)
+        a_hist_alloc = bool(sa["collect_history"])
+        b_hist_alloc = bool(sb["collect_history"])
         init_opt_cap = max(65536, eff_bs * 64)
         pin_mem = dev.type == "cuda"
         buf_a = PinnedStagingBuffer(
@@ -1913,9 +2682,15 @@ def run_macro_v5_h2h(
             privileged=a_priv_alloc,
             option_cap=init_opt_cap,
             pin_memory=pin_mem,
+            enc_v20=enc_v20_a,
+            collect_history=a_hist_alloc,
         )
-        if enc_b == enc_a and ms_b == ms_a and (
-            b_priv_alloc == a_priv_alloc or (not b_priv_alloc and a_priv_alloc)
+        if (
+            enc_b == enc_a
+            and ms_b == ms_a
+            and enc_v20_b == enc_v20_a
+            and b_hist_alloc == a_hist_alloc
+            and (b_priv_alloc == a_priv_alloc or (not b_priv_alloc and a_priv_alloc))
         ):
             buf_b = buf_a
         else:
@@ -1926,7 +2701,11 @@ def run_macro_v5_h2h(
                 privileged=b_priv_alloc,
                 option_cap=init_opt_cap,
                 pin_memory=pin_mem,
+                enc_v20=enc_v20_b,
+                collect_history=b_hist_alloc,
             )
+        _assert_model_obs_contract(model_a, sa, buf=buf_a, role="seat_a")
+        _assert_model_obs_contract(model_b, sb, buf=buf_b, role="seat_b")
 
     cg_a: CudaGraphPolicyRunner | None = None
     cg_b: CudaGraphPolicyRunner | None = None
@@ -2001,6 +2780,11 @@ def run_macro_v5_h2h(
                     elif kind == "value":
                         a_val_st += bs
                         l_np = empty_f32
+                        sc_np = (
+                            runner.last_value_score_centers()
+                            if hasattr(runner, "last_value_score_centers")
+                            else 0.0
+                        )
                         v_np, rt_np, rb_np, pr_np = _forward_packed_value_only(
                             model_a,
                             buf_a,
@@ -2009,8 +2793,9 @@ def run_macro_v5_h2h(
                             dev,
                             use_bf16,
                             obs_only=a_obs_value,
-                            leaf_mgn_w=a_leaf_mgn_w,
-                            score_scale=score_scale,
+                            leaf_mgn_w=eff_a_leaf_mgn_w,
+                            score_center=sc_np,
+                            score_scale=a_score_scale,
                             need_aux=a_need_aux,
                             cg_runner=cg_a,
                             apply_vrank=apply_vrank_a,
@@ -2030,7 +2815,14 @@ def run_macro_v5_h2h(
                             )
                         )
                         bf_np, bh_np, s2_np, oi_np = _forward_packed_root_belief(
-                            model_a, buf_a, bs, pk, dev, use_bf16, pub_history_np=hist_np
+                            model_a,
+                            buf_a,
+                            bs,
+                            pk,
+                            dev,
+                            use_bf16,
+                            pub_history_np=hist_np,
+                            belief_hand_mode=a_hand_mode,
                         )
                     elif kind in ("policy_value", "policy_and_value"):
                         a_pv_st += bs
@@ -2043,8 +2835,8 @@ def run_macro_v5_h2h(
                             dev,
                             use_bf16,
                             obs_only=a_obs_value,
-                            leaf_mgn_w=a_leaf_mgn_w,
-                            score_scale=score_scale,
+                            leaf_mgn_w=eff_a_leaf_mgn_w,
+                            score_scale=a_score_scale,
                             need_aux=a_need_aux,
                             apply_vrank=apply_vrank_a,
                             use_vsearch=use_vsearch_a,
@@ -2063,6 +2855,11 @@ def run_macro_v5_h2h(
                     elif kind == "value":
                         b_val_st += bs
                         l_np = empty_f32
+                        sc_np = (
+                            runner.last_value_score_centers()
+                            if hasattr(runner, "last_value_score_centers")
+                            else 0.0
+                        )
                         v_np, rt_np, rb_np, pr_np = _forward_packed_value_only(
                             model_b,
                             buf_b,
@@ -2071,8 +2868,9 @@ def run_macro_v5_h2h(
                             dev,
                             use_bf16,
                             obs_only=b_obs_value,
-                            leaf_mgn_w=b_leaf_mgn_w,
-                            score_scale=score_scale,
+                            leaf_mgn_w=eff_b_leaf_mgn_w,
+                            score_center=sc_np,
+                            score_scale=b_score_scale,
                             need_aux=b_need_aux,
                             cg_runner=cg_b,
                             apply_vrank=apply_vrank_b,
@@ -2092,7 +2890,14 @@ def run_macro_v5_h2h(
                             )
                         )
                         bf_np, bh_np, s2_np, oi_np = _forward_packed_root_belief(
-                            model_b, buf_b, bs, pk, dev, use_bf16, pub_history_np=hist_np
+                            model_b,
+                            buf_b,
+                            bs,
+                            pk,
+                            dev,
+                            use_bf16,
+                            pub_history_np=hist_np,
+                            belief_hand_mode=b_hand_mode,
                         )
                     elif kind in ("policy_value", "policy_and_value"):
                         b_pv_st += bs
@@ -2105,8 +2910,8 @@ def run_macro_v5_h2h(
                             dev,
                             use_bf16,
                             obs_only=b_obs_value,
-                            leaf_mgn_w=b_leaf_mgn_w,
-                            score_scale=score_scale,
+                            leaf_mgn_w=eff_b_leaf_mgn_w,
+                            score_scale=b_score_scale,
                             need_aux=b_need_aux,
                             apply_vrank=apply_vrank_b,
                             use_vsearch=use_vsearch_b,
@@ -2166,6 +2971,7 @@ def run_macro_v5_h2h(
                     elif kind == "value":
                         a_val_st += bs
                         l_np = empty_f32
+                        sc_np = batch.get("score_center", 0.0)
                         v_np, rt_np, rb_np, pr_np = _forward_unpacked_value_only(
                             model_a,
                             batch,
@@ -2173,8 +2979,9 @@ def run_macro_v5_h2h(
                             dev,
                             use_bf16,
                             obs_only=a_obs_value,
-                            leaf_mgn_w=a_leaf_mgn_w,
-                            score_scale=score_scale,
+                            leaf_mgn_w=eff_a_leaf_mgn_w,
+                            score_center=sc_np,
+                            score_scale=a_score_scale,
                             need_aux=a_need_aux,
                             apply_vrank=apply_vrank_a,
                             use_vsearch=use_vsearch_a,
@@ -2184,7 +2991,7 @@ def run_macro_v5_h2h(
                         l_np = empty_f32
                         v_np = empty_f32
                         bf_np, bh_np, s2_np, oi_np = _forward_unpacked_root_belief(
-                            model_a, batch, pk, dev, use_bf16
+                            model_a, batch, pk, dev, use_bf16, belief_hand_mode=a_hand_mode
                         )
                     elif kind in ("policy_value", "policy_and_value"):
                         a_pv_st += bs
@@ -2195,8 +3002,8 @@ def run_macro_v5_h2h(
                             dev,
                             use_bf16,
                             obs_only=a_obs_value,
-                            leaf_mgn_w=a_leaf_mgn_w,
-                            score_scale=score_scale,
+                            leaf_mgn_w=eff_a_leaf_mgn_w,
+                            score_scale=a_score_scale,
                             need_aux=a_need_aux,
                             apply_vrank=apply_vrank_a,
                             use_vsearch=use_vsearch_a,
@@ -2213,6 +3020,7 @@ def run_macro_v5_h2h(
                     elif kind == "value":
                         b_val_st += bs
                         l_np = empty_f32
+                        sc_np = batch.get("score_center", 0.0)
                         v_np, rt_np, rb_np, pr_np = _forward_unpacked_value_only(
                             model_b,
                             batch,
@@ -2220,8 +3028,9 @@ def run_macro_v5_h2h(
                             dev,
                             use_bf16,
                             obs_only=b_obs_value,
-                            leaf_mgn_w=b_leaf_mgn_w,
-                            score_scale=score_scale,
+                            leaf_mgn_w=eff_b_leaf_mgn_w,
+                            score_center=sc_np,
+                            score_scale=b_score_scale,
                             need_aux=b_need_aux,
                             apply_vrank=apply_vrank_b,
                             use_vsearch=use_vsearch_b,
@@ -2231,7 +3040,7 @@ def run_macro_v5_h2h(
                         l_np = empty_f32
                         v_np = empty_f32
                         bf_np, bh_np, s2_np, oi_np = _forward_unpacked_root_belief(
-                            model_b, batch, pk, dev, use_bf16
+                            model_b, batch, pk, dev, use_bf16, belief_hand_mode=b_hand_mode
                         )
                     elif kind in ("policy_value", "policy_and_value"):
                         b_pv_st += bs
@@ -2242,8 +3051,8 @@ def run_macro_v5_h2h(
                             dev,
                             use_bf16,
                             obs_only=b_obs_value,
-                            leaf_mgn_w=b_leaf_mgn_w,
-                            score_scale=score_scale,
+                            leaf_mgn_w=eff_b_leaf_mgn_w,
+                            score_scale=b_score_scale,
                             need_aux=b_need_aux,
                             apply_vrank=apply_vrank_b,
                             use_vsearch=use_vsearch_b,
@@ -2284,6 +3093,8 @@ def run_macro_v5_h2h(
     finally:
         for mdl, fb in saved_fb:
             mdl.fixed_board_id = fb
+        for mdl, st_flag in saved_strict:
+            mdl.strict_v20_inputs = st_flag
 
     if dev.type == "cuda":
         torch.cuda.synchronize(dev)
@@ -2308,21 +3119,30 @@ def run_macro_v5_h2h(
     }
     by_map_acc: dict[str, dict[str, list[float]]] = {}
     fast_map_mgns: list[float] = []
+    nonfast_map_mgns: list[float] = []
     per_game_rows: list[dict[str, Any]] = []
 
     deal_wr: list[float] = []
     deal_mgn: list[float] = []
+    deal_fast_mgn: list[float] = []
+    deal_nonfast_mgn: list[float] = []
+    deal_ef_a: list[float] = []
+    deal_ef_opp: list[float] = []
     deal_def: list[float] = []
 
     for d in range(int(n_deals)):
         d_wr: list[float] = []
         d_mgn: list[float] = []
+        d_ef_a: list[float] = []
+        d_ef_opp: list[float] = []
         d_def: list[float] = []
+        d_map: str | None = None
         for s_off in range(2):
             r = raw[d * 2 + s_off]
             a_seat = int(r["seat_a"])
             b_seat = 1 - a_seat
             mname = str(r.get("map_name", "map0"))
+            d_map = mname
             if r.get("failed", False):
                 failed += 1
                 per_game_rows.append(
@@ -2357,6 +3177,8 @@ def run_macro_v5_h2h(
             d_mgn.append(mgn_a)
             if mname in FAST_RUSH_MAPS:
                 fast_map_mgns.append(mgn_a)
+            else:
+                nonfast_map_mgns.append(mgn_a)
 
             ef_a = delta_ef = None
             if len(seats_info) >= 2:
@@ -2369,6 +3191,8 @@ def run_macro_v5_h2h(
                 ef_a_all.append(ef_a)
                 ef_opp_all.append(ef_b)
                 delta_ef = ef_a - ef_b
+                d_ef_a.append(ef_a)
+                d_ef_opp.append(ef_b)
                 d_def.append(delta_ef)
 
             by_seat_acc[a_seat]["wr"].append(ws)
@@ -2398,8 +3222,15 @@ def run_macro_v5_h2h(
             )
         if len(d_wr) == 2:
             deal_wr.append(float(np.mean(d_wr)))
-            deal_mgn.append(float(np.mean(d_mgn)))
+            dm = float(np.mean(d_mgn))
+            deal_mgn.append(dm)
+            if d_map in FAST_RUSH_MAPS:
+                deal_fast_mgn.append(dm)
+            else:
+                deal_nonfast_mgn.append(dm)
             if len(d_def) == 2:
+                deal_ef_a.append(float(np.mean(d_ef_a)))
+                deal_ef_opp.append(float(np.mean(d_ef_opp)))
                 deal_def.append(float(np.mean(d_def)))
 
     assert wins + losses + ties + failed + truncated == n_games
@@ -2413,11 +3244,48 @@ def run_macro_v5_h2h(
             return mu, 0.0, 0.0, 1.0
         se = float(arr.std(ddof=1) / math.sqrt(arr.size))
         t_st = (mu - null_mean) / se if se > 1e-12 else 0.0
-        return mu, se, t_st, _two_sided_p(t_st)
+        return mu, se, t_st, _two_sided_p(t_st, df=int(arr.size) - 1)
 
-    wr_mean, se_wr, _t_wr, p_wr = _paired_stats(deal_wr, null_mean=0.5)
+    wr_mean, se_wr, t_wr, p_wr = _paired_stats(deal_wr, null_mean=0.5)
     mgn_mean, se_mgn, t_mgn, p_mgn = _paired_stats(deal_mgn, null_mean=0.0)
+    fast_mean, se_fast, t_fast, p_fast = _paired_stats(deal_fast_mgn, null_mean=0.0)
+    nonfast_mean, se_nonfast, t_nonfast, p_nonfast = _paired_stats(deal_nonfast_mgn, null_mean=0.0)
+    ef_a_paired_mean, se_ef_a, _t_ef_a, _p_ef_a = _paired_stats(deal_ef_a, null_mean=0.0)
+    ef_opp_paired_mean, se_ef_opp, _t_ef_opp, _p_ef_opp = _paired_stats(deal_ef_opp, null_mean=0.0)
     def_mean, se_def, t_def, p_def = _paired_stats(deal_def, null_mean=0.0)
+    power_stats = compute_paired_power_stats(deal_mgn)
+
+    a_tot_st = a_pol_st + a_val_st + a_pv_st + a_bel_st
+    b_tot_st = b_pol_st + b_val_st + b_pv_st + b_bel_st
+    compute_parity: dict[str, Any] = {
+        "pol_states_a": a_pol_st,
+        "pol_states_b": b_pol_st,
+        "pol_states_ratio_ab": round(a_pol_st / b_pol_st, 3) if b_pol_st > 0 else None,
+        "val_states_a": a_val_st,
+        "val_states_b": b_val_st,
+        "val_states_ratio_ab": round(a_val_st / b_val_st, 3) if b_val_st > 0 else None,
+        "total_states_a": a_tot_st,
+        "total_states_b": b_tot_st,
+        "total_states_ratio_ab": round(a_tot_st / b_tot_st, 3) if b_tot_st > 0 else None,
+        "gpu_time_ratio_ab": round(a_gpu_s / b_gpu_s, 3) if b_gpu_s > 1e-9 else None,
+    }
+    power_warnings: list[str] = []
+    if len(deal_mgn) < 100:
+        power_warnings.append(
+            f"LOW POWER: paired deals={len(deal_mgn)} < 100 (80% MDE={power_stats['mde_80pct_vp']} VP; "
+            "treat small VP/WR differences as inconclusive)."
+        )
+    elif power_stats["mde_80pct_vp"] is not None and float(power_stats["mde_80pct_vp"]) > 2.0:
+        power_warnings.append(
+            f"MODERATE/LOW POWER: paired deals={len(deal_mgn)} (SD={power_stats['paired_sd']} VP, "
+            f"80% MDE={power_stats['mde_80pct_vp']} VP, power@+1VP={power_stats['power_at_1vp']*100:.1f}%, "
+            f"power@+2VP={power_stats['power_at_2vp']*100:.1f}%); use --sprt for sequential expansion."
+        )
+    if len(deal_fast_mgn) < 30:
+        power_warnings.append(
+            f"LOW POWER (FastVP): paired fast_deals={len(deal_fast_mgn)} < 30 "
+            "(FastVP SE is typically 3-5 VP; do not judge fast-map impact without exact Student-t SE/p!)."
+        )
 
     agg_a = _aggregate_seat_audits(audits_a)
     agg_opp = _aggregate_seat_audits(audits_opp)
@@ -2453,15 +3321,27 @@ def run_macro_v5_h2h(
     v5_tel = {k: tel[k] for k in V5_TELEMETRY_KEYS if k in tel}
     belief_tel = {k: tel[k] for k in BELIEF_TELEMETRY_KEYS if k in tel}
     v6_tel = {k: tel[k] for k in V6_TELEMETRY_KEYS if k in tel}
+    side_b_tel = tel.get("side_b") or {}
+    v5_tel_b = {k: side_b_tel[k] for k in V5_TELEMETRY_KEYS if k in side_b_tel}
+    belief_tel_b = {k: side_b_tel[k] for k in BELIEF_TELEMETRY_KEYS if k in side_b_tel}
+    v6_tel_b = {k: side_b_tel[k] for k in V6_TELEMETRY_KEYS if k in side_b_tel}
 
+    deals_int = int(n_deals)
+    seed_base_int = int(seed_base)
+    seed_range = [seed_base_int, seed_base_int + deals_int - 1] if deals_int > 0 else []
     summary: dict[str, Any] = {
         "label": label,
+        "preset_a": preset_a if preset_a is not None else str(sa.get("kind", "custom")),
+        "preset_b": preset_b if preset_b is not None else str(sb.get("kind", "custom")),
+        "seed_base": seed_base_int,
+        "deals": deals_int,
+        "n_deals": deals_int,
+        "seed_range": seed_range,
         "apply_vrank_a": apply_vrank_a,
         "apply_vrank_b": apply_vrank_b,
         "use_vsearch_a": use_vsearch_a,
         "use_vsearch_b": use_vsearch_b,
         "n_players": 2,
-        "n_deals": int(n_deals),
         "n_games": n_games,
         "wins": wins,
         "losses": losses,
@@ -2471,16 +3351,37 @@ def run_macro_v5_h2h(
         "win_rate": round(float(np.mean(win_shares)) if win_shares else 0.0, 4),
         "paired_wr": round(wr_mean, 4),
         "se_wr": round(se_wr, 4),
+        "t_wr": round(t_wr, 3),
         "p_wr": round(p_wr, 6),
         "paired_vp": round(mgn_mean, 3),
         "se_vp": round(se_mgn, 3),
         "t_vp": round(t_mgn, 3),
         "p_vp": round(p_mgn, 6),
-        "fast_maps_vp": round(float(np.mean(fast_map_mgns)), 3) if fast_map_mgns else None,
+        "paired_sd": power_stats["paired_sd"],
+        "mde_80pct_vp": power_stats["mde_80pct_vp"],
+        "power_at_1vp": power_stats["power_at_1vp"],
+        "power_at_2vp": power_stats["power_at_2vp"],
+        "power": power_stats,
+        "p_value_method": "exact_student_t",
+        "fast_maps_vp": round(fast_mean, 3) if deal_fast_mgn else (round(float(np.mean(fast_map_mgns)), 3) if fast_map_mgns else None),
+        "se_fast_vp": round(se_fast, 3) if deal_fast_mgn else None,
+        "t_fast_vp": round(t_fast, 3) if deal_fast_mgn else None,
+        "p_fast_vp": round(p_fast, 6) if deal_fast_mgn else None,
+        "fast_maps_deals": len(deal_fast_mgn),
         "fast_maps_games": len(fast_map_mgns),
+        "nonfast_maps_vp": round(nonfast_mean, 3) if deal_nonfast_mgn else (round(float(np.mean(nonfast_map_mgns)), 3) if nonfast_map_mgns else None),
+        "se_nonfast_vp": round(se_nonfast, 3) if deal_nonfast_mgn else None,
+        "t_nonfast_vp": round(t_nonfast, 3) if deal_nonfast_mgn else None,
+        "p_nonfast_vp": round(p_nonfast, 6) if deal_nonfast_mgn else None,
+        "nonfast_maps_deals": len(deal_nonfast_mgn),
+        "nonfast_maps_games": len(nonfast_map_mgns),
         "ef": {
             "ef_game_a": round(float(np.mean(ef_a_all)), 4) if ef_a_all else None,
             "ef_game_opp": round(float(np.mean(ef_opp_all)), 4) if ef_opp_all else None,
+            "paired_ef_a": round(ef_a_paired_mean, 4) if deal_ef_a else None,
+            "se_ef_a": round(se_ef_a, 4) if deal_ef_a else None,
+            "paired_ef_opp": round(ef_opp_paired_mean, 4) if deal_ef_opp else None,
+            "se_ef_opp": round(se_ef_opp, 4) if deal_ef_opp else None,
             "paired_delta_ef": round(def_mean, 4),
             "se_delta_ef": round(se_def, 4),
             "t_delta_ef": round(t_def, 3),
@@ -2493,6 +3394,8 @@ def run_macro_v5_h2h(
                 else None
             ),
         },
+        "compute_parity": compute_parity,
+        "power_warnings": power_warnings,
         "by_seat": by_seat,
         "by_map": by_map,
         "audit_a": agg_a,
@@ -2500,6 +3403,9 @@ def run_macro_v5_h2h(
         "v5_telemetry": v5_tel,
         "belief_telemetry": belief_tel,
         "v6_telemetry": v6_tel,
+        "v5_telemetry_b": v5_tel_b,
+        "belief_telemetry_b": belief_tel_b,
+        "v6_telemetry_b": v6_tel_b,
         "telemetry": tel,
         "perf": {
             "elapsed_s": round(dt, 2),
@@ -2517,6 +3423,9 @@ def run_macro_v5_h2h(
             "b_val_states": b_val_st,
             "b_pv_states": b_pv_st,
             "b_bel_states": b_bel_st,
+            "pol_states_ratio_ab": compute_parity["pol_states_ratio_ab"],
+            "val_states_ratio_ab": compute_parity["val_states_ratio_ab"],
+            "gpu_time_ratio_ab": compute_parity["gpu_time_ratio_ab"],
             "option_resizes": opt_resizes,
             "packed_active": packed_active,
             "cg_a": cg_a.stats() if cg_a is not None else None,
@@ -2525,6 +3434,549 @@ def run_macro_v5_h2h(
         "per_game": per_game_rows,
     }
     return summary
+
+
+def _merge_tel_dicts(dicts: list[dict[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for d in dicts:
+        for k, v in d.items():
+            if isinstance(v, dict):
+                prev = out.get(k)
+                if isinstance(prev, dict):
+                    merged_sub = dict(prev)
+                    for sk, sv in v.items():
+                        if isinstance(sv, (tuple, list)) and isinstance(merged_sub.get(sk), (tuple, list)):
+                            merged_sub[sk] = [int(a) + int(b) for a, b in zip(merged_sub[sk], sv)]
+                        elif isinstance(sv, (int, float)) and isinstance(merged_sub.get(sk), (int, float)):
+                            merged_sub[sk] = merged_sub[sk] + sv
+                        elif isinstance(sv, dict) and isinstance(merged_sub.get(sk), dict):
+                            merged_sub[sk] = _merge_tel_dicts([merged_sub[sk], sv])
+                        else:
+                            merged_sub[sk] = sv
+                    out[k] = merged_sub
+                else:
+                    out[k] = _merge_tel_dicts([v])
+            elif isinstance(v, list):
+                prev = out.get(k)
+                if isinstance(prev, list) and len(prev) == len(v) and all(isinstance(x, (int, float)) for x in v):
+                    out[k] = [a + b for a, b in zip(prev, v)]
+                else:
+                    out[k] = list(v)
+            elif isinstance(v, (int, float)):
+                out[k] = out.get(k, 0) + v
+            else:
+                out[k] = v
+    return out
+
+
+def merge_h2h_block_summaries(
+    blocks: list[dict[str, Any]],
+    *,
+    label: str,
+    sprt_info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Merge disjoint contiguous H2H block summaries into one exact aggregated summary (`RT-65`)."""
+    if not blocks:
+        raise ValueError("merge_h2h_block_summaries requires at least 1 block")
+    if len(blocks) == 1 and sprt_info is None:
+        return dict(blocks[0])
+
+    first = blocks[0]
+    per_game_rows: list[dict[str, Any]] = []
+    for blk in blocks:
+        per_game_rows.extend(blk.get("per_game") or [])
+
+    wins = sum(int(b["wins"]) for b in blocks)
+    losses = sum(int(b["losses"]) for b in blocks)
+    ties = sum(int(b["ties"]) for b in blocks)
+    failed = sum(int(b["failed"]) for b in blocks)
+    truncated = sum(int(b["truncated"]) for b in blocks)
+    n_games = sum(int(b["n_games"]) for b in blocks)
+    n_deals = sum(int(b["n_deals"]) for b in blocks)
+    seed_base = int(first["seed_base"])
+    seed_end = max(int(b["seed_range"][1]) for b in blocks if b.get("seed_range"))
+
+    # Reconstruct exact per-deal paired metrics from per_game rows (grouped by deal seed)
+    by_seed: dict[int, list[dict[str, Any]]] = {}
+    win_shares: list[float] = []
+    fast_map_mgns: list[float] = []
+    nonfast_map_mgns: list[float] = []
+    ef_a_all: list[float] = []
+    ef_opp_all: list[float] = []
+    by_seat_acc: dict[int, dict[str, list[float]]] = {
+        0: {"wr": [], "mgn": [], "ef_a": [], "def": []},
+        1: {"wr": [], "mgn": [], "ef_a": [], "def": []},
+    }
+    by_map_acc: dict[str, dict[str, list[float]]] = {}
+    for row in per_game_rows:
+        if row.get("status") in ("failed", "truncated"):
+            continue
+        seed_i = int(row["seed"])
+        by_seed.setdefault(seed_i, []).append(row)
+        a_seat = int(row["seat_a"])
+        mname = str(row["map"])
+        winners_r = [int(x) for x in row["winners"]]
+        ws = (1.0 if len(winners_r) == 1 else 0.5) if a_seat in winners_r else 0.0
+        mgn_a = float(row["margin_a"])
+        win_shares.append(ws)
+        if mname in FAST_RUSH_MAPS:
+            fast_map_mgns.append(mgn_a)
+        else:
+            nonfast_map_mgns.append(mgn_a)
+        ef_a = row.get("ef_a")
+        d_ef = row.get("delta_ef")
+        if ef_a is not None and d_ef is not None:
+            ef_a_all.append(float(ef_a))
+            ef_opp_all.append(float(ef_a) - float(d_ef))
+            by_seat_acc[a_seat]["ef_a"].append(float(ef_a))
+            by_seat_acc[a_seat]["def"].append(float(d_ef))
+        by_seat_acc[a_seat]["wr"].append(ws)
+        by_seat_acc[a_seat]["mgn"].append(mgn_a)
+        bm = by_map_acc.setdefault(mname, {"wr": [], "mgn": [], "ef_a": [], "def": []})
+        bm["wr"].append(ws)
+        bm["mgn"].append(mgn_a)
+        if ef_a is not None and d_ef is not None:
+            bm["ef_a"].append(float(ef_a))
+            bm["def"].append(float(d_ef))
+
+    deal_wr: list[float] = []
+    deal_mgn: list[float] = []
+    deal_fast_mgn: list[float] = []
+    deal_nonfast_mgn: list[float] = []
+    deal_ef_a: list[float] = []
+    deal_ef_opp: list[float] = []
+    deal_def: list[float] = []
+    for seed_i in sorted(by_seed):
+        rows_s = by_seed[seed_i]
+        if len(rows_s) != 2:
+            continue
+        w_pair = []
+        m_pair = []
+        efa_pair = []
+        efo_pair = []
+        def_pair = []
+        mname = str(rows_s[0]["map"])
+        for r in rows_s:
+            a_s = int(r["seat_a"])
+            wr_r = [int(x) for x in r["winners"]]
+            w_pair.append((1.0 if len(wr_r) == 1 else 0.5) if a_s in wr_r else 0.0)
+            m_pair.append(float(r["margin_a"]))
+            if r.get("ef_a") is not None and r.get("delta_ef") is not None:
+                efa_pair.append(float(r["ef_a"]))
+                efo_pair.append(float(r["ef_a"]) - float(r["delta_ef"]))
+                def_pair.append(float(r["delta_ef"]))
+        deal_wr.append(float(np.mean(w_pair)))
+        dm = float(np.mean(m_pair))
+        deal_mgn.append(dm)
+        if mname in FAST_RUSH_MAPS:
+            deal_fast_mgn.append(dm)
+        else:
+            deal_nonfast_mgn.append(dm)
+        if len(def_pair) == 2:
+            deal_ef_a.append(float(np.mean(efa_pair)))
+            deal_ef_opp.append(float(np.mean(efo_pair)))
+            deal_def.append(float(np.mean(def_pair)))
+
+    def _pstats(vals: list[float], null_mean: float = 0.0) -> tuple[float, float, float, float]:
+        if not vals:
+            return 0.0, 0.0, 0.0, 1.0
+        arr = np.asarray(vals, dtype=np.float64)
+        mu = float(arr.mean())
+        if arr.size < 2:
+            return mu, 0.0, 0.0, 1.0
+        se = float(arr.std(ddof=1) / math.sqrt(arr.size))
+        t_st = (mu - null_mean) / se if se > 1e-12 else 0.0
+        return mu, se, t_st, _two_sided_p(t_st, df=int(arr.size) - 1)
+
+    wr_mean, se_wr, t_wr, p_wr = _pstats(deal_wr, null_mean=0.5)
+    mgn_mean, se_mgn, t_mgn, p_mgn = _pstats(deal_mgn, null_mean=0.0)
+    fast_mean, se_fast, t_fast, p_fast = _pstats(deal_fast_mgn, null_mean=0.0)
+    nonfast_mean, se_nonfast, t_nonfast, p_nonfast = _pstats(deal_nonfast_mgn, null_mean=0.0)
+    ef_a_pm, se_ef_a, _, _ = _pstats(deal_ef_a, null_mean=0.0)
+    ef_o_pm, se_ef_opp, _, _ = _pstats(deal_ef_opp, null_mean=0.0)
+    def_mean, se_def, t_def, p_def = _pstats(deal_def, null_mean=0.0)
+    power_stats = compute_paired_power_stats(deal_mgn)
+
+    a_pol_st = sum(int(b["perf"]["a_pol_states"]) for b in blocks)
+    b_pol_st = sum(int(b["perf"]["b_pol_states"]) for b in blocks)
+    a_val_st = sum(int(b["perf"]["a_val_states"]) for b in blocks)
+    b_val_st = sum(int(b["perf"]["b_val_states"]) for b in blocks)
+    a_pv_st = sum(int(b["perf"]["a_pv_states"]) for b in blocks)
+    b_pv_st = sum(int(b["perf"]["b_pv_states"]) for b in blocks)
+    a_bel_st = sum(int(b["perf"]["a_bel_states"]) for b in blocks)
+    b_bel_st = sum(int(b["perf"]["b_bel_states"]) for b in blocks)
+    a_gpu_s = sum(float(b["perf"]["a_gpu_s"]) for b in blocks)
+    b_gpu_s = sum(float(b["perf"]["b_gpu_s"]) for b in blocks)
+    rust_s = sum(float(b["perf"]["rust_s"]) for b in blocks)
+    elapsed_s = sum(float(b["perf"]["elapsed_s"]) for b in blocks)
+    a_batches = sum(int(b["perf"]["a_batches"]) for b in blocks)
+    b_batches = sum(int(b["perf"]["b_batches"]) for b in blocks)
+    opt_resizes = sum(int(b["perf"]["option_resizes"]) for b in blocks)
+    a_tot_st = a_pol_st + a_val_st + a_pv_st + a_bel_st
+    b_tot_st = b_pol_st + b_val_st + b_pv_st + b_bel_st
+    compute_parity = {
+        "pol_states_a": a_pol_st,
+        "pol_states_b": b_pol_st,
+        "pol_states_ratio_ab": round(a_pol_st / b_pol_st, 3) if b_pol_st > 0 else None,
+        "val_states_a": a_val_st,
+        "val_states_b": b_val_st,
+        "val_states_ratio_ab": round(a_val_st / b_val_st, 3) if b_val_st > 0 else None,
+        "total_states_a": a_tot_st,
+        "total_states_b": b_tot_st,
+        "total_states_ratio_ab": round(a_tot_st / b_tot_st, 3) if b_tot_st > 0 else None,
+        "gpu_time_ratio_ab": round(a_gpu_s / b_gpu_s, 3) if b_gpu_s > 1e-9 else None,
+    }
+    tel = _merge_tel_dicts([b.get("telemetry") or {} for b in blocks])
+    v5_tel = {k: tel[k] for k in V5_TELEMETRY_KEYS if k in tel}
+    belief_tel = {k: tel[k] for k in BELIEF_TELEMETRY_KEYS if k in tel}
+    v6_tel = {k: tel[k] for k in V6_TELEMETRY_KEYS if k in tel}
+    side_b_tel = tel.get("side_b") or {}
+    v5_tel_b = {k: side_b_tel[k] for k in V5_TELEMETRY_KEYS if k in side_b_tel}
+    belief_tel_b = {k: side_b_tel[k] for k in BELIEF_TELEMETRY_KEYS if k in side_b_tel}
+    v6_tel_b = {k: side_b_tel[k] for k in V6_TELEMETRY_KEYS if k in side_b_tel}
+
+    power_warnings: list[str] = []
+    if len(deal_mgn) < 100:
+        power_warnings.append(
+            f"LOW POWER: paired deals={len(deal_mgn)} < 100 (80% MDE={power_stats['mde_80pct_vp']} VP)."
+        )
+    elif power_stats["mde_80pct_vp"] is not None and float(power_stats["mde_80pct_vp"]) > 2.0:
+        power_warnings.append(
+            f"MODERATE/LOW POWER: paired deals={len(deal_mgn)} (SD={power_stats['paired_sd']} VP, "
+            f"80% MDE={power_stats['mde_80pct_vp']} VP, power@+1VP={power_stats['power_at_1vp']*100:.1f}%, "
+            f"power@+2VP={power_stats['power_at_2vp']*100:.1f}%)."
+        )
+    if len(deal_fast_mgn) < 30:
+        power_warnings.append(
+            f"LOW POWER (FastVP): paired fast_deals={len(deal_fast_mgn)} < 30."
+        )
+
+    by_seat = {
+        str(s): {
+            "games": len(v["wr"]),
+            "win_rate": round(float(np.mean(v["wr"])), 4) if v["wr"] else 0.0,
+            "vp_margin": round(float(np.mean(v["mgn"])), 2) if v["mgn"] else 0.0,
+            "ef_game_a": round(float(np.mean(v["ef_a"])), 4) if v["ef_a"] else None,
+            "delta_ef": round(float(np.mean(v["def"])), 4) if v["def"] else None,
+        }
+        for s, v in by_seat_acc.items()
+    }
+    by_map = {
+        mn: {
+            "games": len(v["wr"]),
+            "win_rate": round(float(np.mean(v["wr"])), 4) if v["wr"] else 0.0,
+            "vp_margin": round(float(np.mean(v["mgn"])), 2) if v["mgn"] else 0.0,
+            "ef_game_a": round(float(np.mean(v["ef_a"])), 4) if v["ef_a"] else None,
+            "delta_ef": round(float(np.mean(v["def"])), 4) if v["def"] else None,
+        }
+        for mn, v in sorted(by_map_acc.items())
+    }
+
+    merged: dict[str, Any] = {
+        "label": label,
+        "preset_a": first["preset_a"],
+        "preset_b": first["preset_b"],
+        "seed_base": seed_base,
+        "deals": n_deals,
+        "n_deals": n_deals,
+        "seed_range": [seed_base, seed_end],
+        "apply_vrank_a": first.get("apply_vrank_a"),
+        "apply_vrank_b": first.get("apply_vrank_b"),
+        "use_vsearch_a": first.get("use_vsearch_a"),
+        "use_vsearch_b": first.get("use_vsearch_b"),
+        "n_players": 2,
+        "n_games": n_games,
+        "wins": wins,
+        "losses": losses,
+        "ties": ties,
+        "failed": failed,
+        "truncated": truncated,
+        "win_rate": round(float(np.mean(win_shares)) if win_shares else 0.0, 4),
+        "paired_wr": round(wr_mean, 4),
+        "se_wr": round(se_wr, 4),
+        "t_wr": round(t_wr, 3),
+        "p_wr": round(p_wr, 6),
+        "paired_vp": round(mgn_mean, 3),
+        "se_vp": round(se_mgn, 3),
+        "t_vp": round(t_mgn, 3),
+        "p_vp": round(p_mgn, 6),
+        "paired_sd": power_stats["paired_sd"],
+        "mde_80pct_vp": power_stats["mde_80pct_vp"],
+        "power_at_1vp": power_stats["power_at_1vp"],
+        "power_at_2vp": power_stats["power_at_2vp"],
+        "power": power_stats,
+        "p_value_method": "exact_student_t",
+        "fast_maps_vp": round(fast_mean, 3) if deal_fast_mgn else None,
+        "se_fast_vp": round(se_fast, 3) if deal_fast_mgn else None,
+        "t_fast_vp": round(t_fast, 3) if deal_fast_mgn else None,
+        "p_fast_vp": round(p_fast, 6) if deal_fast_mgn else None,
+        "fast_maps_deals": len(deal_fast_mgn),
+        "fast_maps_games": len(fast_map_mgns),
+        "nonfast_maps_vp": round(nonfast_mean, 3) if deal_nonfast_mgn else None,
+        "se_nonfast_vp": round(se_nonfast, 3) if deal_nonfast_mgn else None,
+        "t_nonfast_vp": round(t_nonfast, 3) if deal_nonfast_mgn else None,
+        "p_nonfast_vp": round(p_nonfast, 6) if deal_nonfast_mgn else None,
+        "nonfast_maps_deals": len(deal_nonfast_mgn),
+        "nonfast_maps_games": len(nonfast_map_mgns),
+        "ef": {
+            "ef_game_a": round(float(np.mean(ef_a_all)), 4) if ef_a_all else None,
+            "ef_game_opp": round(float(np.mean(ef_opp_all)), 4) if ef_opp_all else None,
+            "paired_ef_a": round(ef_a_pm, 4) if deal_ef_a else None,
+            "se_ef_a": round(se_ef_a, 4) if deal_ef_a else None,
+            "paired_ef_opp": round(ef_o_pm, 4) if deal_ef_opp else None,
+            "se_ef_opp": round(se_ef_opp, 4) if deal_ef_opp else None,
+            "paired_delta_ef": round(def_mean, 4),
+            "se_delta_ef": round(se_def, 4),
+            "t_delta_ef": round(t_def, 3),
+            "p_delta_ef": round(p_def, 6),
+            "ef_ratio_a": first["ef"].get("ef_ratio_a"),
+            "ef_ratio_opp": first["ef"].get("ef_ratio_opp"),
+            "delta_ef_ratio": first["ef"].get("delta_ef_ratio"),
+        },
+        "compute_parity": compute_parity,
+        "power_warnings": power_warnings,
+        "by_seat": by_seat,
+        "by_map": by_map,
+        "audit_a": first.get("audit_a"),
+        "audit_opp": first.get("audit_opp"),
+        "v5_telemetry": v5_tel,
+        "belief_telemetry": belief_tel,
+        "v6_telemetry": v6_tel,
+        "v5_telemetry_b": v5_tel_b,
+        "belief_telemetry_b": belief_tel_b,
+        "v6_telemetry_b": v6_tel_b,
+        "telemetry": tel,
+        "perf": {
+            "elapsed_s": round(elapsed_s, 2),
+            "s_per_game": round(elapsed_s / max(1, n_games), 2),
+            "a_gpu_s": round(a_gpu_s, 2),
+            "b_gpu_s": round(b_gpu_s, 2),
+            "rust_s": round(rust_s, 2),
+            "a_batches": a_batches,
+            "b_batches": b_batches,
+            "a_pol_states": a_pol_st,
+            "a_val_states": a_val_st,
+            "a_pv_states": a_pv_st,
+            "a_bel_states": a_bel_st,
+            "b_pol_states": b_pol_st,
+            "b_val_states": b_val_st,
+            "b_pv_states": b_pv_st,
+            "b_bel_states": b_bel_st,
+            "pol_states_ratio_ab": compute_parity["pol_states_ratio_ab"],
+            "val_states_ratio_ab": compute_parity["val_states_ratio_ab"],
+            "gpu_time_ratio_ab": compute_parity["gpu_time_ratio_ab"],
+            "option_resizes": opt_resizes,
+            "packed_active": bool(first["perf"].get("packed_active", True)),
+            "cg_a": blocks[-1]["perf"].get("cg_a"),
+            "cg_b": blocks[-1]["perf"].get("cg_b"),
+        },
+        "per_game": per_game_rows,
+    }
+    if sprt_info is not None:
+        merged["sprt"] = sprt_info
+    return merged
+
+
+def run_macro_v5_sprt(
+    label: str,
+    model_a: Any,
+    model_b: Any,
+    device: torch.device | str,
+    *,
+    spec_a: dict[str, Any],
+    spec_b: dict[str, Any],
+    seed_base: int = 20284000,
+    block_deals: int = 100,
+    min_deals: int = 200,
+    max_deals: int = 800,
+    vp0: float = 0.0,
+    vp1: float = 1.5,
+    alpha: float = 0.05,
+    beta: float = 0.05,
+    allow_holdout_seed: bool = False,
+    out_json: str = "",
+    **h2h_kwargs: Any,
+) -> dict[str, Any]:
+    """Sequential deal-block Wald SPRT evaluation (`RT-65`):
+    - Checks the entire `[seed_base, seed_base + max_deals - 1]` interval against sacred Holdout upfront.
+    - Runs disjoint contiguous deal blocks of `block_deals`, evaluating paired-VP LLR after each block.
+    - Early stops on `H1_ACCEPT` or `H0_REJECT` once `deals_done >= min_deals`, or caps at `max_deals`.
+    """
+    blk_d = max(1, int(block_deals))
+    max_d = max(blk_d, int(max_deals))
+    min_d = max(2, min(max_d, int(min_deals)))
+    if not allow_holdout_seed:
+        assert_non_holdout_seed(int(seed_base), max_d)
+
+    blocks: list[dict[str, Any]] = []
+    deal_mgns_all: list[float] = []
+    history_rows: list[dict[str, Any]] = []
+    done = 0
+    decision = "INCONCLUSIVE_MAX_DEALS"
+    last_sprt: dict[str, Any] = {}
+
+    while done < max_d:
+        cur_d = min(blk_d, max_d - done)
+        cur_seed = int(seed_base) + done
+        blk_idx = len(blocks) + 1
+        blk_res = run_macro_v5_h2h(
+            f"{label}_blk{blk_idx}",
+            model_a,
+            model_b,
+            device,
+            spec_a=spec_a,
+            spec_b=spec_b,
+            n_deals=cur_d,
+            seed_base=cur_seed,
+            **h2h_kwargs,
+        )
+        blocks.append(blk_res)
+        # Extract per-deal paired VP margins from this block
+        by_s: dict[int, list[float]] = {}
+        for row in blk_res.get("per_game") or []:
+            if row.get("status") in ("failed", "truncated"):
+                continue
+            by_s.setdefault(int(row["seed"]), []).append(float(row["margin_a"]))
+        for s_id in sorted(by_s):
+            if len(by_s[s_id]) == 2:
+                deal_mgns_all.append(float(np.mean(by_s[s_id])))
+        done += cur_d
+        last_sprt = compute_paired_vp_sprt(
+            deal_mgns_all,
+            vp0=vp0,
+            vp1=vp1,
+            alpha=alpha,
+            beta=beta,
+            min_deals=min_d,
+        )
+        history_rows.append(
+            {
+                "block": blk_idx,
+                "seed_range": [cur_seed, cur_seed + cur_d - 1],
+                "deals_cum": last_sprt["deals"],
+                "games_cum": last_sprt["games"],
+                "mean_vp": last_sprt["mean_vp"],
+                "se_vp": last_sprt["se_vp"],
+                "p_vp": last_sprt["p_vp"],
+                "llr": last_sprt["llr"],
+                "decision": last_sprt["decision"],
+            }
+        )
+        print(
+            f"[SPRT {label} blk={blk_idx}] deals={last_sprt['deals']}/{max_d} "
+            f"({last_sprt['games']}g) | VP={last_sprt['mean_vp']:+.2f}±{last_sprt['se_vp'] or 0.0:.2f} "
+            f"(p={last_sprt['p_vp']:.4f}) | LLR={last_sprt['llr']:+.3f} "
+            f"in [{last_sprt['bound_low']:+.3f}, {last_sprt['bound_high']:+.3f}] -> {last_sprt['decision']}",
+            flush=True,
+        )
+        sprt_snapshot = {
+            **last_sprt,
+            "block_deals": blk_d,
+            "max_deals": max_d,
+            "blocks_run": len(blocks),
+            "history": history_rows,
+        }
+        if last_sprt["decision"] in ("H1_ACCEPT", "H0_REJECT"):
+            decision = str(last_sprt["decision"])
+            sprt_snapshot["decision"] = decision
+            merged = merge_h2h_block_summaries(blocks, label=label, sprt_info=sprt_snapshot)
+            if out_json.strip():
+                out_p = Path(out_json)
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(json.dumps(merged, indent=2, allow_nan=False), encoding="utf-8")
+            return merged
+        if out_json.strip():
+            sprt_snapshot["decision"] = "RUNNING"
+            partial = merge_h2h_block_summaries(blocks, label=label, sprt_info=sprt_snapshot)
+            out_p = Path(out_json)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(partial, indent=2, allow_nan=False), encoding="utf-8")
+
+    final_sprt = {
+        **last_sprt,
+        "block_deals": blk_d,
+        "max_deals": max_d,
+        "blocks_run": len(blocks),
+        "decision": decision,
+        "history": history_rows,
+    }
+    return merge_h2h_block_summaries(blocks, label=label, sprt_info=final_sprt)
+
+
+def format_h2h_summary_report(res: dict[str, Any]) -> str:
+    """Format full paired-SE/t/p + compute-parity + low-power summary report for H2H results."""
+    ef = res["ef"]
+    cp = res.get("compute_parity") or {}
+    if res.get("fast_maps_vp") is not None:
+        se_f = res.get("se_fast_vp")
+        t_f = res.get("t_fast_vp")
+        p_f = res.get("p_fast_vp")
+        f_d = res.get("fast_maps_deals", 0)
+        f_g = res.get("fast_maps_games", 0)
+        fast_str = (
+            f"FastVP={res['fast_maps_vp']:+.2f}±{se_f:.2f}(t={t_f:+.2f},p={p_f:.4f},{f_d}d/{f_g}g)"
+            if se_f is not None
+            else f"FastVP={res['fast_maps_vp']:+.2f}({f_g}g)"
+        )
+    else:
+        fast_str = "FastVP=n/a"
+
+    if res.get("nonfast_maps_vp") is not None:
+        se_nf = res.get("se_nonfast_vp")
+        t_nf = res.get("t_nonfast_vp")
+        p_nf = res.get("p_nonfast_vp")
+        nf_d = res.get("nonfast_maps_deals", 0)
+        nf_g = res.get("nonfast_maps_games", 0)
+        nonfast_str = (
+            f"NonFastVP={res['nonfast_maps_vp']:+.2f}±{se_nf:.2f}(t={t_nf:+.2f},p={p_nf:.4f},{nf_d}d/{nf_g}g)"
+            if se_nf is not None
+            else f"NonFastVP={res['nonfast_maps_vp']:+.2f}({nf_g}g)"
+        )
+    else:
+        nonfast_str = "NonFastVP=n/a"
+
+    pol_r = cp.get("pol_states_ratio_ab")
+    val_r = cp.get("val_states_ratio_ab")
+    gpu_r = cp.get("gpu_time_ratio_ab")
+    comp_str = (
+        f"Compute(A/B): pol={f'{pol_r:.3f}x' if pol_r is not None else 'n/a'} "
+        f"({cp.get('pol_states_a', 0)}/{cp.get('pol_states_b', 0)}), "
+        f"val={f'{val_r:.3f}x' if val_r is not None else 'n/a'} "
+        f"({cp.get('val_states_a', 0)}/{cp.get('val_states_b', 0)}), "
+        f"gpu={f'{gpu_r:.3f}x' if gpu_r is not None else 'n/a'}"
+    )
+    bel_str = f" | belief={res['belief_telemetry']}" if res.get("belief_telemetry") else ""
+    v6_str = f" | v6={res['v6_telemetry']}" if res.get("v6_telemetry") else ""
+    pwr = res.get("power") or {}
+    mde_val = pwr.get("mde_80pct_vp")
+    p1_val = pwr.get("power_at_1vp")
+    pwr_str = (
+        f" | Power(SD={pwr.get('paired_sd')}, MDE80={mde_val:.2f}VP, pwr@1VP={p1_val*100:.1f}%)"
+        if (mde_val is not None and p1_val is not None)
+        else ""
+    )
+    sprt = res.get("sprt")
+    sprt_str = (
+        f" | SPRT={sprt['decision']}(LLR={sprt['llr']:+.2f} in [{sprt['bound_low']:+.2f},{sprt['bound_high']:+.2f}], blks={sprt['blocks_run']})"
+        if sprt
+        else ""
+    )
+    t_wr = res.get("t_wr", 0.0)
+    lines = [
+        (
+            f"[{res['label']}] {res['n_games']}g ({res['wins']}W-{res['losses']}L-{res['ties']}T, "
+            f"fail={res['failed']}, trunc={res['truncated']}) | "
+            f"WR={res['paired_wr']*100:.1f}%±{res['se_wr']*100:.1f}% (t={t_wr:+.2f}, p={res['p_wr']:.4f}) | "
+            f"VP={res['paired_vp']:+.2f}±{res['se_vp']:.2f} (t={res['t_vp']:+.2f}, p={res['p_vp']:.4f}) | "
+            f"{fast_str} | {nonfast_str} | "
+            f"EF={ef['ef_game_a']} vs {ef['ef_game_opp']} "
+            f"(dEF={ef['paired_delta_ef']:+.4f}±{ef['se_delta_ef']:.4f}, t={ef['t_delta_ef']:+.2f}, p={ef['p_delta_ef']:.4f}) | "
+            f"{comp_str}{pwr_str}{sprt_str} | {res['perf']['s_per_game']:.2f}s/g | v5={res['v5_telemetry']}{bel_str}{v6_str}"
+        )
+    ]
+    for w in res.get("power_warnings") or []:
+        lines.append(f"[LOW-POWER WARNING] {w}")
+    return "\n".join(lines)
 
 
 def benchmark_hip_graph_vs_eager(
@@ -2556,10 +4008,12 @@ def benchmark_hip_graph_vs_eager(
         env,
         num_worlds=64,
         det_seed=int(seed) + 77,
-        v18_housing=bool(enc_v >= 18),
+        v18_housing=bool(enc_v >= 18 or getattr(model, "enc_v20", False)),
         max_seats=max_seats,
         privileged=True,
         use_public_info_v2=True,
+        enc_v20=bool(getattr(model, "enc_v20", False)),
+        collect_history=bool(getattr(model, "use_v20_public_history", False)),
     )
     pk = int(raw_val["pack_len"]) if "pack_len" in raw_val else None
     is_packed = "packed_card_ids" in raw_val
@@ -2603,7 +4057,11 @@ def benchmark_hip_graph_vs_eager(
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
         if hasattr(model, "_encode_state_full") and hasattr(model, "_run_policy_trunk"):
             _, _, inp_e, _, _, mg_e = model._encode_state_full(tbatch_val, pack_len=pk)
-            st_e = model._run_policy_trunk(inp_e, mg_e)
+            st_e = (
+                model._run_policy_trunk(inp_e, mg_e, batch=tbatch_val)
+                if getattr(model, "pol_v20_side", None) is not None
+                else model._run_policy_trunk(inp_e, mg_e)
+            )
         else:
             _, _, inp_e, _, _ = model._encode_state(tbatch_val, pack_len=pk)
             st_e = model.policy_trunk(inp_e)
@@ -2620,7 +4078,11 @@ def benchmark_hip_graph_vs_eager(
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
         for _ in range(int(iters)):
             _, _, inp_e, _, _, mg_e = model._encode_state_full(tbatch_val, pack_len=pk)
-            _ = model._run_policy_trunk(inp_e, mg_e)
+            _ = (
+                model._run_policy_trunk(inp_e, mg_e, batch=tbatch_val)
+                if getattr(model, "pol_v20_side", None) is not None
+                else model._run_policy_trunk(inp_e, mg_e)
+            )
     _sync()
     pol_eager_ms = (time.perf_counter() - t0) * 1000.0 / max(1, int(iters))
 
@@ -2681,95 +4143,223 @@ def _add_bool_pair(ap: argparse.ArgumentParser, name: str, help_text: str) -> No
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="MacroSearch v5.0 (E0/E1/E2b/E2c) Benchmark & Single-Move Harness for M5-v4-20M."
+        description=(
+            "MacroSearch v4.3-Clean Paired H2H Harness & Graph Micro-Benchmark "
+            "(disproved v5 E1/E2b/E2c, M1.1/1.2/1.3, S2, OppIntent CLI flags archived)."
+        )
     )
-    ap.add_argument("--ckpt-a", type=str, required=True, help="Seat A checkpoint (e.g. ema_600M.pt)")
+    ap.add_argument("--ckpt-a", type=str, required=True, help="Seat A checkpoint (e.g. ema_45b_multihead.pt)")
     ap.add_argument("--ckpt-b", type=str, default="", help="Seat B checkpoint (default: same as --ckpt-a)")
     _PRESET_CHOICES = [
         "greedy",
+        "light",
         "e0",
         "v43",
         "v43_fast",
         "v43_titan",
         "v41_titan",
         "m0b",
-        "e1",
-        "e2b",
-        "e2c",
-        "v5",
-        "v6_m11",
-        "v6_m12",
-        "v6_m13",
-        "v6_fast",
-        "v6_full",
-        "v6_titan",
-        "light",
     ]
-    ap.add_argument("--preset-a", type=str, default="e0", choices=_PRESET_CHOICES)
+    ap.add_argument("--preset-a", type=str, default="v43_fast", choices=_PRESET_CHOICES)
     ap.add_argument("--preset-b", type=str, default="greedy", choices=_PRESET_CHOICES)
     ap.add_argument("--label", type=str, default="", help="Optional matchup label override")
-    # Independently toggleable v5 pillar overrides for Seat A
-    _add_bool_pair(ap, "e1-aux-gating", "Toggle E1 aux_inc_world root gating & break alignment on Seat A")
-    _add_bool_pair(ap, "e1-exact-post-crossing", "Toggle E1 end_by 2-ply exact Expectimax on Seat A")
-    _add_bool_pair(ap, "e2b-build-top2", "Toggle E2b act_build Top-2 global priority on Seat A")
-    _add_bool_pair(ap, "e2b-build-dedup", "Toggle E2b act_build 25-map full-signature exact dedup on Seat A")
-    _add_bool_pair(ap, "e2c-adaptive-windows", "Toggle E2c 3-window adaptive budget + zero-leak decided skip on Seat A")
-    _add_bool_pair(ap, "first-upgrade-expand-all", "Toggle E2c first Upgrade/UpgradeOrWorker full expansion on Seat A")
-    _add_bool_pair(ap, "force-expand-all-upgrades", "Toggle all-upgrade full expansion on Seat A")
-    # Independently toggleable Route 1+2 / Plan 1 Learned BeliefNet, S2 & OppIntent for Seat A
+    # Seat A search & BeliefNet / Legacy-reproduction A/B flags
     _add_bool_pair(ap, "use-learned-belief", "Toggle learned root BeliefNet determinization on Seat A")
-    ap.add_argument("--belief-final-temp", type=float, default=None, help="Learned final-card belief temperature (Seat A)")
-    ap.add_argument("--belief-final-min-turn", type=int, default=None, help="Min actor turns before final-card belief weighting (Seat A)")
-    ap.add_argument("--belief-hand-beta", type=float, default=None, help="Learned hidden-hand tag belief beta (Seat A)")
-    _add_bool_pair(ap, "s2-adaptive-worlds", "Toggle S2 uncertainty adaptive Stage-1 world allocation on Seat A")
-    ap.add_argument("--s2-gap-lo", type=float, default=None)
-    ap.add_argument("--s2-gap-hi", type=float, default=None)
-    ap.add_argument("--s2-lo-mult", type=float, default=None)
-    ap.add_argument("--s2-hi-mult", type=float, default=None)
-    ap.add_argument("--opp-intent-beta", type=float, default=None, help="Ply-2 opponent Turn intent bias weight (Seat A)")
-    # Independently toggleable M1 MacroSearch v6.0 flags for Seat A
-    _add_bool_pair(ap, "v6-setup-funnel", "Toggle M1.1 2-stage CRN SetupKeep funnel on Seat A")
-    ap.add_argument("--v6-setup-stage1-cands", type=int, default=None)
-    ap.add_argument("--v6-setup-stage1-worlds", type=int, default=None)
-    ap.add_argument("--v6-setup-stage1-horizon", type=int, default=None)
-    ap.add_argument("--v6-setup-stage2-cands", type=int, default=None)
-    ap.add_argument("--v6-setup-stage2-horizon", type=int, default=None)
-    _add_bool_pair(ap, "v6-expand-all-action-draft", "Toggle M1.1 full expansion on ActionDraft (Seat A)")
-    _add_bool_pair(ap, "v6-endgame-beam", "Toggle M1.2 near-deterministic multi-ply endgame beam solver (Seat A)")
-    ap.add_argument("--v6-endgame-vp-trigger", type=int, default=None)
-    ap.add_argument("--v6-endgame-beam-depth", type=int, default=None)
-    ap.add_argument("--v6-endgame-beam-width", type=int, default=None)
-    ap.add_argument("--v6-endgame-worlds", type=int, default=None)
-    ap.add_argument("--v6-endgame-max-nodes", type=int, default=None)
-    _add_bool_pair(ap, "v6-cond-deepen", "Toggle M1.3 conditional Stage-2 3-ply + sub-fork deepening (Seat A)")
-    ap.add_argument("--v6-cond-deepen-margin", type=float, default=None)
-    ap.add_argument("--v6-cond-deepen-t-thresh", type=float, default=None)
-    ap.add_argument("--v6-cond-deepen-top-k", type=int, default=None)
-    ap.add_argument("--v6-cond-deepen-worlds", type=int, default=None)
-    _add_bool_pair(ap, "v6-cond-deepen-opp-sub-fork", "Toggle opp_sub_fork inside M1.3 conditional deepening")
-    ap.add_argument("--v6-cond-deepen-me-next", type=int, default=None)
-    _add_bool_pair(ap, "v6-cond-deepen-me-sub-fork", "Toggle me_sub_fork inside M1.3 conditional deepening")
-    # Optional Seat B BeliefNet / S2 / OppIntent flags (for V2 vs V1 head-to-head!)
+    ap.add_argument(
+        "--belief-final-temp",
+        type=float,
+        default=None,
+        help="Learned final-card belief INVERSE-temperature multiplier (larger = sharper: 0.80 > 0.50; <=0 disables) (Seat A)",
+    )
+    ap.add_argument(
+        "--belief-final-min-turn",
+        type=int,
+        default=None,
+        help="Min opp turns before final-card belief weighting (default: 13; pass 10 to reproduce legacy 18793/18796) (Seat A)",
+    )
+    ap.add_argument(
+        "--belief-hand-beta",
+        type=float,
+        default=None,
+        help="DEPRECATED legacy hidden-hand tag belief beta (default: 0.0; requires --belief-hand-mode legacy) (Seat A)",
+    )
+    ap.add_argument(
+        "--belief-hand-mode",
+        type=str,
+        default=None,
+        choices=["off", "legacy"],
+        help="Hidden-hand belief sampling mode (Seat A): off (default) | legacy (DEPRECATED: pre-Clean 18793/18796 H2H only)",
+    )
+    _add_bool_pair(
+        ap,
+        "dynamic-score-center",
+        "Toggle Dynamic Score Center (root_vp_lead vs unified c=0.0 on both terminal and non-terminal leaves) on Seat A",
+    )
+    _add_bool_pair(
+        ap,
+        "legacy-nonterm-score-center-zero",
+        "Legacy A/B flag: force score_center=0.0 on non-terminal leaves even when dynamic_score_center=True (Seat A)",
+    )
+    ap.add_argument(
+        "--legacy-soft-term-anchor-turns",
+        "--soft-term-anchor-turns",
+        dest="legacy_soft_term_anchor_turns",
+        type=int,
+        default=None,
+        help="Terminal TD-anchor ramp turns (default: 2 in C*_Uniform; pass 0 to switch to exact tv terminal_anchor_mode=1) (Seat A)",
+    )
+    ap.add_argument(
+        "--terminal-anchor-mode",
+        type=int,
+        default=None,
+        choices=[0, 1, 2],
+        help="Terminal anchor mode (0=TD ramp if soft>0 else v4.1 blend; 1=strict exact tv [0%% anchor]; 2=exact tv + no endgame anchors) (Seat A)",
+    )
+    ap.add_argument(
+        "--exact-terminal-only",
+        action="store_true",
+        default=False,
+        help="Force strict exact terminal value `tv` (sets terminal_anchor_mode=1, soft_term_anchor_turns=0) (Seat A)",
+    )
+    ap.add_argument(
+        "--build-per-bucket",
+        type=int,
+        default=None,
+        help="Max hex-placement candidates per ActBuild building category bucket (default: 1; >=2 compares multiple hex sites) (Seat A)",
+    )
+    ap.add_argument(
+        "--me-next-cands",
+        type=int,
+        default=None,
+        help="3-ply actor follow-up candidates (requires >=2 for 3-ply; 0 runs 2-ply; 1 warns and degenerates to 2-ply) (Seat A)",
+    )
+    ap.add_argument("--halving-first-worlds", type=int, default=None, help="Stage-0 sequential halving worlds (0 disables halving) (Seat A)")
+    ap.add_argument("--opp-pikl-eta", type=float, default=None, help="piKL-Boltzmann opponent reply inverse temperature (Seat A)")
+    ap.add_argument("--leaf-mgn-w", type=float, default=None, help="Leaf & terminal VP-margin blend weight (default: spec['term_mgn_w'] = 0.15) (Seat A)")
+    ap.add_argument("--time-budget-ms", type=int, default=None, help="Stage-boundary time budget in ms (Seat A; use 0 for H2H)")
+    # Seat B search & BeliefNet / Legacy-reproduction A/B flags
     _add_bool_pair(ap, "b-use-learned-belief", "Toggle learned root BeliefNet determinization on Seat B")
-    ap.add_argument("--b-belief-final-temp", type=float, default=None)
-    ap.add_argument("--b-belief-final-min-turn", type=int, default=None)
-    ap.add_argument("--b-belief-hand-beta", type=float, default=None)
-    _add_bool_pair(ap, "b-s2-adaptive-worlds", "Toggle S2 adaptive world allocation on Seat B")
-    ap.add_argument("--b-opp-intent-beta", type=float, default=None)
-    ap.add_argument("--e1-break-align-steps", type=int, default=None)
-    ap.add_argument("--time-budget-ms", type=int, default=None, help="Stage-boundary time budget in ms (Seat A)")
-    ap.add_argument("--decided-v-thresh", type=float, default=None, help="Stage-0 |E[V_world(det)]| threshold (Seat A)")
-    ap.add_argument("--b-time-budget-ms", type=int, default=None, help="Optional Stage-boundary time budget for Seat B")
+    ap.add_argument(
+        "--b-belief-final-temp",
+        type=float,
+        default=None,
+        help="Learned final-card belief INVERSE-temperature multiplier (larger = sharper: 0.80 > 0.50; <=0 disables) (Seat B)",
+    )
+    ap.add_argument(
+        "--b-belief-final-min-turn",
+        type=int,
+        default=None,
+        help="Min opp turns before final-card belief weighting (default: 13; pass 10 for legacy 18793/18796) (Seat B)",
+    )
+    ap.add_argument(
+        "--b-belief-hand-beta",
+        type=float,
+        default=None,
+        help="DEPRECATED legacy hidden-hand tag belief beta (default: 0.0; requires --b-belief-hand-mode legacy) (Seat B)",
+    )
+    ap.add_argument(
+        "--b-belief-hand-mode",
+        type=str,
+        default=None,
+        choices=["off", "legacy"],
+        help="Hidden-hand belief sampling mode (Seat B): off (default) | legacy (DEPRECATED: pre-Clean 18793/18796 H2H only)",
+    )
+    _grp_b_dsc = ap.add_mutually_exclusive_group(required=False)
+    _grp_b_dsc.add_argument(
+        "--b-dynamic-score-center",
+        dest="b_dynamic_score_center",
+        action="store_true",
+        default=None,
+        help="Enable Dynamic Score Center (root_vp_lead) on Seat B",
+    )
+    _grp_b_dsc.add_argument(
+        "--b-no-dynamic-score-center",
+        "--no-b-dynamic-score-center",
+        dest="b_dynamic_score_center",
+        action="store_false",
+        default=None,
+        help="Disable Dynamic Score Center (force unified c=0.0 on both terminal and non-terminal leaves) on Seat B",
+    )
+    _add_bool_pair(
+        ap,
+        "b-legacy-nonterm-score-center-zero",
+        "Legacy A/B flag: force score_center=0.0 on non-terminal leaves even when dynamic_score_center=True (Seat B)",
+    )
+    ap.add_argument(
+        "--b-legacy-soft-term-anchor-turns",
+        "--b-soft-term-anchor-turns",
+        dest="b_legacy_soft_term_anchor_turns",
+        type=int,
+        default=None,
+        help="Terminal TD-anchor ramp turns (default: 2 in C*_Uniform; pass 0 to switch to exact tv terminal_anchor_mode=1) (Seat B)",
+    )
+    ap.add_argument(
+        "--b-terminal-anchor-mode",
+        type=int,
+        default=None,
+        choices=[0, 1, 2],
+        help="Terminal anchor mode (0=TD ramp if soft>0 else v4.1 blend; 1=strict exact tv [0%% anchor]; 2=exact tv + no endgame anchors) (Seat B)",
+    )
+    ap.add_argument(
+        "--b-exact-terminal-only",
+        action="store_true",
+        default=False,
+        help="Force strict exact terminal value `tv` (sets terminal_anchor_mode=1, soft_term_anchor_turns=0) (Seat B)",
+    )
+    ap.add_argument(
+        "--b-build-per-bucket",
+        type=int,
+        default=None,
+        help="Max hex-placement candidates per ActBuild building category bucket (default: 1; >=2 compares multiple hex sites) (Seat B)",
+    )
+    ap.add_argument(
+        "--b-me-next-cands",
+        type=int,
+        default=None,
+        help="3-ply actor follow-up candidates (requires >=2 for 3-ply; 0 runs 2-ply; 1 warns and degenerates to 2-ply) (Seat B)",
+    )
+    ap.add_argument("--b-halving-first-worlds", type=int, default=None, help="Stage-0 sequential halving worlds (0 disables halving) (Seat B)")
+    ap.add_argument("--b-opp-pikl-eta", type=float, default=None, help="piKL-Boltzmann opponent reply inverse temperature (Seat B)")
+    ap.add_argument("--b-leaf-mgn-w", type=float, default=None, help="Leaf & terminal VP-margin blend weight (default: spec['term_mgn_w'] = 0.15) (Seat B)")
+    ap.add_argument("--b-time-budget-ms", type=int, default=None, help="Stage-boundary time budget in ms (Seat B; use 0 for H2H)")
 
     ap.add_argument("--n-deals", type=int, default=25)
     ap.add_argument("--seed-base", type=int, default=20261300)
+    # RT-65: Sequential Wald SPRT mode over disjoint deal blocks
+    ap.add_argument("--sprt", action="store_true", default=False, help="Enable sequential Wald SPRT over disjoint deal blocks (RT-65)")
+    ap.add_argument("--sprt-block-deals", type=int, default=100, help="Paired deals per sequential SPRT block (default: 100 = 200g)")
+    ap.add_argument("--sprt-min-deals", type=int, default=200, help="Minimum paired deals before SPRT early stopping (default: 200 = 400g)")
+    ap.add_argument("--sprt-max-deals", type=int, default=800, help="Maximum paired deals cap for SPRT (default: 800 = 1600g)")
+    ap.add_argument("--sprt-vp0", type=float, default=0.0, help="SPRT null hypothesis mean paired VP (default: 0.0)")
+    ap.add_argument("--sprt-vp1", type=float, default=1.5, help="SPRT alternative hypothesis mean paired VP (default: 1.5)")
+    ap.add_argument("--sprt-alpha", type=float, default=0.05, help="SPRT Type-I error rate alpha (default: 0.05)")
+    ap.add_argument("--sprt-beta", type=float, default=0.05, help="SPRT Type-II error rate beta (default: 0.05)")
     ap.add_argument("--maps", type=str, default="25maps", help="Comma-separated maps or preset (map0, 25maps)")
-    ap.add_argument("--a-obs-value", action="store_true", default=False)
-    ap.add_argument("--b-obs-value", action="store_true", default=False)
-    _add_bool_pair(ap, "apply-vrank-a", "Toggle Plan 3 vrank_mlp residual value refinement on Seat A")
-    _add_bool_pair(ap, "apply-vrank-b", "Toggle Plan 3 vrank_mlp residual value refinement on Seat B")
-    _add_bool_pair(ap, "use-vsearch-a", "Toggle M2 V_search search-calibrated value head on Seat A")
-    _add_bool_pair(ap, "use-vsearch-b", "Toggle M2 V_search search-calibrated value head on Seat B")
+    ap.add_argument(
+        "--a-obs-value",
+        action="store_true",
+        default=False,
+        help=(
+            "Use public V_obs instead of privileged V_world on Seat A search leaves (default: False; "
+            "production/benchmark search leaves default to privileged V_world on determinized worlds; "
+            "note per RT-62: prod ema_45b_multihead.pt V_obs was trained with pool_fraction=0.0 [sequential "
+            "100.52%%/ECE=0.0143], while pre-commit simultaneous-frame queries exhibit a separate OOD shortcut)"
+        ),
+    )
+    ap.add_argument(
+        "--b-obs-value",
+        action="store_true",
+        default=False,
+        help=(
+            "Use public V_obs instead of privileged V_world on Seat B search leaves (default: False; "
+            "production/benchmark search leaves default to privileged V_world on determinized worlds; "
+            "see --a-obs-value note per RT-62)"
+        ),
+    )
+    _add_bool_pair(ap, "apply-vrank-a", "Toggle vrank_mlp residual value refinement on Seat A")
+    _add_bool_pair(ap, "apply-vrank-b", "Toggle vrank_mlp residual value refinement on Seat B")
+    _add_bool_pair(ap, "use-vsearch-a", "Toggle V_search search-calibrated value head on Seat A")
+    _add_bool_pair(ap, "use-vsearch-b", "Toggle V_search search-calibrated value head on Seat B")
     ap.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"])
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--torch-threads", type=int, default=0, help="Cap PyTorch CPU threads (>0)")
@@ -2787,7 +4377,8 @@ def main() -> None:
     args = ap.parse_args()
 
     if not args.allow_holdout_seed:
-        assert_non_holdout_seed(args.seed_base, args.n_deals)
+        total_check_deals = args.sprt_max_deals if args.sprt else args.n_deals
+        assert_non_holdout_seed(args.seed_base, total_check_deals)
 
     if args.device == "cpu":
         device = torch.device("cpu")
@@ -2838,115 +4429,107 @@ def main() -> None:
             preset=args.preset_a,
             max_seats=ms_a,
             v18_housing=(int(getattr(model_a, "encoder_version", 18)) >= 18),
+            enc_v20=bool(getattr(model_a, "enc_v20", False)),
+            collect_history=bool(getattr(model_a, "use_v20_public_history", False)),
             obs_value=args.a_obs_value,
-            e1_aux_gating=args.e1_aux_gating,
-            e1_break_align_steps=args.e1_break_align_steps,
-            e1_exact_post_crossing=args.e1_exact_post_crossing,
-            e2b_build_top2=args.e2b_build_top2,
-            e2b_build_dedup=args.e2b_build_dedup,
-            e2c_adaptive_windows=args.e2c_adaptive_windows,
-            first_upgrade_expand_all=args.first_upgrade_expand_all,
-            force_expand_all_upgrades=args.force_expand_all_upgrades,
             time_budget_ms=args.time_budget_ms,
-            decided_v_thresh=args.decided_v_thresh,
             use_learned_belief=args.use_learned_belief,
             belief_final_temp=args.belief_final_temp,
             belief_final_min_turn=args.belief_final_min_turn,
             belief_hand_beta=args.belief_hand_beta,
-            s2_adaptive_worlds=args.s2_adaptive_worlds,
-            s2_gap_lo=args.s2_gap_lo,
-            s2_gap_hi=args.s2_gap_hi,
-            s2_lo_mult=args.s2_lo_mult,
-            s2_hi_mult=args.s2_hi_mult,
-            opp_intent_beta=args.opp_intent_beta,
-            v6_setup_funnel=args.v6_setup_funnel,
-            v6_setup_stage1_cands=args.v6_setup_stage1_cands,
-            v6_setup_stage1_worlds=args.v6_setup_stage1_worlds,
-            v6_setup_stage1_horizon=args.v6_setup_stage1_horizon,
-            v6_setup_stage2_cands=args.v6_setup_stage2_cands,
-            v6_setup_stage2_horizon=args.v6_setup_stage2_horizon,
-            v6_expand_all_action_draft=args.v6_expand_all_action_draft,
-            v6_endgame_beam=args.v6_endgame_beam,
-            v6_endgame_vp_trigger=args.v6_endgame_vp_trigger,
-            v6_endgame_beam_depth=args.v6_endgame_beam_depth,
-            v6_endgame_beam_width=args.v6_endgame_beam_width,
-            v6_endgame_worlds=args.v6_endgame_worlds,
-            v6_endgame_max_nodes=args.v6_endgame_max_nodes,
-            v6_cond_deepen=args.v6_cond_deepen,
-            v6_cond_deepen_margin=args.v6_cond_deepen_margin,
-            v6_cond_deepen_t_thresh=args.v6_cond_deepen_t_thresh,
-            v6_cond_deepen_top_k=args.v6_cond_deepen_top_k,
-            v6_cond_deepen_worlds=args.v6_cond_deepen_worlds,
-            v6_cond_deepen_opp_sub_fork=args.v6_cond_deepen_opp_sub_fork,
-            v6_cond_deepen_me_next=args.v6_cond_deepen_me_next,
-            v6_cond_deepen_me_sub_fork=args.v6_cond_deepen_me_sub_fork,
+            belief_hand_mode=args.belief_hand_mode,
+            dynamic_score_center=args.dynamic_score_center,
+            legacy_nonterm_score_center_zero=args.legacy_nonterm_score_center_zero,
+            legacy_soft_term_anchor_turns=args.legacy_soft_term_anchor_turns,
+            terminal_anchor_mode=args.terminal_anchor_mode,
+            exact_terminal_only=args.exact_terminal_only,
+            build_per_bucket=args.build_per_bucket,
+            me_next_cands=args.me_next_cands,
+            halving_first_worlds=args.halving_first_worlds,
+            opp_pikl_eta=args.opp_pikl_eta,
+            term_mgn_w=args.leaf_mgn_w,
         )
         spec_b = build_v5_macro_spec(
             preset=args.preset_b,
             max_seats=ms_b,
             v18_housing=(int(getattr(model_b, "encoder_version", 18)) >= 18),
+            enc_v20=bool(getattr(model_b, "enc_v20", False)),
+            collect_history=bool(getattr(model_b, "use_v20_public_history", False)),
             obs_value=args.b_obs_value,
             time_budget_ms=args.b_time_budget_ms,
             use_learned_belief=args.b_use_learned_belief,
             belief_final_temp=args.b_belief_final_temp,
             belief_final_min_turn=args.b_belief_final_min_turn,
             belief_hand_beta=args.b_belief_hand_beta,
-            s2_adaptive_worlds=args.b_s2_adaptive_worlds,
-            opp_intent_beta=args.b_opp_intent_beta,
+            belief_hand_mode=args.b_belief_hand_mode,
+            dynamic_score_center=args.b_dynamic_score_center,
+            legacy_nonterm_score_center_zero=args.b_legacy_nonterm_score_center_zero,
+            legacy_soft_term_anchor_turns=args.b_legacy_soft_term_anchor_turns,
+            terminal_anchor_mode=args.b_terminal_anchor_mode,
+            exact_terminal_only=args.b_exact_terminal_only,
+            build_per_bucket=args.b_build_per_bucket,
+            me_next_cands=args.b_me_next_cands,
+            halving_first_worlds=args.b_halving_first_worlds,
+            opp_pikl_eta=args.b_opp_pikl_eta,
+            term_mgn_w=args.b_leaf_mgn_w,
         )
         map_pool = [t.strip() for t in args.maps.split(",") if t.strip()]
         run_label = args.label.strip() or f"V5_{args.preset_a}_vs_{args.preset_b}"
 
-        res = run_macro_v5_h2h(
-            run_label,
-            model_a,
-            model_b,
-            device,
-            spec_a=spec_a,
-            spec_b=spec_b,
-            n_deals=args.n_deals,
-            seed_base=args.seed_base,
-            num_threads=args.threads,
-            max_batch_size=args.max_batch_size,
-            a_obs_value=args.a_obs_value,
-            b_obs_value=args.b_obs_value,
-            map_pool=map_pool,
-            use_bf16=use_bf16,
-            use_packed_obs=(not args.unpacked),
-            cuda_graph=args.cuda_graph,
-            allow_rocm=args.allow_rocm,
-            capture_value_graph=(not args.no_value_graph),
-            apply_vrank_a=args.apply_vrank_a,
-            apply_vrank_b=args.apply_vrank_b,
-            use_vsearch_a=args.use_vsearch_a,
-            use_vsearch_b=args.use_vsearch_b,
-        )
+        common_h2h_kwargs: dict[str, Any] = {
+            "num_threads": args.threads,
+            "max_batch_size": args.max_batch_size,
+            "a_obs_value": args.a_obs_value,
+            "b_obs_value": args.b_obs_value,
+            "a_leaf_mgn_w": args.leaf_mgn_w,
+            "b_leaf_mgn_w": args.b_leaf_mgn_w,
+            "map_pool": map_pool,
+            "use_bf16": use_bf16,
+            "use_packed_obs": (not args.unpacked),
+            "cuda_graph": args.cuda_graph,
+            "allow_rocm": args.allow_rocm,
+            "capture_value_graph": (not args.no_value_graph),
+            "apply_vrank_a": args.apply_vrank_a,
+            "apply_vrank_b": args.apply_vrank_b,
+            "use_vsearch_a": args.use_vsearch_a,
+            "use_vsearch_b": args.use_vsearch_b,
+            "preset_a": args.preset_a,
+            "preset_b": args.preset_b,
+        }
+        if args.sprt:
+            res = run_macro_v5_sprt(
+                run_label,
+                model_a,
+                model_b,
+                device,
+                spec_a=spec_a,
+                spec_b=spec_b,
+                seed_base=args.seed_base,
+                block_deals=args.sprt_block_deals,
+                min_deals=args.sprt_min_deals,
+                max_deals=args.sprt_max_deals,
+                vp0=args.sprt_vp0,
+                vp1=args.sprt_vp1,
+                alpha=args.sprt_alpha,
+                beta=args.sprt_beta,
+                allow_holdout_seed=args.allow_holdout_seed,
+                out_json=args.out_json,
+                **common_h2h_kwargs,
+            )
+        else:
+            res = run_macro_v5_h2h(
+                run_label,
+                model_a,
+                model_b,
+                device,
+                spec_a=spec_a,
+                spec_b=spec_b,
+                n_deals=args.n_deals,
+                seed_base=args.seed_base,
+                **common_h2h_kwargs,
+            )
 
-    ef = res["ef"]
-    fast_str = (
-        f"FastVP={res['fast_maps_vp']:+.2f}({res['fast_maps_games']}g)"
-        if res["fast_maps_vp"] is not None
-        else "FastVP=n/a"
-    )
-    bel_str = (
-        f" | belief={res['belief_telemetry']}"
-        if res.get("belief_telemetry")
-        else ""
-    )
-    v6_str = (
-        f" | v6={res['v6_telemetry']}"
-        if res.get("v6_telemetry")
-        else ""
-    )
-    print(
-        f"[{res['label']}] {res['n_games']}g ({res['wins']}W-{res['losses']}L-{res['ties']}T, "
-        f"fail={res['failed']}, trunc={res['truncated']}) | "
-        f"WR={res['win_rate']*100:.1f}% (p={res['p_wr']:.4f}) | "
-        f"VP={res['paired_vp']:+.2f}±{res['se_vp']:.2f} (p={res['p_vp']:.4f}) | {fast_str} | "
-        f"EF={ef['ef_game_a']} vs {ef['ef_game_opp']} (dEF={ef['paired_delta_ef']:+.4f}) | "
-        f"{res['perf']['s_per_game']:.2f}s/g | v5={res['v5_telemetry']}{bel_str}{v6_str}",
-        flush=True,
-    )
+    print(format_h2h_summary_report(res), flush=True)
     if args.out_json.strip():
         out_p = Path(args.out_json)
         out_p.parent.mkdir(parents=True, exist_ok=True)

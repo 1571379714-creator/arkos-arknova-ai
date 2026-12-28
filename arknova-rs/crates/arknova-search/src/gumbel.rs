@@ -13,8 +13,35 @@ use crate::endgame::advance_forced;
 use arknova_core::data::GameData;
 use arknova_core::determinize;
 use arknova_core::engine;
+use arknova_core::public_history::{PublicHistoryTracker, PublicPreSnap};
 use arknova_core::rng::GameRng;
 use arknova_core::state::{ActionKey, Frame, GameState};
+
+/// Auto-advance forced 1-option frames while updating an optional `PublicHistoryTracker`.
+fn advance_forced_with_history(
+    state: &mut GameState,
+    mut history: Option<&mut PublicHistoryTracker>,
+    data: &GameData,
+) -> Vec<ActionKey> {
+    if history.is_none() {
+        return advance_forced(state, data);
+    }
+    while !state.over {
+        let opts = engine::legal_options(state, data);
+        if opts.len() != 1 {
+            return opts;
+        }
+        let actor = engine::to_move(state);
+        if let Some(ref mut hist) = history {
+            let snap = PublicPreSnap::capture(state, actor);
+            engine::step_trusted(state, &opts[0], data);
+            hist.record_public_action_snap(actor, &snap, &opts[0], state, data);
+        } else {
+            engine::step_trusted(state, &opts[0], data);
+        }
+    }
+    Vec::new()
+}
 
 #[derive(Copy, Clone, Debug)]
 pub struct GumbelConfig {
@@ -128,10 +155,21 @@ pub struct SearchNode {
     pub value_sums: Vec<f32>,
     pub children: Vec<Option<usize>>,
     pub total_visits: u32,
+    pub history: Option<PublicHistoryTracker>,
 }
 
 impl SearchNode {
     pub fn new(state: GameState, options: Vec<ActionKey>, logits: &[f32], raw_value: f32) -> Self {
+        Self::new_with_history(state, options, logits, raw_value, None)
+    }
+
+    pub fn new_with_history(
+        state: GameState,
+        options: Vec<ActionKey>,
+        logits: &[f32],
+        raw_value: f32,
+        history: Option<PublicHistoryTracker>,
+    ) -> Self {
         let actor = engine::to_move(&state);
         let (log_priors, priors) = log_softmax_and_probs(logits);
         let n = options.len();
@@ -146,6 +184,7 @@ impl SearchNode {
             value_sums: vec![0.0; n],
             children: vec![None; n],
             total_visits: 0,
+            history,
         }
     }
 
@@ -269,6 +308,7 @@ enum PendingEval {
         state: Box<GameState>,
         options: Vec<ActionKey>,
         passthroughs: usize,
+        history: Option<Box<PublicHistoryTracker>>,
     },
 }
 
@@ -298,6 +338,7 @@ pub struct GumbelSearch {
     phases_remaining: u32,
     done: bool,
     result: Option<GumbelResult>,
+    root_history: Option<PublicHistoryTracker>,
 }
 
 impl GumbelSearch {
@@ -366,7 +407,14 @@ impl GumbelSearch {
             phases_remaining: 0,
             done: false,
             result: None,
+            root_history: None,
         }
+    }
+
+    /// Attach the root `PublicHistoryTracker` so all internal Gumbel tree nodes and leaves
+    /// dynamically advance public history along every tree edge and passthrough step (`RT-84`).
+    pub fn set_root_history(&mut self, history: PublicHistoryTracker) {
+        self.root_history = Some(history);
     }
 
     /// Start a zero-leak determinized Gumbel MCTS search from `true_state` for `actor`.
@@ -438,6 +486,7 @@ impl GumbelSearch {
                 phases_remaining: 0,
                 done: false,
                 result: None,
+                root_history: None,
             };
         }
 
@@ -553,6 +602,41 @@ impl GumbelSearch {
         out
     }
 
+    /// Borrow ALL currently pending `(world_idx, state, options, opt_history)` items across
+    /// active worlds so tree leaves are encoded with dynamically advanced `PublicHistoryTracker`.
+    pub fn pending_evals_with_history(
+        &self,
+    ) -> Vec<(usize, &GameState, &[ActionKey], Option<&PublicHistoryTracker>)> {
+        let mut out = Vec::with_capacity(self.worlds.len());
+        for (wi, wt) in self.worlds.iter().enumerate() {
+            match &wt.pending {
+                Some(PendingEval::Root) => {
+                    out.push((
+                        wi,
+                        &wt.root_state,
+                        self.root_options.as_slice(),
+                        self.root_history.as_ref(),
+                    ));
+                }
+                Some(PendingEval::Leaf {
+                    state,
+                    options,
+                    history,
+                    ..
+                }) => {
+                    out.push((
+                        wi,
+                        state.as_ref(),
+                        options.as_slice(),
+                        history.as_deref().or(self.root_history.as_ref()),
+                    ));
+                }
+                None => {}
+            }
+        }
+        out
+    }
+
     /// Borrow the first pending `(state, options)` (backward-compatible single-item accessor).
     pub fn pending_eval(&self) -> Option<(&GameState, &[ActionKey])> {
         for wt in &self.worlds {
@@ -594,11 +678,12 @@ impl GumbelSearch {
             .expect("apply_eval_world with no pending eval");
         match ev {
             PendingEval::Root => {
-                let root = SearchNode::new(
+                let root = SearchNode::new_with_history(
                     self.worlds[world_idx].root_state.clone(),
                     self.root_options.clone(),
                     logits,
                     raw_value,
+                    self.root_history.clone(),
                 );
                 self.worlds[world_idx].nodes.push(root);
                 self.worlds[world_idx].round_done = true;
@@ -612,6 +697,7 @@ impl GumbelSearch {
                 mut state,
                 options,
                 passthroughs,
+                mut history,
             } => {
                 let is_compressible = state.stack.last().is_some_and(|f| {
                     !is_strategic_frame(f) && !matches!(f, Frame::ActBuild { .. })
@@ -628,8 +714,19 @@ impl GumbelSearch {
                     && max_p >= self.cfg.passthrough_prob_thresh
                     && passthroughs < self.cfg.max_passthrough_steps
                 {
-                    engine::step_trusted(&mut state, &options[best_i], data);
-                    let next_opts = advance_forced(&mut state, data);
+                    if let Some(ref mut hist) = history {
+                        let actor = engine::to_move(&state);
+                        let snap = PublicPreSnap::capture(&state, actor);
+                        engine::step_trusted(&mut state, &options[best_i], data);
+                        hist.record_public_action_snap(actor, &snap, &options[best_i], &state, data);
+                    } else {
+                        engine::step_trusted(&mut state, &options[best_i], data);
+                    }
+                    let next_opts = advance_forced_with_history(
+                        &mut state,
+                        history.as_deref_mut(),
+                        data,
+                    );
                     if state.over || next_opts.is_empty() {
                         let parent_actor =
                             self.worlds[world_idx].nodes[path.last().unwrap().0].actor;
@@ -648,13 +745,20 @@ impl GumbelSearch {
                             state,
                             options: next_opts,
                             passthroughs: passthroughs + 1,
+                            history,
                         });
                         return;
                     }
                 } else {
                     let leaf_actor = engine::to_move(&state);
                     let new_id = self.worlds[world_idx].nodes.len();
-                    let node = SearchNode::new(*state, options, logits, raw_value);
+                    let node = SearchNode::new_with_history(
+                        *state,
+                        options,
+                        logits,
+                        raw_value,
+                        history.map(|b| *b),
+                    );
                     self.worlds[world_idx].nodes.push(node);
                     let (parent_id, edge_idx) = *path.last().unwrap();
                     self.worlds[world_idx].nodes[parent_id].children[edge_idx] = Some(new_id);
@@ -915,8 +1019,22 @@ impl GumbelSearch {
                 let parent_actor = self.worlds[w].nodes[parent_id].actor;
                 let mut next_state = self.worlds[w].nodes[parent_id].state.clone();
                 let chosen_opt = self.worlds[w].nodes[parent_id].options[edge_idx].clone();
-                engine::step_trusted(&mut next_state, &chosen_opt, data);
-                let next_opts = advance_forced(&mut next_state, data);
+                let mut next_hist = self.worlds[w].nodes[parent_id]
+                    .history
+                    .clone()
+                    .map(Box::new);
+                if let Some(ref mut hist) = next_hist {
+                    let snap = PublicPreSnap::capture(&next_state, parent_actor);
+                    engine::step_trusted(&mut next_state, &chosen_opt, data);
+                    hist.record_public_action_snap(parent_actor, &snap, &chosen_opt, &next_state, data);
+                } else {
+                    engine::step_trusted(&mut next_state, &chosen_opt, data);
+                }
+                let next_opts = advance_forced_with_history(
+                    &mut next_state,
+                    next_hist.as_deref_mut(),
+                    data,
+                );
 
                 if next_state.over || next_opts.is_empty() {
                     let tv = terminal_value_for_actor(&next_state, parent_actor);
@@ -929,6 +1047,7 @@ impl GumbelSearch {
                         state: Box::new(next_state),
                         options: next_opts,
                         passthroughs: 0,
+                        history: next_hist,
                     });
                     any_pending = true;
                 }

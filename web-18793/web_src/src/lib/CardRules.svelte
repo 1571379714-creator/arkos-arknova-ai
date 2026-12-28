@@ -7,6 +7,7 @@
  import {type ReferenceCard} from './reference-types';
  import {closeCardHover} from './card-hover';
  import type {CardConditions} from './types';
+ import {locale,enCommonStore,t,cardNameL,cardNumberLabelL,getEnCardRules,trServer} from './i18n';
  export let card:ReferenceCard;
  export let condition:CardConditions|undefined=undefined;
  export let setup=false;
@@ -14,7 +15,10 @@
  export let onclose:()=>void=()=>{};
  export let initialDetailed=false;
  let dialog:HTMLDialogElement;let detailed=initialDetailed;
- $: face=cardFaceLines(card);
+ $: face=cardFaceLines(card,$locale);
+ $: displayName=cardNameL(card,$locale);
+ $: enRules=$locale==='en'?getEnCardRules(card,$enCommonStore):null;
+ $: detailedRules=$locale==='en'?(enRules&&enRules.length?enRules:card.rules.map(x=>trServer(x,'en'))):card.rules;
  function dismissOutside(e:MouseEvent){if(e.target!==dialog)return;const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)onclose()}
  onMount(()=>{
   const source=document.activeElement instanceof HTMLElement?document.activeElement:null;
@@ -22,18 +26,18 @@
   return()=>{dialog.close();if(source?.isConnected)source.focus({preventScroll:true});closeCardHover()};
  });
 </script>
-<dialog bind:this={dialog} class="card-rules-dialog" class:detailed-entry={initialDetailed} aria-label={`${card.name}规则`} on:cancel={e=>{e.preventDefault();onclose()}} on:click={dismissOutside}>
- <header><div><small>{card.id}</small><h2>{card.name}</h2></div><button class="rules-close" aria-label="关闭规则" on:click={onclose}>关闭 ×</button></header>
+<dialog bind:this={dialog} class="card-rules-dialog" class:detailed-entry={initialDetailed} aria-label={t($locale,`${card.name}规则`,`Rules for ${displayName}`)} on:cancel={e=>{e.preventDefault();onclose()}} on:click={dismissOutside}>
+ <header><div><small>{card.id}</small><h2>{displayName}</h2></div><button class="rules-close" aria-label={t($locale,'关闭规则','Close rules')} on:click={onclose}>{t($locale,'关闭 ×','Close ×')}</button></header>
  <div class="rules-conditions"><CardConditionSummary {condition} setup={setup&&['animal','sponsor'].includes(card.kind)}/></div>
  <div class="rules-overview">
   <div class="rules-card"><TableCard {card} expanded/></div>
-  <div class="rules-brief"><h3>卡面摘要</h3><ul class="brief-lines">{#each face as line}<li>{line.text}</li>{/each}</ul>
-   <div class="rules-numbers">{#each card.numbers as n}<span>{n.label}<b>{#if n.label.includes('费用')&&card.liveValues?.cost}{card.liveValues.cost.current}{:else if n.label.includes('等级')&&card.liveValues?.level}{card.liveValues.level.current}{:else}{n.value}{/if}</b></span>{/each}{#if displaySlot>0&&(card.kind==='animal'||card.kind==='sponsor')}<span>展示区第{displaySlot}槽<b>+{displaySlot} 钱币</b></span>{/if}</div>
-   {#if card.requirements.length}<h3>前置条件</h3><ul>{#each card.requirements as line}<li>{line}</li>{/each}</ul>{/if}
-   <button class="rules-expand" aria-expanded={detailed} aria-controls="card-detailed-rules" on:click={()=>detailed=!detailed}>{detailed?'收起详细规则':'查看详细规则'} <span>{detailed?'−':'＋'}</span></button>
+  <div class="rules-brief"><h3>{t($locale,'卡面摘要','Summary')}</h3><ul class="brief-lines">{#each face as line}<li>{line.text}</li>{/each}</ul>
+   <div class="rules-numbers">{#each card.numbers as n}<span>{cardNumberLabelL(n.label,$locale)}<b>{#if n.label.includes('费用')&&card.liveValues?.cost}{card.liveValues.cost.current}{:else if n.label.includes('等级')&&card.liveValues?.level}{card.liveValues.level.current}{:else}{n.value}{/if}</b></span>{/each}{#if displaySlot>0&&(card.kind==='animal'||card.kind==='sponsor')}<span>{t($locale,`展示区第${displaySlot}槽`,`Display slot ${displaySlot}`)}<b>+{displaySlot} {t($locale,'钱币','Money')}</b></span>{/if}</div>
+   {#if card.requirements.length}<h3>{t($locale,'前置条件','Requirements')}</h3><ul>{#each card.requirements as line}<li>{trServer(line,$locale)}</li>{/each}</ul>{/if}
+   <button class="rules-expand" aria-expanded={detailed} aria-controls="card-detailed-rules" on:click={()=>detailed=!detailed}>{detailed?t($locale,'收起详细规则','Hide detailed rules'):t($locale,'查看详细规则','Show detailed rules')} <span>{detailed?'−':'＋'}</span></button>
   </div>
  </div>
- {#if detailed}<section id="card-detailed-rules" class="rules-long"><h3>效果</h3><ul>{#each card.rules as line}<li>{line}</li>{/each}</ul>{#if card.timing.length}<h3>结算时机</h3><ul>{#each card.timing as line}<li>{line}</li>{/each}</ul>{/if}{#if card.notes.length}<h3>补充规则</h3><ul>{#each card.notes as line}<li>{line}</li>{/each}</ul>{/if}<CardLegend/>{#if card.sources.length}<h3>规则来源</h3>{#each card.sources as source}<a href={source} target="_blank" rel="noreferrer">{new URL(source).hostname} ↗</a>{/each}{/if}</section>{/if}
+ {#if detailed}<section id="card-detailed-rules" class="rules-long"><h3>{t($locale,'效果','Effects')}</h3><ul>{#each detailedRules as line}<li>{line}</li>{/each}</ul>{#if card.timing.length}<h3>{t($locale,'结算时机','Timing')}</h3><ul>{#each card.timing as line}<li>{trServer(line,$locale)}</li>{/each}</ul>{/if}{#if card.notes.length}<h3>{t($locale,'补充规则','Notes')}</h3><ul>{#each card.notes as line}<li>{trServer(line,$locale)}</li>{/each}</ul>{/if}<CardLegend/>{#if card.sources.length}<h3>{t($locale,'规则来源','Sources')}</h3>{#each card.sources as source}<a href={source} target="_blank" rel="noreferrer">{new URL(source).hostname} ↗</a>{/each}{/if}</section>{/if}
 </dialog>
 <style>
  .rules-conditions{order:0;flex-shrink:0}.rules-conditions:empty{display:none}

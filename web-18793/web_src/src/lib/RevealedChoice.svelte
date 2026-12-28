@@ -1,6 +1,7 @@
 <script lang="ts">
  import TableCard from './TableCard.svelte';
  import type {ReferenceCard} from './reference-types';
+ import {locale,t,cardNameL} from './i18n';
  export let cards:ReferenceCard[]=[];
  export let busy=false;
  export let onconfirm:(id:string)=>void=()=>{};
@@ -9,10 +10,10 @@
  $: if(!cards.some(c=>c.id===selected))selected='';
 </script>
 <div class="reveal-backdrop"></div>
-<div class="reveal-dialog" role="dialog" aria-modal="true" aria-label="食腐 · 查看并选择卡牌" tabindex="-1">
- <header><div><h2>食腐</h2><p>查看这些牌，选择 1 张加入手牌。其余放回弃牌堆；只有你能看到这些牌。</p></div><span>{cards.length} 张候选</span></header>
- <div class="revealed-cards">{#each cards as card (card.id)}<div class="revealed-card"><TableCard motionKey={'card:'+card.id} motionOrigin="table:discard" {card} selected={selected===card.id} actionable={!busy} actionLabel={'选择食腐卡牌 '+card.id+' '+card.name} onselect={()=>{if(!busy)selected=selected===card.id?'':card.id}}/><button class="rules" on:click={()=>oninspect(card)}>查看规则</button></div>{/each}</div>
- <footer><span>{selected?'已选：'+cards.find(c=>c.id===selected)?.name:'请选择要保留的牌'}</span><button class="confirm" disabled={busy||!selected} on:click={()=>onconfirm(selected)}>确认保留</button></footer>
+<div class="reveal-dialog" role="dialog" aria-modal="true" aria-label={t($locale,'食腐 · 查看并选择卡牌','Scavenging · Choose 1 Card')} tabindex="-1">
+ <header><div><h2>{t($locale,'食腐','Scavenging')}</h2><p>{t($locale,'查看这些牌，选择 1 张加入手牌。其余放回弃牌堆；只有你能看到这些牌。','Choose 1 card to add to hand; the rest return to the discard pile.')}</p></div><span>{t($locale,`${cards.length} 张候选`,`${cards.length} cards`)}</span></header>
+ <div class="revealed-cards">{#each cards as card (card.id)}<div class="revealed-card"><TableCard motionKey={'card:'+card.id} motionOrigin="table:discard" {card} selected={selected===card.id} actionable={!busy} actionLabel={t($locale,'选择食腐卡牌 ','Pick ')+card.id+' '+cardNameL(card,$locale)} onselect={()=>{if(!busy)selected=selected===card.id?'':card.id}}/><button class="rules" on:click={()=>oninspect(card)}>{t($locale,'查看规则','Rules')}</button></div>{/each}</div>
+ <footer><span>{selected?t($locale,'已选：','Selected: ')+cardNameL(cards.find(c=>c.id===selected),$locale):t($locale,'请选择要保留的牌','Choose 1 card to keep')}</span><button class="confirm" disabled={busy||!selected} on:click={()=>onconfirm(selected)}>{t($locale,'确认保留','Confirm Keep')}</button></footer>
 </div>
 <style>
  .reveal-backdrop{position:fixed;inset:0;background:#172d294d;z-index:70;backdrop-filter:blur(2px)}

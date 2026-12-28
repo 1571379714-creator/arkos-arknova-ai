@@ -22,20 +22,57 @@ use crate::state::{ActionDraftState, Frame, GameState};
 use smallvec::SmallVec;
 use std::cmp::Reverse;
 
+/// Sampling mode for learned opponent hidden-hand (`Zone 2`) tag belief weighting.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum BeliefHandMode {
+    /// Disable hidden-hand belief weighting even if `hand_beta > 0` (uniform Zone 2 sampling; default).
+    #[default]
+    Off = 0,
+    /// DEPRECATED legacy pre-Clean behavior: expects globally prior-subtracted log-odds from Python,
+    /// uncentered `exp((hand_beta * sum / sqrt(n_tags)).clamp(-2.5, 2.5))` across fixed draws.
+    /// Retained strictly for controlled H2H reproduction of legacy `18793/18796` deployments.
+    Legacy = 1,
+}
+
+impl BeliefHandMode {
+    pub fn parse_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "disabled" => Ok(Self::Off),
+            "legacy" => Ok(Self::Legacy),
+            other => Err(format!(
+                "invalid belief_hand_mode={other:?} (expected 'off' or 'legacy'; 'exact_cond' was removed)"
+            )),
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Legacy => "legacy",
+        }
+    }
+}
+
 /// Public-only learned belief weights produced by the frozen root BeliefNet (`NeedRootBelief`).
 /// Strictly derived from public observations; ZERO privileged information enters this struct.
 #[derive(Copy, Clone, Debug)]
 pub struct LearnedBeliefWeights<'a> {
     /// Log-weights (raw logits) over the 17 canonical `GameData::final_card_ids`.
     pub opp_final_logw: Option<&'a [f32; 17]>,
-    /// Inverse temperature for opponent Zone 5 final-card sampling (`<= 0.0` disables).
+    /// Inverse-temperature multiplier for opponent Zone 5 final-card sampling (`<= 0.0` disables).
+    /// Applied as `exp(((lw - mean_lw) * final_temp).clamp(-6.0, 6.0))`: LARGER values are SHARPER
+    /// (e.g., `0.80` is sharper than `0.50`; `0.0` disables / uniform).
     pub final_temp: f32,
     /// Minimum opponent `turns_taken` before Zone 5 learned belief activates (always active once `final_card_discarded`).
     pub final_min_turn: i32,
-    /// Log-weights over the 16 canonical zoo-card belief tags (`GameData::card_belief_tag_mask`).
+    /// Globally prior-subtracted log-odds over the 16 canonical zoo-card belief tags
+    /// (`GameData::card_belief_tag_mask`), used only when `hand_mode == BeliefHandMode::Legacy`.
     pub opp_hand_tag_logw: Option<&'a [f32; 16]>,
     /// Sampling strength for opponent Zone 2 hidden non-public hand cards (`<= 0.0` disables).
     pub hand_beta: f32,
+    /// Opponent hidden-hand weighting mode (`Off` [default] or deprecated `Legacy`).
+    pub hand_mode: BeliefHandMode,
 }
 
 impl<'a> LearnedBeliefWeights<'a> {
@@ -46,7 +83,10 @@ impl<'a> LearnedBeliefWeights<'a> {
 
     #[inline]
     pub fn has_hand_belief(&self) -> bool {
-        self.opp_hand_tag_logw.is_some() && self.hand_beta.is_finite() && self.hand_beta > 0.0
+        self.hand_mode != BeliefHandMode::Off
+            && self.opp_hand_tag_logw.is_some()
+            && self.hand_beta.is_finite()
+            && self.hand_beta > 0.0
     }
 
     #[inline]
@@ -89,6 +129,17 @@ fn determinize_core(
     // ---- Zones 1, 2, 3, 4: Hidden zoo cards ---------------------------------
     let mut zoo_pool: Vec<CardId> = Vec::with_capacity(w.deck.len() + 24);
     zoo_pool.extend_from_slice(&w.deck);
+
+    // RT-74: Scrub opponent private pending stack frames holding hidden zoo cards (`Frame::AbPick`).
+    let mut opp_ab_pick_frames: SmallVec<[(usize, usize); 4]> = SmallVec::new();
+    for (fidx, frame) in w.stack.iter().enumerate() {
+        if let Frame::AbPick { player, cards, .. } = frame {
+            if *player != actor && !cards.is_empty() {
+                opp_ab_pick_frames.push((fidx, cards.len()));
+                zoo_pool.extend_from_slice(cards);
+            }
+        }
+    }
 
     // Zone 4: during opening action_draft or setup_keep, display is hidden (matches `encode.py:1082`).
     let mut hidden_display_slots: SmallVec<[usize; 6]> = SmallVec::new();
@@ -177,6 +228,7 @@ fn determinize_core(
                             info.hidden_hand_cnt,
                             hlogw,
                             lb.hand_beta,
+                            lb.hand_mode,
                             &mut zoo_pool,
                             &mut info.kept_hand,
                             det_rng,
@@ -225,15 +277,32 @@ fn determinize_core(
             pos += 1;
         }
     }
+    for (fidx, len) in opp_ab_pick_frames {
+        if let Frame::AbPick { ref mut cards, .. } = w.stack[fidx] {
+            cards.clear();
+            cards.extend_from_slice(&zoo_pool[pos..pos + len]);
+            pos += len;
+        }
+    }
     w.deck.clear();
     w.deck.extend_from_slice(&zoo_pool[pos..]);
 
-    // ---- Zone 5: Hidden final scoring cards (`final_deck`, `final_discard`, opp `final_cards`) ----
+    // ---- Zone 5: Hidden final scoring cards (`final_deck`, `final_discard`, opp `final_cards`, opp `AbResist`) ----
     let mut final_pool: Vec<CardId> =
         Vec::with_capacity(w.final_deck.len() + w.final_discard.len() + 4);
     final_pool.extend_from_slice(&w.final_deck);
     let fdisc_cnt = w.final_discard.len();
     final_pool.extend_from_slice(&w.final_discard);
+    // RT-74: Scrub opponent private pending `Frame::AbResist` final scoring cards.
+    let mut opp_ab_resist_frames: SmallVec<[(usize, usize); 2]> = SmallVec::new();
+    for (fidx, frame) in w.stack.iter().enumerate() {
+        if let Frame::AbResist { player, cards } = frame {
+            if *player != actor && !cards.is_empty() {
+                opp_ab_resist_frames.push((fidx, cards.len()));
+                final_pool.extend_from_slice(cards);
+            }
+        }
+    }
     let mut opp_final_cnts: SmallVec<[(usize, usize); N_PLAYERS]> = SmallVec::new();
     for (seat, pl) in w.players.iter().enumerate() {
         if seat as u8 != actor {
@@ -252,6 +321,13 @@ fn determinize_core(
             .final_cards
             .extend_from_slice(&final_pool[fpos..fpos + n]);
         fpos += n;
+    }
+    for (fidx, len) in opp_ab_resist_frames {
+        if let Frame::AbResist { ref mut cards, .. } = w.stack[fidx] {
+            cards.clear();
+            cards.extend_from_slice(&final_pool[fpos..fpos + len]);
+            fpos += len;
+        }
     }
     w.final_discard.clear();
     w.final_discard
@@ -304,10 +380,19 @@ pub fn determinize_with_belief(
 
     let fdisc_cnt = w.final_discard.len();
     let total_opp: usize = opp_final_cnts.iter().map(|&(_, n, _)| n).sum();
+    let mut opp_ab_resist_frames: SmallVec<[(usize, usize); 2]> = SmallVec::new();
     let mut final_pool: Vec<CardId> =
-        Vec::with_capacity(w.final_deck.len() + fdisc_cnt + total_opp);
+        Vec::with_capacity(w.final_deck.len() + fdisc_cnt + total_opp + 2);
     final_pool.extend_from_slice(&w.final_deck);
     final_pool.extend_from_slice(&w.final_discard);
+    for (fidx, frame) in w.stack.iter().enumerate() {
+        if let Frame::AbResist { player, cards } = frame {
+            if *player != actor && !cards.is_empty() {
+                opp_ab_resist_frames.push((fidx, cards.len()));
+                final_pool.extend_from_slice(cards);
+            }
+        }
+    }
     for &(seat, _, _) in &opp_final_cnts {
         final_pool.extend_from_slice(&w.players[seat].final_cards);
     }
@@ -341,14 +426,24 @@ pub fn determinize_with_belief(
         w.players[seat].final_cards = chosen_opp;
     }
 
-    // Shuffle remaining pool into final_discard + final_deck
+    // Shuffle remaining pool into opp AbResist + final_discard + final_deck
     det_rng.shuffle(&mut final_pool);
-    let take_disc = fdisc_cnt.min(final_pool.len());
+    let mut fpos = 0usize;
+    for (fidx, len) in opp_ab_resist_frames {
+        if let Frame::AbResist { ref mut cards, .. } = w.stack[fidx] {
+            let take_r = len.min(final_pool.len().saturating_sub(fpos));
+            cards.clear();
+            cards.extend_from_slice(&final_pool[fpos..fpos + take_r]);
+            fpos += take_r;
+        }
+    }
+    let take_disc = fdisc_cnt.min(final_pool.len().saturating_sub(fpos));
     w.final_discard.clear();
-    w.final_discard.extend_from_slice(&final_pool[..take_disc]);
+    w.final_discard.extend_from_slice(&final_pool[fpos..fpos + take_disc]);
+    fpos += take_disc;
     w.final_deck.clear();
-    if take_disc < final_pool.len() {
-        w.final_deck.extend_from_slice(&final_pool[take_disc..]);
+    if fpos < final_pool.len() {
+        w.final_deck.extend_from_slice(&final_pool[fpos..]);
     }
     w
 }
@@ -393,7 +488,9 @@ fn sample_finals_weighted(
 }
 
 /// Sample `opp_cnt` opponent final cards without replacement from canonically-sorted `final_pool`
-/// using learned root log-weights `exp((logw[slot] * final_temp).clamp(-6.0, 6.0))`.
+/// using learned root log-weights `exp(((logw[slot] - mean_lw) * final_temp).clamp(-6.0, 6.0))`.
+/// NOTE: `final_temp` is an INVERSE-temperature multiplier (larger = sharper: `0.80` is sharper
+/// than `0.50`; `0.0` disables / uniform).
 #[allow(clippy::too_many_arguments)]
 fn sample_finals_learned_weighted(
     opp_cnt: usize,
@@ -460,10 +557,11 @@ fn sample_finals_learned_weighted(
     }
 }
 
-/// Sample `cnt` opponent hidden non-public hand cards without replacement from canonically-sorted
-/// `zoo_pool` using learned 16-tag log-weights `exp((hand_beta * sum_tag_logw).clamp(-2.5, 2.5))`.
+/// Deprecated legacy pre-Clean hidden-hand sampling: uncentered
+/// `exp((hand_beta * sum / sqrt(n_tags)).clamp(-2.5, 2.5))` using globally prior-subtracted
+/// `hlogw` and fixed weights across sequential draws.
 #[allow(clippy::too_many_arguments)]
-fn sample_hand_learned_weighted(
+fn sample_hand_learned_weighted_legacy(
     cnt: usize,
     hlogw: &[f32; 16],
     hand_beta: f32,
@@ -513,6 +611,27 @@ fn sample_hand_learned_weighted(
         }
         out.push(zoo_pool.remove(pick));
         weights.remove(pick);
+    }
+}
+
+/// Sample `cnt` opponent hidden non-public hand cards without replacement from canonically-sorted
+/// `zoo_pool` according to `hand_mode` (`Off` [default] or deprecated `Legacy`).
+#[allow(clippy::too_many_arguments)]
+fn sample_hand_learned_weighted(
+    cnt: usize,
+    hlogw: &[f32; 16],
+    hand_beta: f32,
+    hand_mode: BeliefHandMode,
+    zoo_pool: &mut Vec<CardId>,
+    out: &mut Vec<CardId>,
+    det_rng: &mut GameRng,
+    data: &GameData,
+) {
+    match hand_mode {
+        BeliefHandMode::Off => {}
+        BeliefHandMode::Legacy => {
+            sample_hand_learned_weighted_legacy(cnt, hlogw, hand_beta, zoo_pool, out, det_rng, data)
+        }
     }
 }
 
@@ -573,10 +692,19 @@ pub fn determinize_with_learned_belief_flags(
 
     let fdisc_cnt = w.final_discard.len();
     let total_opp: usize = opp_final_cnts.iter().map(|&(_, n, _, _)| n).sum();
+    let mut opp_ab_resist_frames: SmallVec<[(usize, usize); 2]> = SmallVec::new();
     let mut final_pool: Vec<CardId> =
-        Vec::with_capacity(w.final_deck.len() + fdisc_cnt + total_opp);
+        Vec::with_capacity(w.final_deck.len() + fdisc_cnt + total_opp + 2);
     final_pool.extend_from_slice(&w.final_deck);
     final_pool.extend_from_slice(&w.final_discard);
+    for (fidx, frame) in w.stack.iter().enumerate() {
+        if let Frame::AbResist { player, cards } = frame {
+            if *player != actor && !cards.is_empty() {
+                opp_ab_resist_frames.push((fidx, cards.len()));
+                final_pool.extend_from_slice(cards);
+            }
+        }
+    }
     for &(seat, _, _, _) in &opp_final_cnts {
         final_pool.extend_from_slice(&w.players[seat].final_cards);
     }
@@ -623,16 +751,34 @@ pub fn determinize_with_learned_belief_flags(
     }
 
     det_rng.shuffle(&mut final_pool);
-    let take_disc = fdisc_cnt.min(final_pool.len());
+    let mut fpos = 0usize;
+    for (fidx, len) in opp_ab_resist_frames {
+        if let Frame::AbResist { ref mut cards, .. } = w.stack[fidx] {
+            let take_r = len.min(final_pool.len().saturating_sub(fpos));
+            cards.clear();
+            cards.extend_from_slice(&final_pool[fpos..fpos + take_r]);
+            fpos += take_r;
+        }
+    }
+    let take_disc = fdisc_cnt.min(final_pool.len().saturating_sub(fpos));
     w.final_discard.clear();
-    w.final_discard.extend_from_slice(&final_pool[..take_disc]);
+    w.final_discard.extend_from_slice(&final_pool[fpos..fpos + take_disc]);
+    fpos += take_disc;
     w.final_deck.clear();
-    if take_disc < final_pool.len() {
-        w.final_deck.extend_from_slice(&final_pool[take_disc..]);
+    if fpos < final_pool.len() {
+        w.final_deck.extend_from_slice(&final_pool[fpos..]);
     }
     (w, flags.0, flags.1)
 }
 
+/// Select the first legal distinct-action pair from `kept` in slot-priority order
+/// (`[r1_pick, c_r2, c_passed_r2]`).
+///
+/// Reverted from uniform 1/3 sampling per user & red-team ruling on `RT-72` (not a bug):
+/// in 2P Marine Action Draft, `kept[0]` is the player's Round-1 favorite, `kept[1]` is
+/// their Round-2 pick, and `kept[2]` is the double-rejected Round-1 leftover. Empirical
+/// 4.5B strategy picks `(0,1)` 76.8%, `(0,2)` 22.4%, `(1,2)` 0.85% on 3-distinct-action
+/// packs; uniform 1/3 sampling inflated `(1,2)` by 39x and degraded R3 opening priors.
 fn pick_valid_draft_pair(
     kept: &[ActionCardVariant],
     req: Option<ActionCardVariant>,
@@ -953,6 +1099,17 @@ fn constrained_determinize_v2_core(
     let mut zoo_pool: Vec<CardId> = Vec::with_capacity(deck_len + 32);
     zoo_pool.extend_from_slice(&w.deck);
 
+    // RT-74: Scrub opponent private pending `Frame::AbPick` hidden zoo cards into canonical `zoo_pool`.
+    let mut opp_ab_pick_frames: SmallVec<[(usize, usize); 4]> = SmallVec::new();
+    for (fidx, frame) in w.stack.iter().enumerate() {
+        if let Frame::AbPick { player, cards, .. } = frame {
+            if *player != actor && !cards.is_empty() {
+                opp_ab_pick_frames.push((fidx, cards.len()));
+                zoo_pool.extend_from_slice(cards);
+            }
+        }
+    }
+
     struct OppMeta {
         seat: usize,
         hand_len: usize,
@@ -1158,6 +1315,7 @@ fn constrained_determinize_v2_core(
                             hb.cap,
                             hlogw,
                             lb.hand_beta,
+                            lb.hand_mode,
                             &mut zoo_pool,
                             &mut hb.assigned,
                             det_rng,
@@ -1216,6 +1374,13 @@ fn constrained_determinize_v2_core(
             pos += 1;
         }
     }
+    for (fidx, len) in opp_ab_pick_frames {
+        if let Frame::AbPick { ref mut cards, .. } = w.stack[fidx] {
+            cards.clear();
+            cards.extend_from_slice(&zoo_pool[pos..pos + len]);
+            pos += len;
+        }
+    }
     w.deck.clear();
     for slot in deck_slots {
         if let Some(cid) = slot {
@@ -1230,6 +1395,7 @@ fn constrained_determinize_v2_core(
     // ---- Zone 5: Hidden Final Scoring Cards (excluding actor's own discarded finals) ----
     let fdeck_len = w.final_deck.len();
     let fdisc_cnt = w.final_discard.len();
+    let mut opp_ab_resist_frames: SmallVec<[(usize, usize); 2]> = SmallVec::new();
     let mut opp_final_cnts: SmallVec<[(usize, usize, bool, bool); N_PLAYERS]> = SmallVec::new();
     let mut total_opp_f = 0usize;
     let mut any_belief = false;
@@ -1253,9 +1419,17 @@ fn constrained_determinize_v2_core(
         opp_final_cnts.push((seat, cnt, use_learned, use_heur));
     }
 
-    let mut final_pool: Vec<CardId> = Vec::with_capacity(fdeck_len + fdisc_cnt + total_opp_f);
+    let mut final_pool: Vec<CardId> = Vec::with_capacity(fdeck_len + fdisc_cnt + total_opp_f + 2);
     final_pool.extend_from_slice(&w.final_deck);
     final_pool.extend_from_slice(&w.final_discard);
+    for (fidx, frame) in w.stack.iter().enumerate() {
+        if let Frame::AbResist { player, cards } = frame {
+            if *player != actor && !cards.is_empty() {
+                opp_ab_resist_frames.push((fidx, cards.len()));
+                final_pool.extend_from_slice(cards);
+            }
+        }
+    }
     for &(seat, _, _, _) in &opp_final_cnts {
         final_pool.extend_from_slice(&w.players[seat].final_cards);
     }
@@ -1341,6 +1515,15 @@ fn constrained_determinize_v2_core(
     pinned_fdisc.extend_from_slice(&final_pool[..fill_fdisc]);
     fpos += fill_fdisc;
     w.final_discard = pinned_fdisc;
+
+    for (fidx, len) in opp_ab_resist_frames {
+        if let Frame::AbResist { ref mut cards, .. } = w.stack[fidx] {
+            let take_r = len.min(final_pool.len().saturating_sub(fpos));
+            cards.clear();
+            cards.extend_from_slice(&final_pool[fpos..fpos + take_r]);
+            fpos += take_r;
+        }
+    }
 
     w.final_deck.clear();
     for slot in fdeck_slots {
@@ -1958,6 +2141,7 @@ mod tests {
             final_min_turn: 0,
             opp_hand_tag_logw: Some(&hand_logw),
             hand_beta: 0.5,
+            hand_mode: BeliefHandMode::Legacy,
         };
 
         let verify_phase = |st: &GameState, trackers: &[PublicKnowledgeTracker; 2], label: &str| {
@@ -2006,6 +2190,7 @@ mod tests {
                 final_min_turn: 0,
                 opp_hand_tag_logw: Some(&hand_logw),
                 hand_beta: 0.0,
+                hand_mode: BeliefHandMode::Off,
             };
             let mut r5 = GameRng::fast(55503);
             let mut r6 = GameRng::fast(55503);
@@ -2141,6 +2326,7 @@ mod tests {
             final_min_turn: 6,
             opp_hand_tag_logw: Some(&hand_logw),
             hand_beta: 0.8,
+            hand_mode: BeliefHandMode::Legacy,
         };
 
         let mut rng_u = GameRng::fast(7001);
@@ -2230,6 +2416,7 @@ mod tests {
             final_min_turn: 6,
             opp_hand_tag_logw: None,
             hand_beta: 0.0,
+            hand_mode: BeliefHandMode::Off,
         };
         let lb_shift = LearnedBeliefWeights {
             opp_final_logw: Some(&logw_shift),
@@ -2237,6 +2424,7 @@ mod tests {
             final_min_turn: 6,
             opp_hand_tag_logw: None,
             hand_beta: 0.0,
+            hand_mode: BeliefHandMode::Off,
         };
 
         // 1. Exact bit-identical shift invariance across 50 determinization seeds (both v2 & v1)
@@ -2296,7 +2484,16 @@ mod tests {
         for _ in 0..trials {
             let mut pool = vec![card_1tag, card_4tag];
             let mut out = Vec::new();
-            sample_hand_learned_weighted(1, &hlogw, 0.6, &mut pool, &mut out, &mut rng, data);
+            sample_hand_learned_weighted(
+                1,
+                &hlogw,
+                0.6,
+                BeliefHandMode::Legacy,
+                &mut pool,
+                &mut out,
+                &mut rng,
+                data,
+            );
             if out[0] == card_4tag {
                 hits_4 += 1;
             }
@@ -2308,5 +2505,307 @@ mod tests {
             (0.58..0.72).contains(&p4),
             "expected sqrt(k)-normalized P(4-tag) ~ 0.646, got {p4:.4} ({hits_4}/{trials})"
         );
+    }
+
+    #[test]
+    fn belief_hand_mode_defaults_off_rejects_removed_exact_cond_and_matches_uniform_bit_exact() {
+        assert_eq!(BeliefHandMode::default(), BeliefHandMode::Off);
+        assert_eq!(BeliefHandMode::parse_str("off").unwrap(), BeliefHandMode::Off);
+        assert_eq!(
+            BeliefHandMode::parse_str("legacy").unwrap(),
+            BeliefHandMode::Legacy
+        );
+        assert!(
+            BeliefHandMode::parse_str("exact_cond").is_err(),
+            "exact_cond must be rejected after red-team removal"
+        );
+        assert!(BeliefHandMode::parse_str("exact").is_err());
+
+        let data = game_data();
+        let mut st = crate::engine::new_game(20265603, data, false);
+        let mut tracker = PublicKnowledgeTracker::new(0);
+        for _ in 0..8 {
+            let opts = crate::engine::legal_options(&st, data);
+            let evs = crate::public_events::capture_public_events(|| {
+                crate::engine::step_trusted(&mut st, &opts[0], data);
+            });
+            tracker.observe_all(&evs);
+        }
+        let actor = crate::engine::to_move(&st);
+        let opp = 1 - actor as usize;
+        st.players[opp].turns_taken = 14;
+
+        let final_logw = [0.25f32; 17];
+        let hand_logw = [2.0f32; 16];
+        // Even with non-zero hand_beta & hand_logw, default BeliefHandMode::Off disables Zone 2 weighting!
+        let lb_off = LearnedBeliefWeights {
+            opp_final_logw: Some(&final_logw),
+            final_temp: 0.80,
+            final_min_turn: 13,
+            opp_hand_tag_logw: Some(&hand_logw),
+            hand_beta: 0.35,
+            hand_mode: BeliefHandMode::default(),
+        };
+        assert!(!lb_off.has_hand_belief());
+        assert!(lb_off.has_final_belief());
+
+        let lb_zero = LearnedBeliefWeights {
+            opp_final_logw: Some(&final_logw),
+            final_temp: 0.80,
+            final_min_turn: 13,
+            opp_hand_tag_logw: None,
+            hand_beta: 0.0,
+            hand_mode: BeliefHandMode::Off,
+        };
+        let mut r1 = GameRng::fast(4242);
+        let mut r2 = GameRng::fast(4242);
+        let (w1, fw1, hw1) = constrained_determinize_v2_with_learned_belief_flags(
+            &st,
+            actor,
+            &tracker,
+            &mut r1,
+            data,
+            0.0,
+            Some(&lb_off),
+        );
+        let (w2, fw2, hw2) = constrained_determinize_v2_with_learned_belief_flags(
+            &st,
+            actor,
+            &tracker,
+            &mut r2,
+            data,
+            0.0,
+            Some(&lb_zero),
+        );
+        assert!(fw1 && fw2 && !hw1 && !hw2);
+        assert_eq!(w1.to_snapshot_json(data), w2.to_snapshot_json(data));
+    }
+
+    #[test]
+    fn rt72_zone6_r3_slot_priority_and_zero_leak_invariants() {
+        // RT-72 reverted per 2P Marine Action Draft mechanics (non-bug): verify slot-priority
+        // preserves `(0,1)` dominance on 3-distinct-action R3 packs (zero 1/3 inflation on `(1,2)`)
+        // while keeping strict distinct-action / required / zero-leak invariants!
+        let data = game_data();
+        let mut c01 = 0usize;
+        let mut c02 = 0usize;
+        let mut c12 = 0usize;
+        let mut total_3way = 0usize;
+        let mut games_reached = 0usize;
+        let mut zero_leak_checked = 0usize;
+
+        for gseed in 20269910u64..20269926u64 {
+            let mut st = engine::new_game(gseed, data, false);
+            let mut trackers = [
+                PublicKnowledgeTracker::new(0),
+                PublicKnowledgeTracker::new(1),
+            ];
+            let mut reached = false;
+            for _ in 0..30 {
+                if st.over {
+                    break;
+                }
+                if let Some(ref ad) = st.action_draft {
+                    if ad.round == 3
+                        && ad.final_picks[0].is_some()
+                        && ad.final_picks[1].is_none()
+                        && engine::to_move(&st) == 1
+                    {
+                        reached = true;
+                        break;
+                    }
+                }
+                let opts = engine::legal_options(&st, data);
+                if opts.is_empty() {
+                    break;
+                }
+                let evs = capture_public_events(|| {
+                    engine::step_trusted(&mut st, &opts[0], data);
+                });
+                for tk in &mut trackers {
+                    tk.observe_all(&evs);
+                }
+            }
+            if !reached {
+                continue;
+            }
+            games_reached += 1;
+            let actor: u8 = 1;
+            let opp: usize = 0;
+            // Verify R3 zero-leak invariance when opponent's private `final_picks` are altered
+            if let Some(ref ad0) = st.action_draft {
+                if ad0.kept[opp].len() >= 3 {
+                    let mut st_alt = st.clone();
+                    if let Some(ref mut ad_alt) = st_alt.action_draft {
+                        ad_alt.final_picks[opp] = Some([ad_alt.kept[opp][1], ad_alt.kept[opp][2]]);
+                    }
+                    let mut ra = GameRng::fast(gseed * 997 + 1);
+                    let mut rb = GameRng::fast(gseed * 997 + 1);
+                    let wa = constrained_determinize_v2(&st, actor, &trackers[actor as usize], &mut ra, data);
+                    let wb = constrained_determinize_v2(&st_alt, actor, &trackers[actor as usize], &mut rb, data);
+                    assert_eq!(wa.to_snapshot_json(data), wb.to_snapshot_json(data));
+                    zero_leak_checked += 1;
+                }
+            }
+            for widx in 0..50u64 {
+                let mut rng = GameRng::fast(gseed * 1000 + widx);
+                let w = constrained_determinize_v2(
+                    &st,
+                    actor,
+                    &trackers[actor as usize],
+                    &mut rng,
+                    data,
+                );
+                let ad = w.action_draft.as_ref().expect("still in action_draft");
+                let kept = &ad.kept[opp];
+                let fp = ad.final_picks[opp].expect("opp final_picks must be populated");
+                assert_ne!(
+                    fp[0].action, fp[1].action,
+                    "sampled final pair must have distinct actions"
+                );
+                if kept.len() == 3
+                    && ad.required[opp].is_none()
+                    && kept[0].action != kept[1].action
+                    && kept[0].action != kept[2].action
+                    && kept[1].action != kept[2].action
+                {
+                    total_3way += 1;
+                    let has0 = fp[0] == kept[0] || fp[1] == kept[0];
+                    let has1 = fp[0] == kept[1] || fp[1] == kept[1];
+                    let has2 = fp[0] == kept[2] || fp[1] == kept[2];
+                    match (has0, has1, has2) {
+                        (true, true, false) => c01 += 1,
+                        (true, false, true) => c02 += 1,
+                        (false, true, true) => c12 += 1,
+                        _ => panic!("invalid final_picks subset of kept"),
+                    }
+                }
+            }
+        }
+        assert!(games_reached >= 8, "expected >= 8 R3 games reached, got {games_reached}");
+        assert!(zero_leak_checked >= 8, "expected >= 8 R3 zero-leak checks, got {zero_leak_checked}");
+        assert!(
+            total_3way >= 180,
+            "expected >= 180 3-way distinct-action worlds, got {total_3way} (games={games_reached})"
+        );
+        // RT-72 reverted per 2P Marine Action Draft mechanics ruling (non-bug):
+        // On 3-distinct-action packs (`required == None`), `kept` is ordered
+        // `[r1_pick, r2_pick, double_rejected_r3]`, so slot-priority MUST preserve `(0, 1)`
+        // dominance and NOT artificially inflate the double-rejected `(1, 2)` pair to 33.3%.
+        assert_eq!(
+            c01, total_3way,
+            "Zone 6 R3 slot-priority must keep (0, 1) on 3-distinct-action packs: counts=({c01}, {c02}, {c12})"
+        );
+        assert_eq!(c02, 0);
+        assert_eq!(c12, 0);
+    }
+
+    #[test]
+    fn rt74_scrubs_opp_ab_pick_and_ab_resist_zero_leak() {
+        let data = game_data();
+        let mut base = engine::new_game(20269922, data, false);
+        let mut trackers = [
+            PublicKnowledgeTracker::new(0),
+            PublicKnowledgeTracker::new(1),
+        ];
+        // Advance past opening draft/setup into normal play
+        for _ in 0..24 {
+            if matches!(base.stack.last(), Some(Frame::Turn { .. })) {
+                break;
+            }
+            let opts = engine::legal_options(&base, data);
+            let evs = capture_public_events(|| {
+                engine::step_trusted(&mut base, &opts[0], data);
+            });
+            for tk in &mut trackers {
+                tk.observe_all(&evs);
+            }
+        }
+        let actor: u8 = 0;
+        let opp: u8 = 1;
+
+        // Synthesize two states A and B differing ONLY in opponent's private `Frame::AbPick` (from deck)
+        // and `Frame::AbResist` (from final_deck), conserving total deck + frame card multisets!
+        let mut st_a = base.clone();
+        assert!(st_a.deck.len() >= 8 && st_a.final_deck.len() >= 4);
+        let z0 = st_a.deck.pop().unwrap();
+        let z1 = st_a.deck.pop().unwrap();
+        let z2 = st_a.deck.pop().unwrap();
+        let f0 = st_a.final_deck.pop().unwrap();
+        let f1 = st_a.final_deck.pop().unwrap();
+        st_a.stack.push(Frame::AbPick {
+            player: opp,
+            cards: vec![z0, z1, z2],
+            count: 1,
+        });
+        st_a.stack.push(Frame::AbResist {
+            player: opp,
+            cards: SmallVec::from_slice(&[f0, f1]),
+        });
+
+        // State B swaps those exact hidden frame cards with other hidden deck / final_deck cards
+        let mut st_b = st_a.clone();
+        let dz0 = st_b.deck[0];
+        let dz1 = st_b.deck[1];
+        let dz2 = st_b.deck[2];
+        st_b.deck[0] = z0;
+        st_b.deck[1] = z1;
+        st_b.deck[2] = z2;
+        let df0 = st_b.final_deck[0];
+        let df1 = st_b.final_deck[1];
+        st_b.final_deck[0] = f0;
+        st_b.final_deck[1] = f1;
+        for f in &mut st_b.stack {
+            match f {
+                Frame::AbPick { player, cards, .. } if *player == opp => {
+                    *cards = vec![dz0, dz1, dz2];
+                }
+                Frame::AbResist { player, cards } if *player == opp => {
+                    *cards = SmallVec::from_slice(&[df0, df1]);
+                }
+                _ => {}
+            }
+        }
+
+        // Both v1 `determinize` AND `constrained_determinize_v2` MUST produce bit-identical worlds!
+        let mut r1a = GameRng::fast(77771);
+        let mut r1b = GameRng::fast(77771);
+        let w1a = determinize(&st_a, actor, &mut r1a, data);
+        let w1b = determinize(&st_b, actor, &mut r1b, data);
+        assert_eq!(w1a.to_snapshot_json(data), w1b.to_snapshot_json(data), "v1 determinize leaked AbPick/AbResist");
+
+        let mut r2a = GameRng::fast(77772);
+        let mut r2b = GameRng::fast(77772);
+        let w2a = constrained_determinize_v2(&st_a, actor, &trackers[actor as usize], &mut r2a, data);
+        let w2b = constrained_determinize_v2(&st_b, actor, &trackers[actor as usize], &mut r2b, data);
+        assert_eq!(w2a.to_snapshot_json(data), w2b.to_snapshot_json(data), "v2 determinize leaked AbPick/AbResist");
+
+        // Verify actor's OWN `AbPick` and `AbResist` are NEVER scrubbed!
+        let mut st_self = base.clone();
+        let sz0 = st_self.deck.pop().unwrap();
+        let sz1 = st_self.deck.pop().unwrap();
+        let sf0 = st_self.final_deck.pop().unwrap();
+        let sf1 = st_self.final_deck.pop().unwrap();
+        st_self.stack.push(Frame::AbPick {
+            player: actor,
+            cards: vec![sz0, sz1],
+            count: 1,
+        });
+        st_self.stack.push(Frame::AbResist {
+            player: actor,
+            cards: SmallVec::from_slice(&[sf0, sf1]),
+        });
+        let mut rs = GameRng::fast(77773);
+        let ws = constrained_determinize_v2(&st_self, actor, &trackers[actor as usize], &mut rs, data);
+        let self_pick = ws.stack.iter().find_map(|f| match f {
+            Frame::AbPick { player, cards, .. } if *player == actor => Some(cards.clone()),
+            _ => None,
+        });
+        let self_res = ws.stack.iter().find_map(|f| match f {
+            Frame::AbResist { player, cards } if *player == actor => Some(cards.clone()),
+            _ => None,
+        });
+        assert_eq!(self_pick, Some(vec![sz0, sz1]));
+        assert_eq!(self_res, Some(SmallVec::from_slice(&[sf0, sf1])));
     }
 }

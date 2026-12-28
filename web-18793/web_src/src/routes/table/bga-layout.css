@@ -16,5 +16,29 @@ body:has(.arena-shell){margin:0}
 .arena-shell.bga-layout .preview-projects{min-width:0;padding:9px;background:#dedfb3;border:1px solid #969b68;border-radius:4px}
 .arena-shell.bga-layout .preview-projects h2{font-size:14px;line-height:22px;margin:0;color:#4d6045}
 .arena-shell.bga-layout .preview-projects .association-projects{margin-top:5px}
+@media(max-width:640px){
+ .arena-shell.bga-layout .arena-header{height:auto;min-height:0;padding:8px 10px;gap:6px 8px}
+ .arena-shell.bga-layout .arena-header nav{gap:6px 10px}
+ .arena-shell.bga-layout .arena-header nav a{font-size:11px}
+ .arena-shell.bga-layout .arena-header nav button{height:28px;width:auto;padding:0 8px;font-size:11px}
+ .arena-shell.bga-layout .arena-turn{padding:8px 10px;gap:6px}
+ .arena-shell.bga-layout .arena-turn button{min-height:32px;height:auto;padding:5px 10px;font-size:11.5px}
+ .arena-shell.bga-layout .arena-sidebar{grid-template-columns:minmax(0,1fr);gap:6px}
+ .arena-shell.bga-layout .sidebar-icons{grid-template-columns:repeat(7,minmax(0,1fr))}
+ .arena-shell.bga-layout .zoo-icon-strip{height:auto;min-height:32px;flex-wrap:wrap;padding:4px 6px;gap:4px 8px;justify-content:flex-start}
+ .arena-shell.bga-layout .zoo-composite{grid-template-columns:minmax(0,1fr);min-height:0;gap:6px}
+ .arena-shell.bga-layout .zoo-land{grid-row:1}
+ .arena-shell.bga-layout .zoo-land>svg{height:auto;max-height:360px}
+ .arena-shell.bga-layout .zoo-land>.cell-note{height:auto;min-height:30px}
+ .arena-shell.bga-layout .zoo-map-tools{height:auto;flex-wrap:wrap;gap:6px;padding:6px}
+ .arena-shell.bga-layout .zoo-map-tools select{max-width:100%;width:auto;min-width:130px}
+ .arena-shell.bga-layout .table-action-row{display:flex;overflow-x:auto;gap:8px;padding:10px 6px 8px;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity}
+ .arena-shell.bga-layout .table-action-row .paper-action{flex:0 0 136px;width:136px;height:198px;min-height:198px;max-height:198px;scroll-snap-align:start}
+ .arena-shell.bga-layout .preview-played{grid-template-columns:minmax(0,1fr);min-height:0;gap:8px;padding:10px}
+ .arena-shell.bga-layout .preview-played>div{min-height:110px}
+ .arena-shell.bga-layout .project-cubes{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:4px 8px}
+ .arena-shell.bga-layout .project-cubes>div{height:auto;min-height:30px;margin:0}
+ .arena-shell.bga-layout .notepad-title{height:auto;padding-bottom:6px}
+}
 
 

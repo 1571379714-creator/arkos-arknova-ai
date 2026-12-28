@@ -59,7 +59,7 @@ def architectural_zoo(state, p):
     conditions = [
         mapinfo.connected_terrain(zoo, "water")[1] == 0,
         mapinfo.connected_terrain(zoo, "rock")[1] == 0,
-        mapinfo.all_border_connected(zoo),
+        not mapinfo.empty_border_spaces(zoo),
         zoo.is_fully_covered(),
     ]
     _award(state, p, sum(conditions))

@@ -8,7 +8,7 @@
  let failedKey='';
  onMount(initializeVisualStyle);
  $: art=referenceArt(card);
- $: showReference=$visualStyle==='reference'&&art!==null&&failedKey!==art.key;
+ $: showReference=($visualStyle==='reference'||$visualStyle==='image')&&art!==null&&failedKey!==art.key;
 </script>
 
 {#if showReference&&art}

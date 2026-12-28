@@ -127,6 +127,7 @@ class State:
     projects: list = field(default_factory=list)  # above the board, index 0 is leftmost
     project_tokens: dict = field(default_factory=dict)  # card id -> {slot position: player idx or "blocked"}
     donations: int = 0
+    donation_seats: list = field(default_factory=list)
     partner_zoos_available: set = field(default_factory=set)
     universities_available: set = field(default_factory=set)
     animal_university_taken: bool = False

@@ -38,7 +38,9 @@ from torch.nn import functional as F
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str((Path(__file__).resolve().parents[3] / "oracle" / "python-marine-draft")),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+        "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/"
+        "research/python-marine-draft-20261114",
     )
 )
 RS_ROOT = Path(os.environ.get("ARKNOVA_RS_ROOT", str(Path(__file__).resolve().parents[2])))
@@ -57,6 +59,7 @@ import arknova_rs
 from arknova.rl import encode
 from python.gpu_lock import gpu_heavy_lock
 from python.ppo.buffers import GpuRolloutBuffer
+from python.ppo.fit_vobs import compute_balanced_mc_weights
 from python.ppo.model_ppo import (
     FastArkNovaPPONet,
     ModelEMA,
@@ -64,6 +67,7 @@ from python.ppo.model_ppo import (
     OBS_MULTIHEAD_PREFIXES,
     configure_rocm_sdpa,
     hl_gauss_targets,
+    graft_v20,
     load_ppo_checkpoint,
     save_ppo_checkpoint,
     strip_obs_belief_to_vobs_only,
@@ -209,8 +213,8 @@ def load_canonical_belief_metadata(*, require_rust: bool = True) -> tuple[list[i
     if require_rust:
         raise RuntimeError(
             "arknova_rs.final_card_ids() / card_belief_tag_masks() not found in loaded arknova_rs "
-            f"({getattr(arknova_rs, '__file__', '?')}). Rebuild arknova-rs/py_ext/*.so "
-            "(or pass --allow-python-meta-fallback for CPU smoke tests only)!"
+            f"({getattr(arknova_rs, '__file__', '?')}). Rebuild & swap /root/arknova-rs-v5/py_ext/*.so "
+            "after Track A exits (or pass --allow-python-meta-fallback for pre-swap CPU smoke tests only)!"
         )
     return _python_fallback_belief_metadata()
 
@@ -278,6 +282,7 @@ def build_belief_targets(
     legal_final_mask = torch.ones((n, final_dim), dtype=torch.float32, device=dev)
     y_hand = torch.zeros((n, hand_dim), dtype=torch.float32, device=dev)
     has_hid_hand = torch.zeros((n,), dtype=torch.float32, device=dev)
+    n_hid_hand = torch.zeros((n,), dtype=torch.int64, device=dev)
     shifts = torch.arange(hand_dim, device=dev, dtype=torch.int32)
 
     for s in range(0, n, chunk_size):
@@ -317,6 +322,7 @@ def build_belief_targets(
         hid_masks = tag_masks_table[hid_ids.clamp(0, max_tag_cid)]  # [b, 24] int32
         bit_present = (((hid_masks.unsqueeze(-1) >> shifts) & 1) != 0) & hid_valid.unsqueeze(-1)
         y_hand[s:e] = bit_present.any(dim=1).float()
+        n_hid_hand[s:e] = hid_valid.sum(dim=1).long()
         has_hid_hand[s:e] = hid_valid.any(dim=1).float()
 
     # Safety invariant: opponent's true final cards can NEVER overlap actor's own final cards!
@@ -332,6 +338,7 @@ def build_belief_targets(
         "n_opp_final": n_opp_final,
         "y_hand": y_hand,
         "has_hid_hand": has_hid_hand,
+        "n_hid_hand": n_hid_hand,
     }
 
 
@@ -472,11 +479,12 @@ def _compute_belief_final_metrics(
     n_opp_final: np.ndarray,
     turns_pp: np.ndarray,
 ) -> dict[str, dict[str, float]]:
-    """Offline BeliefFinal Gate (`ALL`, `T<=12`, `13-24`, `>=25`, `post_discard_1card`) vs Uniform baseline."""
+    """Offline BeliefFinal Gate (`ALL`, `T<=12`, `T>12`, `13-24`, `>=25`, `post_discard_1card`) vs Uniform baseline."""
     has_fin = n_opp_final > 0
     buckets = {
         "ALL": has_fin,
         "T<=12": has_fin & (turns_pp <= 12),
+        "T>12": has_fin & (turns_pp > 12),
         "13-24": has_fin & (turns_pp >= 13) & (turns_pp <= 24),
         ">=25": has_fin & (turns_pp >= 25),
         "post_discard_1card": (n_opp_final == 1),
@@ -524,6 +532,95 @@ def _compute_belief_final_metrics(
     return out
 
 
+def _eval_belief_final_with_inv_temp(
+    bf_logits: np.ndarray,
+    bf_y: np.ndarray,
+    bf_leg: np.ndarray,
+    bf_n: np.ndarray,
+    turns_pp: np.ndarray,
+    *,
+    cand_inv_temps: tuple[float, ...] = (0.20, 0.30, 0.40, 0.50, 0.65, 0.80, 1.00, 1.25),
+) -> dict[str, Any]:
+    """Compute raw BeliefFinal metrics + split-half optimal INVERSE temperature `inv_temp` (zero leak).
+
+    IMPORTANT NAMING CLARIFICATION (`final_temp` == `inv_temp`):
+      `bf_logits * inv_temp` multiplies logits directly (matching Rust `determinize.rs` `final_temp`),
+      so `inv_temp` is an INVERSE temperature (`beta = 1 / T`): LARGER `inv_temp` = SHARPER distribution
+      (e.g., `0.80` is sharper than `0.50`, `1.00` is unscaled, `< 1.0` flattens logits).
+    """
+    m: dict[str, Any] = _compute_belief_final_metrics(bf_logits, bf_y, bf_leg, bf_n, turns_pp)
+    half_n = len(bf_logits) // 2
+    if half_n >= 100:
+        best_inv_temp, best_nll = 1.0, 1e9
+        for cand_inv_t in cand_inv_temps:
+            m_c = _compute_belief_final_metrics(
+                bf_logits[:half_n] * cand_inv_t,
+                bf_y[:half_n],
+                bf_leg[:half_n],
+                bf_n[:half_n],
+                turns_pp[:half_n],
+            )
+            nll_c = float((m_c.get("ALL") or {}).get("nll", 1e9))
+            if nll_c < best_nll:
+                best_nll, best_inv_temp = nll_c, cand_inv_t
+        m["cal_inv_temp"] = best_inv_temp
+        # Backward-compat alias for legacy JSON consumers; explicitly flagged as inverse temperature!
+        m["cal_temp"] = best_inv_temp
+        m["cal_temp_semantics"] = "inv_temp_logit_multiplier (logits * inv_temp; larger=sharper, T=1/inv_temp)"
+        m["raw_holdout_half"] = _compute_belief_final_metrics(
+            bf_logits[half_n:],
+            bf_y[half_n:],
+            bf_leg[half_n:],
+            bf_n[half_n:],
+            turns_pp[half_n:],
+        )
+        m["cal_holdout_half"] = _compute_belief_final_metrics(
+            bf_logits[half_n:] * best_inv_temp,
+            bf_y[half_n:],
+            bf_leg[half_n:],
+            bf_n[half_n:],
+            turns_pp[half_n:],
+        )
+    return m
+
+
+def _format_belief_final_turn_summary(bf_metrics: dict[str, Any], label: str = "BeliefFinal") -> str:
+    """Format explicit `T<=12` vs `T>12` pre/post-calibration NLL gain summary (with `inv_temp` clarity)."""
+    inv_t = bf_metrics.get("cal_inv_temp", bf_metrics.get("cal_temp"))
+    raw_h = bf_metrics.get("raw_holdout_half") or {}
+    cal_h = bf_metrics.get("cal_holdout_half") or {}
+
+    def _fmt_bucket(bname: str) -> tuple[str, bool]:
+        full_b = bf_metrics.get(bname) or {}
+        rh_b = raw_h.get(bname) or {}
+        ch_b = cal_h.get(bname) or {}
+        if "nll_gain" not in full_b:
+            return f"{bname}(n={full_b.get('n', 0)})", False
+        g_full = float(full_b["nll_gain"])
+        is_neg = g_full < 0.0
+        if "nll_gain" in ch_b:
+            g_rh = float(rh_b.get("nll_gain", g_full))
+            g_ch = float(ch_b["nll_gain"])
+            is_neg = is_neg or (g_ch < 0.0)
+            return (
+                f"{bname}: full_raw={g_full:+.4f} | holdout raw={g_rh:+.4f}->cal={g_ch:+.4f} "
+                f"(n={full_b['n']}/{ch_b['n']})",
+                is_neg,
+            )
+        return f"{bname}: raw={g_full:+.4f} (n={full_b['n']})", is_neg
+
+    s_early, early_neg = _fmt_bucket("T<=12")
+    s_late, _ = _fmt_bucket("T>12")
+    s_all, _ = _fmt_bucket("ALL")
+    s_1c, _ = _fmt_bucket("post_discard_1card")
+    inv_s = f"{float(inv_t):.2f} (logit_mult: larger=sharper, T={1.0/max(1e-6, float(inv_t)):.2f})" if inv_t is not None else "n/a"
+    warn = " [WARN: NEGATIVE T<=12 NLL GAIN vs UNIFORM!]" if early_neg else ""
+    return (
+        f"[{label} TURN NLL GAIN | inv_temp={inv_s}] "
+        f"{s_early} | {s_late} | {s_all} | {s_1c}{warn}"
+    )
+
+
 def _binary_roc_auc_np(scores: np.ndarray, labels: np.ndarray) -> float:
     """Exact tie-aware Mann-Whitney ROC-AUC in pure NumPy (zero sklearn dependency)."""
     y = labels > 0.5
@@ -550,12 +647,33 @@ def _binary_roc_auc_np(scores: np.ndarray, labels: np.ndarray) -> float:
     return float((sum_pos_ranks - 0.5 * n_pos * (n_pos + 1)) / float(n_pos * n_neg))
 
 
+def _binary_bce_from_logits_np(logits: np.ndarray, labels: np.ndarray) -> float:
+    x = logits.astype(np.float64)
+    y = labels.astype(np.float64)
+    loss = np.maximum(x, 0.0) - x * y + np.log1p(np.exp(-np.abs(x)))
+    return float(np.mean(loss))
+
+
+def _binary_bce_from_probs_np(probs: np.ndarray, labels: np.ndarray) -> float:
+    p = np.clip(probs.astype(np.float64), 1e-6, 1.0 - 1e-6)
+    y = labels.astype(np.float64)
+    return float(np.mean(-(y * np.log(p) + (1.0 - y) * np.log(1.0 - p))))
+
+
 def _compute_belief_hand_metrics(
     hand_logits: np.ndarray,
     y_hand: np.ndarray,
     has_hid_hand: np.ndarray,
+    n_hid_hand: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Offline BeliefHand Gate: macro-AUC & per-tag AUC across all 16 hidden-hand tags."""
+    """Offline BeliefHand Gate: pooled AUC PLUS `k = |H_hid|`-stratified AUC & count-only conditional null.
+
+    Why stratified `k`-AUC & count-only null are mandatory:
+      `y_hand[i, b] = 1{exists c in H_hid(i) with tag b}` is strictly increasing in hidden hand size
+      `k = |H_hid|` (which is publicly observable). Pooling across mixed `k` lets a zero-skill count-only
+      predictor `p_null(b | k)` achieve high pooled AUC (~0.60-0.66). Stratifying by exact `k = |H_hid|`
+      pins the count-only null at EXACT `0.5000` AUC so only genuine content-beyond-count skill is measured.
+    """
     m = has_hid_hand > 0.5
     cnt = int(m.sum())
     if cnt < 20:
@@ -575,12 +693,161 @@ def _compute_belief_hand_metrics(
         else:
             per_auc[tname] = -1.0
     macro = float(np.mean(valid_aucs)) if valid_aucs else 0.5
-    return {
+    pooled_bce = _binary_bce_from_logits_np(hl, yh)
+    out: dict[str, Any] = {
         "n": cnt,
         "macro_auc": round(macro, 4),
+        "pooled_bce": round(pooled_bce, 4),
         "per_tag_auc": per_auc,
         "per_tag_pos_rate": per_pos,
     }
+
+    if n_hid_hand is None:
+        return out
+
+    k_arr = n_hid_hand[m].astype(np.int64)
+    # 1. Exact zero-skill count-only conditional null pooled AUC:
+    #    Because hypergeometric `p_0(b | k)` is strictly increasing in `k`, ROC-AUC(score = k, y_b)
+    #    equals the exact parameter-free pooled AUC of knowing ONLY `k = |H_hid|`!
+    null_per_auc: dict[str, float] = {}
+    null_valid_aucs: list[float] = []
+    for b, tname in enumerate(BELIEF_HAND_TAG_NAMES):
+        n_auc = _binary_roc_auc_np(k_arr, yh[:, b])
+        if math.isfinite(n_auc):
+            null_per_auc[tname] = round(n_auc, 4)
+            null_valid_aucs.append(n_auc)
+        else:
+            null_per_auc[tname] = -1.0
+    count_null_macro = float(np.mean(null_valid_aucs)) if null_valid_aucs else 0.5
+
+    # 2. Conditional-k null BCE (split-half out-of-sample when cnt >= 200, else in-sample empirical)
+    half_n = cnt // 2
+    if cnt >= 200:
+        k_fit, y_fit = k_arr[:half_n], yh[:half_n]
+        k_ev, y_ev, hl_ev = k_arr[half_n:], yh[half_n:], hl[half_n:]
+    else:
+        k_fit, y_fit = k_arr, yh
+        k_ev, y_ev, hl_ev = k_arr, yh, hl
+    global_rates = np.clip(y_fit.mean(axis=0), 1e-4, 1.0 - 1e-4)
+    k_rate_map: dict[int, np.ndarray] = {}
+    for kv in np.unique(k_fit):
+        km = k_fit == kv
+        if int(km.sum()) >= 5:
+            k_rate_map[int(kv)] = np.clip(y_fit[km].mean(axis=0), 1e-4, 1.0 - 1e-4)
+    null_probs_ev = np.empty_like(y_ev, dtype=np.float64)
+    for idx_r in range(len(k_ev)):
+        null_probs_ev[idx_r] = k_rate_map.get(int(k_ev[idx_r]), global_rates)
+    holdout_bce = _binary_bce_from_logits_np(hl_ev, y_ev)
+    count_null_bce = _binary_bce_from_probs_np(null_probs_ev, y_ev)
+
+    # 3. Exact within-k stratified AUC (zero count confounding: count-only null has EXACT 0.5000 AUC!)
+    min_stratum_n = 10 if cnt >= 200 else 2
+    strat_per_tag: dict[str, float] = {}
+    strat_valid_tags: list[float] = []
+    uniq_ks = [int(kv) for kv in np.unique(k_arr) if int(kv) >= 1]
+    k_masks = {kv: (k_arr == kv) for kv in uniq_ks}
+    for b, tname in enumerate(BELIEF_HAND_TAG_NAMES):
+        w_sum = 0.0
+        auc_w_sum = 0.0
+        for kv in uniq_ks:
+            km = k_masks[kv]
+            nk = int(km.sum())
+            if nk < min_stratum_n:
+                continue
+            ak = _binary_roc_auc_np(hl[km, b], yh[km, b])
+            if math.isfinite(ak):
+                auc_w_sum += float(nk) * ak
+                w_sum += float(nk)
+        if w_sum > 0.0:
+            sa = auc_w_sum / w_sum
+            strat_per_tag[tname] = round(sa, 4)
+            strat_valid_tags.append(sa)
+        else:
+            strat_per_tag[tname] = -1.0
+    k_strat_macro = float(np.mean(strat_valid_tags)) if strat_valid_tags else 0.5
+
+    # 4. Human-readable stratum breakdown (`k=1`, `k=2`, `k=3`, `k=4`, `k=5`, `k>=6`)
+    stratum_defs: tuple[tuple[str, np.ndarray], ...] = (
+        ("k=1", k_arr == 1),
+        ("k=2", k_arr == 2),
+        ("k=3", k_arr == 3),
+        ("k=4", k_arr == 4),
+        ("k=5", k_arr == 5),
+        ("k>=6", k_arr >= 6),
+    )
+    by_k: dict[str, Any] = {}
+    for s_name, sm in stratum_defs:
+        ns = int(sm.sum())
+        if ns < min_stratum_n:
+            by_k[s_name] = {"n": ns}
+            continue
+        hl_s = hl[sm]
+        yh_s = yh[sm]
+        k_s = k_arr[sm]
+        s_tag_aucs: dict[str, float] = {}
+        s_aucs: list[float] = []
+        s_null_aucs: list[float] = []
+        for b, tname in enumerate(BELIEF_HAND_TAG_NAMES):
+            a_s = _binary_roc_auc_np(hl_s[:, b], yh_s[:, b])
+            if math.isfinite(a_s):
+                s_tag_aucs[tname] = round(a_s, 4)
+                s_aucs.append(a_s)
+            else:
+                s_tag_aucs[tname] = -1.0
+            na_s = _binary_roc_auc_np(k_s, yh_s[:, b])
+            if math.isfinite(na_s):
+                s_null_aucs.append(na_s)
+        s_macro = float(np.mean(s_aucs)) if s_aucs else 0.5
+        s_null_macro = float(np.mean(s_null_aucs)) if s_null_aucs else 0.5
+        s_bce = _binary_bce_from_logits_np(hl_s, yh_s)
+        s_null_p = np.broadcast_to(np.clip(yh_s.mean(axis=0, keepdims=True), 1e-4, 1.0 - 1e-4), yh_s.shape)
+        s_null_bce = _binary_bce_from_probs_np(s_null_p, yh_s)
+        by_k[s_name] = {
+            "n": ns,
+            "macro_auc": round(s_macro, 4),
+            "count_null_auc": round(s_null_macro, 4),
+            "bce": round(s_bce, 4),
+            "null_bce": round(s_null_bce, 4),
+            "bce_gain_vs_null": round(s_null_bce - s_bce, 4),
+            "per_tag_auc": s_tag_aucs,
+        }
+
+    out.update(
+        {
+            "count_null_pooled_macro_auc": round(count_null_macro, 4),
+            "count_null_pooled_per_tag_auc": null_per_auc,
+            "pooled_auc_gain_over_count_null": round(macro - count_null_macro, 4),
+            "k_stratified_macro_auc": round(k_strat_macro, 4),
+            "k_stratified_per_tag_auc": strat_per_tag,
+            "holdout_bce": round(holdout_bce, 4),
+            "count_null_holdout_bce": round(count_null_bce, 4),
+            "bce_gain_over_count_null": round(count_null_bce - holdout_bce, 4),
+            "by_hid_hand_k": by_k,
+        }
+    )
+    return out
+
+
+def _format_belief_hand_summary(bh_metrics: dict[str, Any], label: str = "BeliefHand") -> str:
+    """Format pooled vs count-null vs exact `k=|H_hid|`-stratified AUC summary."""
+    pooled = float(bh_metrics.get("macro_auc", 0.5))
+    n = int(bh_metrics.get("n", 0))
+    if "k_stratified_macro_auc" not in bh_metrics:
+        return f"[{label} (16-way)] n={n} pooled_macro_auc={pooled:.4f}"
+    c_null = float(bh_metrics["count_null_pooled_macro_auc"])
+    k_strat = float(bh_metrics["k_stratified_macro_auc"])
+    bce_gain = float(bh_metrics.get("bce_gain_over_count_null", 0.0))
+    by_k = bh_metrics.get("by_hid_hand_k") or {}
+    k_parts = []
+    for s_name in ("k=1", "k=2", "k=3", "k=4", "k=5", "k>=6"):
+        ent = by_k.get(s_name) or {}
+        if "macro_auc" in ent:
+            k_parts.append(f"{s_name}:{ent['macro_auc']:.4f}(n={ent['n']})")
+    return (
+        f"[{label} (16-way)] n={n} | pooled_auc={pooled:.4f} vs count_null={c_null:.4f} "
+        f"(gain={pooled - c_null:+.4f}) | k_stratified_auc={k_strat:.4f} (null=0.5000) | "
+        f"bce_gain_vs_k_null={bce_gain:+.4f} | by_k=[{', '.join(k_parts)}]"
+    )
 
 
 def _pearson_r_np(a: np.ndarray, b: np.ndarray) -> float:
@@ -631,9 +898,11 @@ def _set_multihead_train_mode(net: FastArkNovaPPONet, training: bool) -> None:
     if training:
         for mod in (
             net.obs_value_trunk,
+            getattr(net, "obs_val_v20_side", None),
             net.obs_val_head,
             net.obs_mgn_head,
             getattr(net, "aux_inc_obs", None),
+            getattr(net, "obs_belief_v20_side", None),
             net.obs_belief_trunk,
             net.obs_belief_final_head,
             net.obs_belief_hand_head,
@@ -678,6 +947,10 @@ def _extract_frozen_inputs_and_teacher(
             "maps_dyn": rollout_buf.maps_dyn[s:e],
             "maps_bid": rollout_buf.maps_bid[s:e],
         }
+        if bool(getattr(net, "enc_v20", False)) and rollout_buf.v20_global is not None:
+            batch["v20_global"] = rollout_buf.v20_global[s:e]
+        if bool(getattr(net, "use_v20_public_history", False)) and rollout_buf.pub_history_gpu is not None:
+            batch["pub_history"] = rollout_buf.pub_history_gpu[s:e]
         if need_vstate and rollout_buf.priv_sets is not None:
             assert rollout_buf.priv_positions is not None and rollout_buf.priv_scalars is not None
             batch["priv_sets"] = rollout_buf.priv_sets[s:e]
@@ -742,6 +1015,10 @@ def verify_multihead_zero_leak(
         "priv_positions": buf.priv_positions[:n_chk],
         "priv_scalars": buf.priv_scalars[:n_chk],
     }
+    if bool(getattr(eval_net, "enc_v20", False)) and buf.v20_global is not None:
+        b_real["v20_global"] = buf.v20_global[:n_chk]
+    if bool(getattr(eval_net, "use_v20_public_history", False)) and buf.pub_history_gpu is not None:
+        b_real["pub_history"] = buf.pub_history_gpu[:n_chk]
     b_scr = dict(b_real)
     b_scr["priv_sets"] = torch.zeros_like(b_real["priv_sets"])
     b_scr["priv_positions"] = torch.rand_like(b_real["priv_positions"]) * 5.0
@@ -759,8 +1036,8 @@ def verify_multihead_zero_leak(
             assert eval_net.obs_value_trunk is not None
             _, _, inp1, _, _ = eval_net._encode_state(b_real, pack_len=pk0)
             _, _, inp2, _, _ = eval_net._encode_state(b_scr, pack_len=pk0)
-            inc1 = eval_net.aux_inc_obs(eval_net.obs_value_trunk(inp1)).float()
-            inc2 = eval_net.aux_inc_obs(eval_net.obs_value_trunk(inp2)).float()
+            inc1 = eval_net.aux_inc_obs(eval_net._run_obs_value_trunk(inp1, batch=b_real)).float()
+            inc2 = eval_net.aux_inc_obs(eval_net._run_obs_value_trunk(inp2, batch=b_scr)).float()
             inc_leak = float((inc1 - inc2).abs().max().item())
 
         bf1, bh1, ve1 = eval_net.forward_obs_belief(b_real, pack_len=pk0)
@@ -793,6 +1070,9 @@ def _load_diverse_opponents(
     opp_ckpts_csv: str,
     pool_fraction: float,
     device: torch.device,
+    *,
+    enc_v20: bool = False,
+    use_v20_public_history: bool = False,
 ) -> tuple[dict[int, FastArkNovaPPONet] | None, list[tuple[int, float]]]:
     """Load CSV of frozen diverse league opponents for simultaneous multi-group `VsOpponent` slots."""
     paths = [p.strip() for p in opp_ckpts_csv.split(",") if p.strip()]
@@ -804,6 +1084,10 @@ def _load_diverse_opponents(
     for i, path_s in enumerate(paths):
         oid = 2 + i
         onet, _ = load_ppo_checkpoint(path_s, device, use_ema=True)
+        if enc_v20 and not bool(getattr(onet, "enc_v20", False)):
+            onet, _ = graft_v20(
+                onet, device=device, enc_v20=True, use_v20_public_history=use_v20_public_history
+            )
         onet.fixed_board_id = None
         onet.eval()
         for p in onet.parameters():
@@ -829,11 +1113,11 @@ def main() -> None:
     ap.add_argument("--no-ema", action="store_true", default=False, help="Load raw model instead of EMA weights")
     ap.add_argument("--rollouts", type=int, default=184, help="Training rollouts (~184 * 65.5k = 12.0M frames)")
     ap.add_argument("--val-rollouts", type=int, default=2, help="Disjoint held-out validation rollouts")
-    ap.add_argument("--val-horizon", type=int, default=420, help="Long validation horizon (>=360 for true finished-game MC)")
-    ap.add_argument("--envs-per-pool", type=int, default=1024)
-    ap.add_argument("--val-envs-per-pool", type=int, default=128)
+    ap.add_argument("--val-horizon", type=int, default=800, help="RT-62: Long validation horizon (>=800 for complete unbiased MC)")
+    ap.add_argument("--envs-per-pool", type=int, default=64, help="RT-62: Envs per pool (64x800 matches 128x420 VRAM with full-game MC trajectories from t=0)")
+    ap.add_argument("--val-envs-per-pool", type=int, default=64)
     ap.add_argument("--num-pools", type=int, default=2, choices=[1, 2])
-    ap.add_argument("--horizon", type=int, default=32)
+    ap.add_argument("--horizon", type=int, default=800, help="RT-62: Ticks per rollout (>=800 avoids early-game t==0 starvation under strict_mc=True)")
     ap.add_argument("--threads", type=int, default=6)
     ap.add_argument("--epochs-per-rollout", type=int, default=2)
     ap.add_argument("--minibatch-size", type=int, default=2048)
@@ -850,7 +1134,9 @@ def main() -> None:
     ap.add_argument("--ring-subsample", type=int, default=16384, help="Randomly subsampled frames stored per rollout into ring")
     ap.add_argument("--ring-warmup-slots", type=int, default=4, help="Min ring slots filled before starting updates")
     ap.add_argument("--steps-per-rollout", type=int, default=16, help="Decorrelated i.i.d. minibatch updates per rollout when ring active")
-    ap.add_argument("--distill-weight", type=float, default=0.50)
+    ap.add_argument("--distill-weight", type=float, default=0.0, help="Blend: (1-w)*MC_return + w*V_world_teacher (default 0.0 = pure MC to prevent V_world optimism bias)")
+    ap.add_argument("--strict-mc", dest="strict_mc", action="store_true", default=True, help="Mask V_obs loss strictly to finished games (aux_valid > 0.5)")
+    ap.add_argument("--no-strict-mc", dest="strict_mc", action="store_false", help="Disable strict finished-game MC masking for V_obs")
     ap.add_argument("--inc-aux-coef", type=float, default=0.20)
     ap.add_argument("--belief-final-coef", type=float, default=0.50)
     ap.add_argument("--belief-hand-coef", type=float, default=0.30)
@@ -863,10 +1149,10 @@ def main() -> None:
     ap.add_argument("--map-pool", type=str, default="25maps")
     ap.add_argument("--map-weights", type=str, default="", help="'' (uniform), 'family_balanced', or CSV")
     ap.add_argument("--opp-ckpts", type=str, default="", help="CSV of diverse frozen league opponent checkpoints")
-    ap.add_argument("--pool-fraction", type=float, default=0.40, help="Total VsOpponent fraction when --opp-ckpts is set")
+    ap.add_argument("--pool-fraction", type=float, default=0.0, help="Total VsOpponent fraction (default 0.0 = 100%% same-strength self-play to prevent V_obs optimism bias!)")
     ap.add_argument("--asym-selfplay-prob", type=float, default=0.15)
     ap.add_argument("--asym-exclude-tier-s", action="store_true", default=False)
-    ap.add_argument("--stagger-rounds", type=int, default=16)
+    ap.add_argument("--stagger-rounds", type=int, default=0, help="RT-62: default 0 with horizon>=800 avoids early-game starvation")
     ap.add_argument("--no-gpu-lock", action="store_true", default=False)
     ap.add_argument(
         "--allow-python-meta-fallback",
@@ -877,9 +1163,12 @@ def main() -> None:
     args = ap.parse_args()
 
     # Sacred holdout seed guard (strictly blocks 20261209/20261219/20262000 ranges!)
-    for s_name, s_val in (("seed", args.seed), ("val_seed", args.val_seed)):
-        if 20261200 <= int(s_val) <= 20262500:
-            raise ValueError(f"{s_name}={s_val} overlaps reserved holdout range [20261200, 20262500]!")
+    _seed_span = max(1, int(getattr(args, "num_pools", 2)) * int(getattr(args, "envs_per_pool", 512)))
+    for s_name, s_val in (("seed", int(args.seed)), ("val_seed", int(args.val_seed))):
+        _lo, _hi = s_val, s_val + _seed_span - 1
+        for _flo, _fhi in ((20261200, 20261299), (20262000, 20264499)):
+            if max(_lo, _flo) <= min(_hi, _fhi):
+                raise ValueError(f"{s_name}={s_val} (span={_seed_span}, [{_lo}..{_hi}]) overlaps SACRED HOLDOUT range [{_flo}..{_fhi}]!")
 
     device = torch.device(args.device)
     use_bf16 = (not args.no_bf16) and device.type == "cuda"
@@ -925,7 +1214,13 @@ def main() -> None:
             net.cfg["fixed_board_id"] = None
 
         eff_pool_frac = float(args.pool_fraction) if args.opp_ckpts.strip() else 0.0
-        opp_nets_dict, opp_groups = _load_diverse_opponents(args.opp_ckpts, eff_pool_frac, device)
+        if eff_pool_frac > 0.0:
+            print(
+                f"[WARN RT-03] fit_multihead_3b using non-zero --pool-fraction={eff_pool_frac:.2f}; "
+                "weaker opponents induce optimistic V_obs bias (prefer 0.0 same-strength self-play)!",
+                flush=True,
+            )
+        opp_nets_dict, opp_groups = _load_diverse_opponents(args.opp_ckpts, eff_pool_frac, device, enc_v20=bool(getattr(net, "enc_v20", False)), use_v20_public_history=bool(getattr(net, "use_v20_public_history", False)))
         opp_net_arg: Any = opp_nets_dict if opp_nets_dict is not None else None
 
         train_inc_obs = bool(
@@ -968,6 +1263,10 @@ def main() -> None:
             opt_groups.append({"params": train_nodecay, "weight_decay": 0.0})
         optimizer = torch.optim.AdamW(opt_groups, lr=args.lr, eps=1e-5)
 
+        is_v20 = bool(getattr(net, "enc_v20", False))
+        need_v20_hist = bool(getattr(net, "use_v20_public_history", False))
+        if is_v20 or need_v20_hist:
+            net.strict_v20_inputs = True
         max_steps = args.num_pools * args.envs_per_pool * args.horizon
         rollout_buf = GpuRolloutBuffer(
             max_steps=max_steps,
@@ -975,6 +1274,8 @@ def main() -> None:
             encoder_version=net.encoder_version,
             privileged=True,
             collect_inc_aux=train_inc_obs,
+            enc_v20=is_v20,
+            collect_history=need_v20_hist,
         )
         collector = PipelinedPpoCollector(
             envs_per_pool=args.envs_per_pool,
@@ -992,6 +1293,8 @@ def main() -> None:
             asym_selfplay_prob=args.asym_selfplay_prob,
             asym_excluded_maps=asym_excl,
             collect_inc_aux=train_inc_obs,
+            enc_v20=is_v20,
+            collect_history=need_v20_hist,
         )
         if opp_groups:
             collector.set_group_fractions(opp_groups, immediate=True)
@@ -1007,6 +1310,14 @@ def main() -> None:
 
         rng = np.random.default_rng(args.seed + 7)
         w_d = float(max(0.0, min(1.0, args.distill_weight)))
+        strict_mc = bool(args.strict_mc)
+        if eff_pool_frac > 0.0 or w_d > 0.0 or int(args.horizon) < 600 or not strict_mc:
+            print(
+                f"[RT-62 WARNING] Suboptimal V_obs config: pool_fraction={eff_pool_frac:.2f}, "
+                f"distill_weight={w_d:.2f}, horizon={args.horizon}, strict_mc={strict_mc}. "
+                f"For unbiased full-phase V_obs use pool_fraction=0.0, distill_weight=0.0, horizon>=800, stagger_rounds=0, strict_mc=True!",
+                flush=True,
+            )
         assert net.obs_value_trunk is not None and net.obs_val_head is not None and net.obs_mgn_head is not None
         vp_skip_det = net.vp_skip.detach().clamp_min(0.0) if (not is_hl and net.vp_skip is not None) else None
         # Empirical marginal tag positive counts over valid hidden-hand frames (`has_hid_hand > 0.5`) (#304)
@@ -1021,6 +1332,7 @@ def main() -> None:
         ring_filled_slots = 0
         ring_write_slot = 0
         ring_warmup = min(max(1, int(args.ring_warmup_slots)), max(1, args.rollouts))
+        prev_open_eps: set[int] = set()
 
         for r_idx in range(args.rollouts):
             if warmup_r > 0 and r_idx < warmup_r:
@@ -1046,6 +1358,7 @@ def main() -> None:
                 aux_boot_weight=0.0,  # strict finished-episode mask (`aux_valid > 0.5`) for S2 Target 1!
                 collect_inc_aux=train_inc_obs,
                 inc_aux_boot_weight=0.0,
+                collect_history=need_v20_hist,
             )
             n_tot = rollout_buf.cur_steps
             inp_all, teach_pw, teach_pm, vps_all, teach_inc = _extract_frozen_inputs_and_teacher(
@@ -1077,6 +1390,17 @@ def main() -> None:
                 (rollout_buf.aux_valid_gpu[:n_tot] > 0.5).float()
                 if rollout_buf.aux_valid_gpu is not None
                 else torch.zeros_like(td_v_all)
+            )
+            vobs_w_all, prev_open_eps, _mc_diag = compute_balanced_mc_weights(
+                rollout_buf.episode_id_cpu[:n_tot],
+                rollout_buf.actor_cpu[:n_tot],
+                rollout_buf.turn_number_cpu[:n_tot],
+                td_v_all,
+                mc_v_all,
+                slot_ids_np=rollout_buf.slot_id_cpu[:n_tot],
+                is_turn_np=rollout_buf.is_turn_cpu[:n_tot],
+                strict_mc=strict_mc,
+                prev_open_ep_ids=prev_open_eps,
             )
             vw_teach = torch.from_numpy(rollout_buf.v_win_cpu[:n_tot]).to(device, non_blocking=(device.type == "cuda"))
             vm_teach = torch.from_numpy(rollout_buf.v_mgn_cpu[:n_tot]).to(device, non_blocking=(device.type == "cuda"))
@@ -1120,6 +1444,7 @@ def main() -> None:
                         "tm": torch.empty((cap,) + tuple(tgt_mgn_s.shape[1:]), dtype=tgt_mgn_s.dtype, device=device),
                         "tv": torch.empty((cap,), dtype=td_v_all.dtype, device=device),
                         "mcv": torch.empty((cap,), dtype=mc_v_all.dtype, device=device),
+                        "vw": torch.empty((cap,), dtype=vobs_w_all.dtype, device=device),
                         "vwt": torch.empty((cap,), dtype=vw_teach.dtype, device=device),
                         "rw": torch.empty((cap,), dtype=ret_win_mc.dtype, device=device),
                         "yf": torch.empty((cap, BELIEF_FINAL_DIM), dtype=torch.float32, device=device),
@@ -1128,6 +1453,10 @@ def main() -> None:
                         "yh": torch.empty((cap, BELIEF_HAND_DIM), dtype=torch.float32, device=device),
                         "hhh": torch.empty((cap,), dtype=torch.float32, device=device),
                     }
+                    if is_v20 and rollout_buf.v20_global is not None:
+                        ring_buf["vg"] = torch.empty((cap, rollout_buf.v20_global.shape[1]), dtype=torch.float32, device=device)
+                    if need_v20_hist and rollout_buf.pub_history_gpu is not None:
+                        ring_buf["ph"] = torch.empty((cap, rollout_buf.pub_history_gpu.shape[1]), dtype=torch.float32, device=device)
                     if vps_all is not None:
                         ring_buf["vps"] = torch.empty((cap,), dtype=vps_all.dtype, device=device)
                     if train_inc_obs and teach_inc is not None:
@@ -1144,6 +1473,7 @@ def main() -> None:
                 ring_buf["tm"][st:en].copy_(tgt_mgn_s.index_select(0, sub_idx))
                 ring_buf["tv"][st:en].copy_(td_v_all.index_select(0, sub_idx))
                 ring_buf["mcv"][st:en].copy_(mc_v_all.index_select(0, sub_idx))
+                ring_buf["vw"][st:en].copy_(vobs_w_all.index_select(0, sub_idx))
                 ring_buf["vwt"][st:en].copy_(vw_teach.index_select(0, sub_idx))
                 ring_buf["rw"][st:en].copy_(ret_win_mc.index_select(0, sub_idx))
                 ring_buf["yf"][st:en].copy_(bt["y_final"].index_select(0, sub_idx))
@@ -1151,6 +1481,10 @@ def main() -> None:
                 ring_buf["hof"][st:en].copy_(bt["has_opp_final"].index_select(0, sub_idx))
                 ring_buf["yh"][st:en].copy_(bt["y_hand"].index_select(0, sub_idx))
                 ring_buf["hhh"][st:en].copy_(bt["has_hid_hand"].index_select(0, sub_idx))
+                if "vg" in ring_buf and rollout_buf.v20_global is not None:
+                    ring_buf["vg"][st:en].copy_(rollout_buf.v20_global[:n_tot].index_select(0, sub_idx))
+                if "ph" in ring_buf and rollout_buf.pub_history_gpu is not None:
+                    ring_buf["ph"][st:en].copy_(rollout_buf.pub_history_gpu[:n_tot].index_select(0, sub_idx))
                 if "vps" in ring_buf and vps_all is not None:
                     ring_buf["vps"][st:en].copy_(vps_all.index_select(0, sub_idx))
                 if "ti" in ring_buf and teach_inc is not None:
@@ -1179,10 +1513,14 @@ def main() -> None:
             else:
                 src_cur: dict[str, torch.Tensor] = {
                     "inp": inp_all, "tw": tgt_win, "tm": tgt_mgn_s, "tv": td_v_all,
-                    "mcv": mc_v_all, "vwt": vw_teach, "rw": ret_win_mc,
+                    "mcv": mc_v_all, "vw": vobs_w_all, "vwt": vw_teach, "rw": ret_win_mc,
                     "yf": bt["y_final"], "lmf": bt["legal_final_mask"], "hof": bt["has_opp_final"],
                     "yh": bt["y_hand"], "hhh": bt["has_hid_hand"],
                 }
+                if is_v20 and rollout_buf.v20_global is not None:
+                    src_cur["vg"] = rollout_buf.v20_global[:n_tot]
+                if need_v20_hist and rollout_buf.pub_history_gpu is not None:
+                    src_cur["ph"] = rollout_buf.pub_history_gpu[:n_tot]
                 if vps_all is not None:
                     src_cur["vps"] = vps_all
                 if train_inc_obs and teach_inc is not None:
@@ -1203,22 +1541,36 @@ def main() -> None:
                 tw = src_d["tw"].index_select(0, chunk)
                 tm = src_d["tm"].index_select(0, chunk)
                 tv = src_d["tv"].index_select(0, chunk)
+                mcv = src_d["mcv"].index_select(0, chunk)
                 tv_den = tv.sum().clamp_min(1.0)
+                vobs_w = src_d["vw"].index_select(0, chunk)
+                if float(vobs_w.sum().item()) < 1e-6:
+                    vobs_w = tv
+                vobs_den = vobs_w.sum().clamp_min(1.0)
 
+                vg_mb = src_d["vg"].index_select(0, chunk) if "vg" in src_d else None
+                ph_mb = src_d["ph"].index_select(0, chunk) if "ph" in src_d else None
+                obs_side_b: dict[str, torch.Tensor] | None = None
+                if vg_mb is not None or ph_mb is not None:
+                    obs_side_b = {}
+                    if vg_mb is not None:
+                        obs_side_b["v20_global"] = vg_mb
+                    if ph_mb is not None:
+                        obs_side_b["pub_history"] = ph_mb
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    os_h = net.obs_value_trunk(x)
+                    os_h = net._run_obs_value_trunk(x, batch=obs_side_b)
                     ov_l = net.obs_val_head(os_h).float()
                     om_l = net.obs_mgn_head(os_h).float()
                     if not is_hl:
                         ov_p = ov_l.squeeze(-1)
                         if vp_skip_det is not None and "vps" in src_d:
                             ov_p = ov_p + vp_skip_det * src_d["vps"].index_select(0, chunk)
-                        lv = 0.5 * ((ov_p - tw).pow(2) * tv).sum() / tv_den
-                        lm = 0.5 * ((om_l.squeeze(-1) - tm).pow(2) * tv).sum() / tv_den
+                        lv = 0.5 * ((ov_p - tw).pow(2) * vobs_w).sum() / vobs_den
+                        lm = 0.5 * ((om_l.squeeze(-1) - tm).pow(2) * vobs_w).sum() / vobs_den
                         v_obs_det = ov_p.detach()
                     else:
-                        lv = (-(tw * F.log_softmax(ov_l, dim=-1)).sum(dim=-1) * tv).sum() / tv_den
-                        lm = (-(tm * F.log_softmax(om_l, dim=-1)).sum(dim=-1) * tv).sum() / tv_den
+                        lv = (-(tw * F.log_softmax(ov_l, dim=-1)).sum(dim=-1) * vobs_w).sum() / vobs_den
+                        lm = (-(tm * F.log_softmax(om_l, dim=-1)).sum(dim=-1) * vobs_w).sum() / vobs_den
                         v_obs_det = (F.softmax(ov_l.detach(), dim=-1) * net.val_centers).sum(dim=-1)
 
                     loss = lv + 0.5 * lm
@@ -1226,19 +1578,29 @@ def main() -> None:
                     if train_inc_obs and net.aux_inc_obs is not None and "ti" in src_d:
                         inc_pred = net.aux_inc_obs(os_h).float()
                         ti = src_d["ti"].index_select(0, chunk)
+                        inc_row_w = vobs_w if (strict_mc and w_d <= 1e-8) else tv
                         if "im" in src_d and "iw" in src_d:
                             im = src_d["im"].index_select(0, chunk)
                             iw = src_d["iw"].index_select(0, chunk)
-                            tgt_i = torch.where(iw > 0.5, (1.0 - w_d) * im + w_d * ti, ti)
+                            has_mc = iw > 0.5
+                            tgt_i = torch.where(has_mc, (1.0 - w_d) * im + w_d * ti, ti)
+                            eff_w = torch.where(has_mc, torch.ones_like(iw), torch.full_like(iw, w_d)) * inc_row_w.unsqueeze(1)
+                            l_inc = (
+                                F.smooth_l1_loss(inc_pred, tgt_i, reduction="none") * eff_w
+                            ).sum() / eff_w.sum().clamp_min(1.0)
+                        elif w_d > 1e-8:
+                            eff_w = (inc_row_w * float(w_d)).unsqueeze(1).expand_as(inc_pred)
+                            l_inc = (
+                                F.smooth_l1_loss(inc_pred, ti, reduction="none") * eff_w
+                            ).sum() / eff_w.sum().clamp_min(1.0)
                         else:
-                            tgt_i = ti
-                        l_inc = (
-                            F.smooth_l1_loss(inc_pred, tgt_i, reduction="none").mean(dim=1) * tv
-                        ).sum() / tv_den
+                            l_inc = inc_pred.new_zeros(())
                         loss = loss + float(args.inc_aux_coef) * l_inc
                         linc_acc += float(l_inc.detach().item())
 
-                    bf_logits, bh_logits, ve_pred = net.forward_obs_belief_from_inputs(x)
+                    bf_logits, bh_logits, ve_pred = net.forward_obs_belief_from_inputs(
+                        x, pub_history=ph_mb, v20_global=vg_mb
+                    )
                     l_bf, l_bh, l_ve = compute_belief_losses(
                         bf_logits,
                         bh_logits,
@@ -1338,6 +1700,8 @@ def main() -> None:
                 device=device,
                 encoder_version=net.encoder_version,
                 privileged=True,
+                enc_v20=is_v20,
+                collect_history=need_v20_hist,
             )
             val_col = PipelinedPpoCollector(
                 envs_per_pool=val_envs,
@@ -1354,13 +1718,15 @@ def main() -> None:
                 map_weights=map_weights,
                 asym_selfplay_prob=args.asym_selfplay_prob,
                 asym_excluded_maps=asym_excl,
+                enc_v20=is_v20,
+                collect_history=need_v20_hist,
             )
             if opp_groups:
                 val_col.set_group_fractions(opp_groups, immediate=True)
 
             obs_vw_l, obs_vm_l, wld_vw_l, wld_vm_l, tw_l, tm_l, trn_l = [], [], [], [], [], [], []
             bf_log_l, bf_y_l, bf_leg_l, bf_n_l = [], [], [], []
-            bh_log_l, bh_y_l, bh_has_l = [], [], []
+            bh_log_l, bh_y_l, bh_has_l, bh_nhid_l = [], [], [], []
             ve_pred_l = []
             leak_val_checked = False
 
@@ -1377,6 +1743,7 @@ def main() -> None:
                     margin_reward_coef=0.0,
                     collect_aux=True,
                     aux_boot_weight=0.0,
+                    collect_history=need_v20_hist,
                 )
                 n_v = val_buf.cur_steps
                 inp_v, _, _, _, _ = _extract_frozen_inputs_and_teacher(
@@ -1397,12 +1764,23 @@ def main() -> None:
                     assert eval_net.obs_value_trunk is not None and eval_net.obs_val_head is not None and eval_net.obs_mgn_head is not None
                     for s in range(0, n_v, 4096):
                         e = min(n_v, s + 4096)
-                        os_h = eval_net.obs_value_trunk(inp_v[s:e])
+                        vg_v = val_buf.v20_global[s:e] if (is_v20 and val_buf.v20_global is not None) else None
+                        ph_v = val_buf.pub_history_gpu[s:e] if (need_v20_hist and val_buf.pub_history_gpu is not None) else None
+                        vb_side: dict[str, torch.Tensor] | None = None
+                        if vg_v is not None or ph_v is not None:
+                            vb_side = {}
+                            if vg_v is not None:
+                                vb_side["v20_global"] = vg_v
+                            if ph_v is not None:
+                                vb_side["pub_history"] = ph_v
+                        os_h = eval_net._run_obs_value_trunk(inp_v[s:e], batch=vb_side)
                         val_b_skip = {"scalars": val_buf.scalars[s:e]} if eval_net.vp_skip is not None else None
                         ov_c, om_c = eval_net.value_from_logits(
                             eval_net.obs_val_head(os_h), eval_net.obs_mgn_head(os_h), batch=val_b_skip
                         )
-                        bf_c, bh_c, ve_c = eval_net.forward_obs_belief_from_inputs(inp_v[s:e])
+                        bf_c, bh_c, ve_c = eval_net.forward_obs_belief_from_inputs(
+                            inp_v[s:e], pub_history=ph_v, v20_global=vg_v
+                        )
                         ov_c_l.append(ov_c.float().cpu().numpy())
                         om_c_l.append(om_c.float().cpu().numpy())
                         bf_c_l.append(bf_c.float().cpu().numpy())
@@ -1443,6 +1821,7 @@ def main() -> None:
                 bh_log_l.append(bh_np[valid])
                 bh_y_l.append(bt_v["y_hand"].cpu().numpy()[valid])
                 bh_has_l.append(bt_v["has_hid_hand"].cpu().numpy()[valid])
+                bh_nhid_l.append(bt_v["n_hid_hand"].cpu().numpy()[valid])
                 ve_pred_l.append(ve_np[valid])
 
             obs_vw_all = np.concatenate(obs_vw_l)
@@ -1459,26 +1838,14 @@ def main() -> None:
             bf_y_all = np.concatenate(bf_y_l)
             bf_leg_all = np.concatenate(bf_leg_l)
             bf_n_all = np.concatenate(bf_n_l)
-            bf_metrics = _compute_belief_final_metrics(bf_log_all, bf_y_all, bf_leg_all, bf_n_all, trn_all)
-            # Fit optimal temperature T* on first half of val rows, report on second half (zero leak!)
-            half_n = len(bf_log_all) // 2
-            best_t, best_nll = 1.0, 1e9
-            if half_n >= 100:
-                for cand_t in (0.20, 0.30, 0.40, 0.50, 0.65, 0.80, 1.00, 1.25):
-                    m_c = _compute_belief_final_metrics(
-                        bf_log_all[:half_n] * cand_t, bf_y_all[:half_n], bf_leg_all[:half_n], bf_n_all[:half_n], trn_all[:half_n]
-                    )
-                    nll_c = float((m_c.get("ALL") or {}).get("nll", 1e9))
-                    if nll_c < best_nll:
-                        best_nll, best_t = nll_c, cand_t
-                bf_metrics["cal_temp"] = best_t
-                bf_metrics["cal_holdout_half"] = _compute_belief_final_metrics(
-                    bf_log_all[half_n:] * best_t, bf_y_all[half_n:], bf_leg_all[half_n:], bf_n_all[half_n:], trn_all[half_n:]
-                )
+            bf_metrics = _eval_belief_final_with_inv_temp(
+                bf_log_all, bf_y_all, bf_leg_all, bf_n_all, trn_all
+            )
             bh_metrics = _compute_belief_hand_metrics(
                 np.concatenate(bh_log_l),
                 np.concatenate(bh_y_l),
                 np.concatenate(bh_has_l),
+                n_hid_hand=np.concatenate(bh_nhid_l),
             )
             ve_all = np.concatenate(ve_pred_l)
             true_gap_all = np.abs(wld_vw_all - obs_vw_all)
@@ -1494,10 +1861,12 @@ def main() -> None:
             }
             print("[CALIBRATION V_obs (per-player turns)]", json.dumps(cal_obs), flush=True)
             print("[CALIBRATION V_world (teacher)]       ", json.dumps(cal_wld), flush=True)
+            print(_format_belief_final_turn_summary(bf_metrics, label="OFFLINE GATE BeliefFinal"), flush=True)
             print("[OFFLINE GATE BeliefFinal (17-way)]   ", json.dumps(bf_metrics), flush=True)
+            print(_format_belief_hand_summary(bh_metrics, label="OFFLINE GATE BeliefHand"), flush=True)
             print(
-                f"[OFFLINE GATE BeliefHand (16-way)]    n={bh_metrics['n']} macro_auc={bh_metrics['macro_auc']:.4f} "
-                f"per_tag={json.dumps(bh_metrics['per_tag_auc'])}",
+                f"[OFFLINE GATE BeliefHand per_tag]     pooled={json.dumps(bh_metrics['per_tag_auc'])} | "
+                f"k_strat={json.dumps(bh_metrics.get('k_stratified_per_tag_auc', {}))}",
                 flush=True,
             )
             print("[OFFLINE GATE S2 Uncertainty]         ", json.dumps(s2_metrics), flush=True)
@@ -1515,6 +1884,8 @@ def main() -> None:
             and float(bf_all_sub["nll"]) < float(bf_all_sub["uniform_nll"])
         )
         belief_hand_macro_auc = float(bh_metrics.get("macro_auc", 0.5))
+        belief_hand_k_strat_macro_auc = float(bh_metrics.get("k_stratified_macro_auc", 0.5))
+        belief_final_cal_inv_temp = bf_metrics.get("cal_inv_temp", bf_metrics.get("cal_temp"))
 
         out_meta = dict(meta)
         out_meta.update(
@@ -1534,9 +1905,11 @@ def main() -> None:
                 "vobs_cal_obs": cal_obs,
                 "vobs_cal_world": cal_wld,
                 "belief_final": bf_metrics,
+                "belief_final_cal_inv_temp": belief_final_cal_inv_temp,
                 "belief_final_beats_uniform": belief_final_beats_uniform,
                 "belief_hand": bh_metrics,
                 "belief_hand_macro_auc": belief_hand_macro_auc,
+                "belief_hand_k_stratified_macro_auc": belief_hand_k_strat_macro_auc,
                 "belief_hand_prior_logits": [round(float(x), 5) for x in prior_logits_np.tolist()],
                 "s2_uncertainty": s2_metrics,
             }
@@ -1582,9 +1955,11 @@ def main() -> None:
                 "cal_obs": cal_obs,
                 "cal_world": cal_wld,
                 "belief_final": bf_metrics,
+                "belief_final_cal_inv_temp": belief_final_cal_inv_temp,
                 "belief_final_beats_uniform": belief_final_beats_uniform,
                 "belief_hand": bh_metrics,
                 "belief_hand_macro_auc": belief_hand_macro_auc,
+                "belief_hand_k_stratified_macro_auc": belief_hand_k_strat_macro_auc,
                 "s2_uncertainty": s2_metrics,
                 "elapsed_s": round(time.perf_counter() - t0, 2),
             }

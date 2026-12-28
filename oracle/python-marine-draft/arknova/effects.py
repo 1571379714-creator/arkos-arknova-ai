@@ -582,6 +582,18 @@ def gain(state, p, kind, amount=1):
         push(state, "gain_university", p)
     elif kind == "sponsor_for_money":
         push(state, "paid_sponsor", p)
+    elif kind == "extra_shift":
+        from . import marine
+        marine.offer_return_worker(state, p)
+    elif kind == "snap":
+        for _ in range(amount):
+            _mandatory_snap(state, p)
+    elif kind == "extra_action":
+        from . import engine
+        engine.offer_extra_action(state, p, T.ACTIONS)
+    elif kind == "pouch":
+        from . import abilities
+        abilities.ABILITIES["POUCH"](state, p, None, amount)
     else:
         raise ValueError(f"unknown effect {kind!r}")
 
@@ -706,9 +718,9 @@ def take_partner_zoo(state, p, continent, *, from_supply=False):
     if not from_supply:
         state.partner_zoos_available.discard(continent)
     if state.ruleset == "marine":
-        with collect_marine_effects(state, p, always_defer=True):
+        with collect_marine_effects(state, p):
             icons_played(state, p, {continent: 1}, before)
-        push(state, "marine_dev_rewards", p, kind="partner_zoo_slots", slot=slot)
+            development_rewards(state, p, "partner_zoo_slots", slot)
         return
     icons_played(state, p, {continent: 1}, before)
     development_rewards(state, p, "partner_zoo_slots", slot)
@@ -775,15 +787,45 @@ def take_university(state, p, university, *, from_supply=False):
     if not from_supply:
         state.universities_available.discard(university)
     science = {"science2": 2, "science_rep": 1}.get(university, 0)
+    rep = {"hand": 1, "science_rep": 2}.get(university, 0)
     if state.ruleset == "marine":
-        with collect_marine_effects(state, p, always_defer=True):
-            icons_played(state, p, {"science": science} if science else {}, before)
-        push(state, "marine_dev_rewards", p, kind="university_slots", slot=slot)
-        gain(state, p, "reputation", {"hand": 1, "science_rep": 2}.get(university, 0))
+        with collect_marine_effects(state, p):
+            if science:
+                icons_played(state, p, {"science": science}, before)
+            development_rewards(state, p, "university_slots", slot)
+            if rep:
+                collect_marine_item(
+                    state,
+                    p,
+                    {"source": university, "op": "gain", "kind": "reputation", "amount": rep, "cause": None},
+                )
         return
     icons_played(state, p, {"science": science} if science else {}, before)
-    development_rewards(state, p, "university_slots", slot)
-    gain(state, p, "reputation", {"hand": 1, "science_rep": 2}.get(university, 0))
+    board = state.map_for(p)
+    program = list(board["university_slots"][slot])
+    for reward in board.get("paired_development", ()):
+        ordinal = reward["ordinal"]
+        if (ordinal not in player.development_claims and len(player.partner_zoos) >= reward["requiredPartnerZoos"]
+                and len(player.universities) >= reward["requiredUniversities"]):
+            player.development_claims.add(ordinal)
+            program.extend(reward["effects"])
+    if rep and program:
+        items = []
+        for eff in program:
+            if isinstance(eff, dict):
+                op = eff["op"]
+                if op in ("mask_next_action_strength", "unlock_map_ability") or (
+                        "action" in state.turn and op in ("optional_move_action_card", "choose_unmarked_display_animal", "mark_display_animal")):
+                    _execute_marine_map_reward(state, p, eff)
+                else:
+                    items.append({"source": "map", "op": "map_reward", "effect": eff})
+            else:
+                items.append({"source": "map", "op": "gain", "kind": eff[0], "amount": eff[1], "cause": None})
+        items.append({"source": university, "op": "gain", "kind": "reputation", "amount": rep, "cause": None})
+        queue_marine_effects(state, p, items, always_defer=False)
+        return
+    apply_map_rewards(state, p, program)
+    gain(state, p, "reputation", rep)
 
 
 # ---- buildings --------------------------------------------------------------
@@ -796,30 +838,25 @@ def place_building(state, p, kind, size, cells, name=None, *, bonus_repeats=1):
     player = state.players[p]
     before = cards.icons(player) if state.ruleset == "marine" and kind in ("small_aquarium", "large_aquarium") else None
     building, bonuses = player.zoo.place(kind, size, cells, name=name)
-    if before is not None:
-        with collect_marine_effects(state, p):
-            icons_played(state, p, {"water": 1}, before)
     for hook in reversed(AFTER_BUILD_HOOKS):
+        if hook.__name__ == "_terrain_build_hook":
+            continue
         hook(state, p, building)
-    if kind == "pavilion":
-        if collecting_marine_effects(state, p):
-            player.appeal += 1
-            if state.ledger is not None:
-                state.ledger.append(("gain", p, "appeal", 1, ("build", "pavilion")))
-        else:
+    with collect_marine_effects(state, p):
+        if before is not None:
+            icons_played(state, p, {"water": 1}, before)
+        for hook in reversed(AFTER_BUILD_HOOKS):
+            if hook.__name__ == "_terrain_build_hook":
+                hook(state, p, building)
+        if kind == "pavilion":
             under(state, ("build", "pavilion"), gain, state, p, "appeal", 1)
-        if state.ruleset == "marine" and "276" in player.zoo_cards:
-            marker = ("276", p)
-            paid = state.turn.setdefault("pavilion_x_paid", set())
-            if marker not in paid:
-                paid.add(marker)
-                if collecting_marine_effects(state, p):
-                    player.xtokens = min(T.MAX_XTOKENS, player.xtokens + 1)
-                    if state.ledger is not None:
-                        state.ledger.append(("gain", p, "xtoken", 1, None))
-                else:
+            if state.ruleset == "marine" and "276" in player.zoo_cards:
+                marker = ("276", p)
+                paid = state.turn.setdefault("pavilion_x_paid", set())
+                if marker not in paid:
+                    paid.add(marker)
                     gain(state, p, "xtoken", 1)
-    coverage_rewards(state, p, bonuses, bonus_repeats, added_cells=cells)
+        coverage_rewards(state, p, bonuses, bonus_repeats, added_cells=cells)
     return building
 
 
@@ -877,9 +914,7 @@ SKIP = Option(("skip",), "Skip")
 
 def _upgrade_options(state, frame):
     player = state.players[frame.player]
-    if "placement" in state.map_for(frame.player) and len(player.upgraded) >= (
-        5 if state.map_name_for(frame.player) == "plan11" else 4
-    ):
+    if len(player.upgraded) >= (5 if state.map_name_for(frame.player) == "plan11" else 4):
         return [SKIP]
     return [Option(("upgrade", a), f"Upgrade {a}") for a in T.ACTIONS if a not in player.upgraded] or [SKIP]
 

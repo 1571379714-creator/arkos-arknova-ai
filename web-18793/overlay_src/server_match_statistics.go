@@ -156,10 +156,26 @@ func (s *Server) statistics(w http.ResponseWriter, req *http.Request) {
 		sendError(w, 409, errors.New("统计在正式结算后开放"))
 		return
 	}
+	if normalizedRoomEngine(r.Engine) == "python" {
+		pw := r.pyWorker
+		if pw == nil {
+			pw = s.pyWorker
+		}
+		if pw != nil {
+			if err := r.ensurePyRoomLocked(pw); err != nil {
+				sendError(w, 500, err)
+				return
+			}
+		}
+	}
 	hs := r.History
 	if len(hs) != len(r.Events)+1 {
 		if normalizedRoomEngine(r.Engine) == "python" && s.pyWorker != nil {
-			hs, err = s.pyWorker.RebuildRoom(r.Code, r.Seed, roomSeatNames(r), r.Options, r.Events, r.PythonMergeEffects)
+			if err := r.ensurePyRoomLocked(s.pyWorker); err != nil {
+				sendError(w, 500, err)
+				return
+			}
+			hs = r.History
 		} else {
 			hs, err = rebuildHistory(r.Record, len(r.Events))
 		}
@@ -175,9 +191,10 @@ func (s *Server) statistics(w http.ResponseWriter, req *http.Request) {
 			pw = s.pyWorker
 		}
 		if pw != nil {
+			genBefore := pw.Gen()
 			arkRows, aerr := pw.PythonMatchStatistics(r.Code)
-			if aerr != nil {
-				if _, rerr := pw.RebuildRoom(r.Code, r.Seed, roomSeatNames(r), r.Options, r.Events, r.PythonMergeEffects); rerr == nil {
+			if shouldAutoRebuildAndRetry(pw, genBefore, aerr) {
+				if rerr := r.ensurePyRoomLocked(pw); rerr == nil {
 					arkRows, aerr = pw.PythonMatchStatistics(r.Code)
 				}
 			}

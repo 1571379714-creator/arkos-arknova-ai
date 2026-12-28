@@ -8,7 +8,7 @@ import torch
 
 from .. import engine as G
 from ..state import clone
-from . import endgame, model as M
+from . import model as M
 
 
 class PolicyBot:
@@ -21,12 +21,9 @@ class PolicyBot:
         self.sample = sample
 
     def probabilities(self, state, options):
-        extra = {"lookahead": True} if getattr(self.net, "lookahead", False) else {}
-        ver = getattr(self.encoder, "VERSION", 0)
-        if getattr(self.net, "map_encoder", False) and ver >= 16:
+        extra = {"lookahead": True} if (getattr(self.net, "lookahead", False) and state.n == 2 and not state.setup_only) else {}
+        if getattr(self.net, "map_encoder", False) and getattr(self.encoder, "VERSION", 0) >= 16:
             extra["compact_maps"] = True
-        if ver >= 17:
-            extra["max_seats"] = getattr(self.net, "max_seats", 4)
         batch = M.to_tensors(self.encoder.collate([self.encoder.observe(state, options, **extra)]), self.device)
         with torch.no_grad():
             logits, _, value = self.net(batch)
@@ -48,7 +45,7 @@ def _prior_bonus(prob: float, weight: float = 0.004) -> float:
 
 def _determinize(state, actor: int, rng: random.Random):
     """Clone state and shuffle hidden deck / opponent hidden hand & final cards."""
-    w = clone(state, copy_rng=False)
+    w = clone(state)
     w.log = None
     w.ledger = None
     w.cache_options = True
@@ -60,7 +57,7 @@ def _determinize(state, actor: int, rng: random.Random):
     opp_info = []
     for pl in w.players:
         if pl.idx == actor:
-            opp_info.append((pl.idx, None, 0, None, 0))
+            opp_info.append((pl.idx, None, 0))
             continue
         pub = list(getattr(pl, "public_hand", ()))
         kept, hidden_cnt = [], 0
@@ -71,25 +68,13 @@ def _determinize(state, actor: int, rng: random.Random):
             else:
                 pool.append(c)
                 hidden_cnt += 1
-        kept_stored, stored_hidden = [], 0
-        for c in getattr(pl, "stored_cards", ()):
-            if c in pub:
-                kept_stored.append(c)
-                pub.remove(c)
-            else:
-                pool.append(c)
-                stored_hidden += 1
-        opp_info.append((pl.idx, kept, hidden_cnt, kept_stored, stored_hidden))
-    pool.sort()
+        opp_info.append((pl.idx, kept, hidden_cnt))
     rng.shuffle(pool)
     pos = 0
-    for idx, kept, hidden_cnt, kept_stored, stored_hidden in opp_info:
+    for idx, kept, hidden_cnt in opp_info:
         if kept is not None:
             w.players[idx].hand = kept + pool[pos:pos + hidden_cnt]
             pos += hidden_cnt
-            if kept_stored or stored_hidden:
-                w.players[idx].stored_cards = kept_stored + pool[pos:pos + stored_hidden]
-                pos += stored_hidden
     w.deck = pool[pos:]
 
     fpool = list(w.final_deck)
@@ -100,7 +85,6 @@ def _determinize(state, actor: int, rng: random.Random):
         else:
             fpool.extend(pl.final_cards)
             fcnt.append((pl.idx, len(pl.final_cards)))
-    fpool.sort()
     rng.shuffle(fpool)
     fpos = 0
     for idx, nf in fcnt:
@@ -116,7 +100,7 @@ def _advance_forced(st):
         opts = G.legal_options(st)
         if len(opts) > 1:
             return opts
-        G.step_trusted(st, opts[0])
+        G.step(st, opts[0])
     return []
 
 
@@ -137,7 +121,7 @@ def _select_candidates(state, opts, probs):
     kind = state.stack[-1].kind
     ranked = sorted(range(len(opts)), key=lambda i: -probs[i])
 
-    if kind in ("setup_keep", "action_draft"):
+    if kind == "setup_keep":
         return ranked[:min(16, len(opts))], "setup"
 
     if kind in ("upgrade", "upgrade_or_worker"):
@@ -210,28 +194,13 @@ def _is_major_draw_move(opt) -> bool:
     return bool(k and k[0] in ("act", "xtoken") and len(k) > 1 and k[1] == "cards")
 
 
-def _value_for_actor(val, cur_player: int, actor: int, n_seats: int) -> float:
-    """Convert scalar (2p) or actor-relative seat vector (3-4p) value prediction to `actor`'s perspective."""
-    if isinstance(val, (list, tuple)):
-        return float(val[(cur_player - actor) % n_seats])
-    return (1.0 if cur_player == actor else -1.0) * float(val)
-
-
 class SearchPolicyBot(PolicyBot):
     """Value-gated, determinized batched turn-horizon lookahead with soft ~10s per-move budget."""
 
-    def __init__(self, checkpoint, device="cpu", soft_budget=7.5, seed=20261127, endgame_solver=False,
-                 endgame_only=False, endgame_vp_thresh=-18, endgame_dets=6, endgame_beam_width=3,
-                 endgame_turn_depth=2):
+    def __init__(self, checkpoint, device="cpu", soft_budget=7.5, seed=20261127):
         super().__init__(checkpoint, device=device, sample=False)
         self.soft_budget = float(soft_budget)
         self.rng = random.Random(seed)
-        self.endgame_only = bool(endgame_only)
-        self.endgame_solver = bool(endgame_solver or endgame_only)
-        self.endgame_vp_thresh = int(endgame_vp_thresh)
-        self.endgame_dets = int(endgame_dets)
-        self.endgame_beam_width = int(endgame_beam_width)
-        self.endgame_turn_depth = int(endgame_turn_depth)
         self._use_priv = bool(getattr(self.net, "privileged", False))
         self._use_la = bool(getattr(self.net, "lookahead", False))
         self._use_cmap = bool(getattr(self.net, "map_encoder", False))
@@ -247,27 +216,27 @@ class SearchPolicyBot(PolicyBot):
         if not states:
             return torch.empty(0), [], []
         lps, vals, cnts = [], [], []
-        extra = {"lookahead": True} if self._use_la else {}
-        ver = getattr(self.encoder, "VERSION", 0)
-        if self._use_cmap and ver >= 16:
-            extra["compact_maps"] = True
-        if ver >= 17:
-            extra["max_seats"] = getattr(self.net, "max_seats", 4)
-        use_priv = bool(privileged and self._use_priv)
+        use_cmap = bool(self._use_cmap and getattr(self.encoder, "VERSION", 0) >= 16)
+        use_priv_flag = bool(privileged and self._use_priv)
         for off in range(0, len(states), max_chunk):
             st_c = states[off:off + max_chunk]
             op_c = opts_list[off:off + max_chunk]
-            obs = [self.encoder.observe(st, opts, privileged=use_priv, **extra) for st, opts in zip(st_c, op_c)]
+            obs = [
+                self.encoder.observe(
+                    st,
+                    opts,
+                    lookahead=(self._use_la and st.n == 2 and not st.setup_only),
+                    privileged=(use_priv_flag and st.n == 2 and not st.setup_only),
+                    **({"compact_maps": True} if use_cmap else {}),
+                )
+                for st, opts in zip(st_c, op_c)
+            ]
             batch = M.to_tensors(self.encoder.collate(obs), self.device)
             with torch.inference_mode():
                 logits, owner, values = self.net(batch)
                 logp = M.log_probabilities(logits.float(), owner, len(st_c))
             lps.append(logp.cpu())
-            v_cpu = values.float().cpu()
-            if v_cpu.ndim == 2 and v_cpu.shape[1] > 1:
-                vals.extend(v_cpu.tolist())
-            else:
-                vals.extend(v_cpu.reshape(-1).tolist())
+            vals.extend(values.float().reshape(-1).cpu().tolist())
             cnts.extend(batch["counts"].cpu().tolist())
         return (lps[0] if len(lps) == 1 else torch.cat(lps, dim=0)), vals, cnts
 
@@ -282,15 +251,20 @@ class SearchPolicyBot(PolicyBot):
         if eval_items:
             _, vals, _ = self._eval_batch([x[1] for x in eval_items], [x[2] for x in eval_items], privileged=True)
             for (idx, w, _), v in zip(eval_items, vals):
-                scores_map[idx] = _value_for_actor(v, w.stack[-1].player, actor, w.n)
+                scores_map[idx] = (1.0 if w.stack[-1].player == actor else -1.0) * v
         return scores_map
 
     def _det_best_turn_path(self, state, opts, cand_idx, actor, beam_width=3, max_sub=8):
-        """Find best Turn-1 combo path on a determinized world (zero hidden-info leakage)."""
+        """Find best deterministic Turn-1 combo path; skips only on major (>=2) blind draws."""
         if _is_major_draw_move(opts[cand_idx]):
             return None
         base_hand_n = len(state.players[actor].hand)
-        w0 = _determinize(state, actor, self.rng)
+        w0 = clone(state)
+        w0.log = None
+        w0.ledger = None
+        w0.cache_options = True
+        w0.cached_options = None
+        w0._cached_legal = None
         G.step(w0, opts[cand_idx])
         _advance_forced(w0)
         if len(w0.players[actor].hand) - base_hand_n >= 2:
@@ -397,7 +371,7 @@ class SearchPolicyBot(PolicyBot):
         if leaves:
             _, vals, _ = self._eval_batch([x[1] for x in leaves], [x[2] for x in leaves], privileged=True)
             for (wid, w, _), v in zip(leaves, vals):
-                done_val[wid] = _value_for_actor(v, w.stack[-1].player, actor, w.n)
+                done_val[wid] = (1.0 if w.stack[-1].player == actor else -1.0) * v
 
         q_sums, q_cnts = Counter(), Counter()
         for wid, ci in enumerate(meta):
@@ -448,36 +422,17 @@ class SearchPolicyBot(PolicyBot):
             self.stats["latencies"].append(("fast", time.perf_counter() - t0))
             return p_t, root_val
 
-        use_endgame = bool(
-            getattr(self, "endgame_solver", False)
-            and endgame.is_endgame(state, vp_thresh=getattr(self, "endgame_vp_thresh", -18))
-        )
-        if getattr(self, "endgame_only", False) and not use_endgame:
-            self.stats["modes"]["fast"] += 1
-            self.stats["latencies"].append(("fast", time.perf_counter() - t0))
-            return p_t, root_val
-
         cands, mode = _select_candidates(state, options, probs)
         if mode == "fast" or len(cands) <= 1:
             self.stats["modes"]["fast"] += 1
             self.stats["latencies"].append(("fast", time.perf_counter() - t0))
             return p_t, root_val
 
+        self.stats["modes"][mode] += 1
         actor = state.stack[-1].player
-        deadline = t0 + (self.soft_budget * 1.5 if mode == "setup" else self.soft_budget)
-        active_mode = "endgame" if use_endgame else mode
-        self.stats["modes"][active_mode] += 1
+        deadline = t0 + self.soft_budget
 
-        if use_endgame:
-            q_final = endgame.solve_endgame(
-                self, state, options, probs, cands[:min(10, len(cands))], actor, deadline,
-                determinize_fn=_determinize,
-                dets=getattr(self, "endgame_dets", 6),
-                beam_width=getattr(self, "endgame_beam_width", 3),
-                max_turn_depth=getattr(self, "endgame_turn_depth", 2),
-            )
-            pool = list(q_final.keys())
-        elif mode == "setup":
+        if mode == "setup":
             q1 = self._rollout_eval(state, options, cands, actor, dets=8, ply=3, deadline=deadline)
             top5 = sorted(cands, key=lambda ci: q1[ci] + _prior_bonus(probs[ci]), reverse=True)[:5]
             if time.perf_counter() + 1.5 < deadline:
@@ -516,7 +471,7 @@ class SearchPolicyBot(PolicyBot):
             self.stats["overrides"] += 1
             if probs[greedy_ci] >= 0.90:
                 self.stats["overrides_high_conf"] += 1
-        self.stats["latencies"].append((active_mode, time.perf_counter() - t0))
+        self.stats["latencies"].append((mode, time.perf_counter() - t0))
 
         out_probs = list(probs)
         out_probs[best_ci] = max(out_probs) + 1.0
@@ -529,32 +484,4 @@ class SearchPolicyBot(PolicyBot):
             return options[0]
         p, _ = self.search_probabilities(state, options)
         return options[int(p.argmax())]
-
-
-class EndgameOnlyPolicyBot(SearchPolicyBot):
-    """Greedy neural policy + exact determinized endgame solver in the final 1-2 turns only.
-
-    Validated by N=100 symmetric paired-deal ablation on ema_286M.pt (Map 0 Marine+Draft+Promo):
-    54W-44L-2T (55.0%, ~+35 Elo), paired margin +1.80 +/- 0.58 VP (t=+3.12, p~0.003),
-    overriding only ~3.3 endgame moves/game with zero hidden-info leakage and 4.3x lower latency
-    than full-game SearchPolicyBot (which scored 50W-50L).
-    """
-
-    def __init__(self, checkpoint, device="cpu", soft_budget=1.5, seed=20261127,
-                 endgame_vp_thresh=-18, dets=6, beam_width=3, max_turn_depth=2):
-        super().__init__(
-            checkpoint,
-            device=device,
-            soft_budget=soft_budget,
-            seed=seed,
-            endgame_solver=True,
-            endgame_only=True,
-            endgame_vp_thresh=endgame_vp_thresh,
-            endgame_dets=dets,
-            endgame_beam_width=beam_width,
-            endgame_turn_depth=max_turn_depth,
-        )
-
-
-from .search_v2 import SearchV2Bot, SearchV2Config, U286MSearchBot, UniversalSearchBot, preset_search_v2_config  # noqa: E402,F401
 

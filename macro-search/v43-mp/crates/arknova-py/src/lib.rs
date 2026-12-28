@@ -179,6 +179,7 @@ fn v19_map_descriptors() -> String {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: true,
+            euclid_rel_seat: false,
         }.map_onehot_scalar_offset(),
         "maps": entries,
     })
@@ -273,7 +274,7 @@ pub(crate) struct ParityEnv {
 #[pymethods]
 impl ParityEnv {
     #[new]
-    #[pyo3(signature = (seed=0, use_py_rng=true, map_name="map0", seat_maps=None, n_players=2, ruleset="marine", marine_draft=true, peaceful=false, promo_packs="all"))]
+    #[pyo3(signature = (seed=0, use_py_rng=true, map_name="map0", seat_maps=None, n_players=2, ruleset="marine", marine_draft=true, peaceful=false, promo_packs="all", merge_effect_choices=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         seed: u64,
@@ -285,6 +286,7 @@ impl ParityEnv {
         marine_draft: bool,
         peaceful: bool,
         promo_packs: &str,
+        merge_effect_choices: bool,
     ) -> PyResult<Self> {
         let gd = game_data();
         if !(2..=4).contains(&n_players) {
@@ -320,7 +322,7 @@ impl ParityEnv {
                 sm.push(map_id);
             }
         }
-        let cfg = arknova_core::state::GameConfig::with_seat_maps_slice(
+        let mut cfg = arknova_core::state::GameConfig::with_seat_maps_slice(
             n_players,
             rs,
             marine_draft,
@@ -328,6 +330,7 @@ impl ParityEnv {
             promo_mask,
             &sm,
         );
+        cfg.merge_effect_choices = merge_effect_choices;
         let (state, init_evs) = public_events::capture_public_events_ret(|| {
             engine::new_game_with_config(seed, &cfg, gd, use_py_rng)
         });
@@ -436,16 +439,61 @@ impl ParityEnv {
         }
     }
 
+    fn bring_simultaneous_to_top(&mut self, seat: u8) -> bool {
+        if self.state.over || self.state.stack.is_empty() {
+            return false;
+        }
+        let top_kind = self.state.stack.last().unwrap().kind_str();
+        if !matches!(
+            top_kind,
+            "action_draft" | "setup_keep" | "discard_hand" | "discard_final"
+        ) {
+            return self.state.stack.last().unwrap().player() == seat;
+        }
+        if self.state.stack.last().unwrap().player() == seat {
+            return true;
+        }
+        let mut idx = self.state.stack.len();
+        while idx > 0 {
+            idx -= 1;
+            let f = &self.state.stack[idx];
+            if f.kind_str() != top_kind {
+                break;
+            }
+            if f.player() == seat {
+                let frame = self.state.stack.remove(idx);
+                self.state.stack.push(frame);
+                return true;
+            }
+        }
+        false
+    }
+
     fn determinize(&self, actor: u8, det_seed: u64) -> Self {
         let gd = game_data();
         let mut rng = GameRng::fast(det_seed);
+        let n_p = self.state.n_players() as u8;
+        // RT-74: Never clone opponents' `PublicKnowledgeTracker` into a determinized world!
+        // Only preserve `actor`'s own public knowledge; reset all other seats to fresh trackers.
+        let knowledge = (0..n_p)
+            .map(|s| {
+                if s == actor {
+                    self.knowledge
+                        .get(s as usize)
+                        .cloned()
+                        .unwrap_or_else(|| PublicKnowledgeTracker::new_for_players(s, n_p))
+                } else {
+                    PublicKnowledgeTracker::new_for_players(s, n_p)
+                }
+            })
+            .collect();
         Self {
             state: determinize::determinize(&self.state, actor, &mut rng, gd),
-            knowledge: self.knowledge.clone(),
+            knowledge,
         }
     }
 
-    #[pyo3(signature = (privileged=false, max_seats=2, compact_option_cells=false, omit_option_effects=false, v18_housing=false))]
+    #[pyo3(signature = (privileged=false, max_seats=2, compact_option_cells=false, omit_option_effects=false, v18_housing=false, euclid_rel_seat=false))]
     fn encode_v17<'py>(
         &self,
         py: Python<'py>,
@@ -454,9 +502,15 @@ impl ParityEnv {
         compact_option_cells: bool,
         omit_option_effects: bool,
         v18_housing: bool,
+        euclid_rel_seat: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         if self.state.over {
             return Err(pyo3::exceptions::PyRuntimeError::new_err("game is over"));
+        }
+        if privileged && self.state.n_players() > 2 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "privileged=True is only supported for 2-player games (v17 privileged slots only hold 1 opponent); use privileged=False with V_obs in 3P/4P (RT-84)",
+            ));
         }
         let gd = game_data();
         let opts = engine::legal_options(&self.state, gd);
@@ -466,6 +520,7 @@ impl ParityEnv {
             compact_option_cells,
             omit_option_effects,
             v18_housing,
+            euclid_rel_seat,
         };
         let batch = encode_batch(&[(&self.state, opts.as_slice())], cfg, gd);
         encoded_batch_to_pydict(py, batch)
@@ -473,7 +528,7 @@ impl ParityEnv {
 }
 
 #[pyfunction]
-#[pyo3(signature = (envs, privileged=false, max_seats=2, compact_option_cells=true, omit_option_effects=true))]
+#[pyo3(signature = (envs, privileged=false, max_seats=2, compact_option_cells=true, omit_option_effects=true, euclid_rel_seat=false))]
 fn encode_v17_batch<'py>(
     py: Python<'py>,
     envs: Vec<PyRef<'py, ParityEnv>>,
@@ -481,7 +536,13 @@ fn encode_v17_batch<'py>(
     max_seats: usize,
     compact_option_cells: bool,
     omit_option_effects: bool,
+    euclid_rel_seat: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
+    if privileged && envs.iter().any(|e| e.state.n_players() > 2) {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "privileged=True is only supported for 2-player games (v17 privileged slots only hold 1 opponent); use privileged=False with V_obs in 3P/4P (RT-84)",
+        ));
+    }
     let gd = game_data();
     let cfg = EncodeConfig {
         max_seats,
@@ -489,6 +550,7 @@ fn encode_v17_batch<'py>(
         compact_option_cells,
         omit_option_effects,
         v18_housing: false,
+        euclid_rel_seat,
     };
     let opt_vecs: Vec<_> = envs
         .iter()

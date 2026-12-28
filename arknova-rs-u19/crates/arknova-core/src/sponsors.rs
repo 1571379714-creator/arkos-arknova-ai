@@ -30,10 +30,21 @@ fn terrain_counts(state: &GameState, zoo: &Zoo, terrain: Terrain, data: &GameDat
         Terrain::Plain => bits.plain_mask,
     };
     if state.is_marine() {
-        let uncovered = t_mask & !zoo.occ_mask;
-        let connected = (uncovered & zoo.occ_adj_mask).count_ones() as i32;
-        let total = uncovered.count_ones() as i32;
-        (connected, total - connected)
+        match terrain {
+            Terrain::Water => {
+                let active = (bits.water_mask & !zoo.occ_mask) | zoo.tunnel_water_mask;
+                let connected =
+                    (active & (zoo.occ_adj_mask | zoo.tunnel_water_mask)).count_ones() as i32;
+                let total = active.count_ones() as i32;
+                (connected, total - connected)
+            }
+            _ => {
+                let uncovered = t_mask & !zoo.occ_mask;
+                let connected = (uncovered & zoo.occ_adj_mask).count_ones() as i32;
+                let total = uncovered.count_ones() as i32;
+                (connected, total - connected)
+            }
+        }
     } else {
         // mapinfo.connected_terrain: next_to_building(zoo, c) = any(n in zoo.cell_owner for n in neighbors(c))
         let connected = (t_mask & zoo.occ_adj_mask).count_ones() as i32;
@@ -297,6 +308,20 @@ pub fn run_base_immediate(state: &mut GameState, p: u8, card_id: CardId, data: &
     let icons = state.players[p as usize].icons(data);
     match num {
         201 | 254 => E::gain(state, p, ResourceKind::Card, 1, src, data),
+        203 => {
+            let amt = match state.players[p as usize].universities.len() {
+                0 => 0,
+                1 => 2,
+                2 => 5,
+                _ => 10,
+            };
+            E::gain(state, p, ResourceKind::Money, amt, src, data);
+        }
+        204 => E::gain(state, p, ResourceKind::Money, 2 * (icons[Icon::Science.idx()] as i32), src, data),
+        206 => {
+            let amt = 2 * (state.players[p as usize].projects_supported() as i32);
+            E::gain(state, p, ResourceKind::Appeal, amt, src, data);
+        }
         207 => {
             let distinct = Icon::BASE_ZOO_ICONS
                 .iter()
@@ -312,6 +337,12 @@ pub fn run_base_immediate(state: &mut GameState, p: u8, card_id: CardId, data: &
             E::gain(state, p, ResourceKind::Conservation, half, src, data);
         }
         208 => E::gain(state, p, ResourceKind::Appeal, icons[Icon::Science.idx()] as i32, src, data),
+        209 | 224 | 225 => E::gain(state, p, ResourceKind::XToken, 1, src, data),
+        210 => E::gain(state, p, ResourceKind::Appeal, icons[Icon::Americas.idx()] as i32, src, data),
+        211 => E::gain(state, p, ResourceKind::Appeal, icons[Icon::Europe.idx()] as i32, src, data),
+        212 => E::gain(state, p, ResourceKind::Appeal, icons[Icon::Australia.idx()] as i32, src, data),
+        213 => E::gain(state, p, ResourceKind::Appeal, icons[Icon::Asia.idx()] as i32, src, data),
+        214 => E::gain(state, p, ResourceKind::Appeal, icons[Icon::Africa.idx()] as i32, src, data),
         215 | 218 => {
             for cid in [data.special.c215, data.special.c218] {
                 if state.players[p as usize].has_card(cid) {
@@ -324,6 +355,7 @@ pub fn run_base_immediate(state: &mut GameState, p: u8, card_id: CardId, data: &
             let amt = 2 * ((icons[Icon::Water.idx()] + icons[Icon::Rock.idx()]) as i32);
             E::gain(state, p, ResourceKind::Money, amt, src, data);
         }
+        220 => E::gain(state, p, ResourceKind::Money, 3, src, data),
         222 => {
             let n = (icons[Icon::Science.idx()] as i32).min(3);
             let n_p = state.n_players();
@@ -335,6 +367,30 @@ pub fn run_base_immediate(state: &mut GameState, p: u8, card_id: CardId, data: &
             E::gain(state, p, ResourceKind::Conservation, n, src, data);
         }
         227 => state.push(Frame::WazaKind { player: p }),
+        228 => {
+            let smalls = state.players[p as usize]
+                .zoo_cards
+                .iter()
+                .filter(|&&c| data.card(c).is_small)
+                .count() as i32;
+            E::gain(state, p, ResourceKind::Money, 2 * smalls, src, data);
+        }
+        229 => {
+            let smalls = state.players[p as usize]
+                .zoo_cards
+                .iter()
+                .filter(|&&c| data.card(c).is_small)
+                .count() as i32;
+            E::gain(state, p, ResourceKind::Appeal, smalls, src, data);
+        }
+        230 => {
+            let larges = state.players[p as usize]
+                .zoo_cards
+                .iter()
+                .filter(|&&c| data.card(c).is_large)
+                .count() as i32;
+            E::gain(state, p, ResourceKind::Appeal, 2 * larges, src, data);
+        }
         231 => E::gain(state, p, ResourceKind::Appeal, icons[Icon::Primate.idx()] as i32, src, data),
         232 => E::gain(state, p, ResourceKind::Appeal, icons[Icon::Reptile.idx()] as i32, src, data),
         233 => E::gain(state, p, ResourceKind::Appeal, icons[Icon::Bird.idx()] as i32, src, data),
@@ -1221,7 +1277,10 @@ fn covered_next_to(
         Terrain::Plain => bits.plain_mask,
     };
     let t_mask = if uncovered_only {
-        raw_mask & !zoo.occ_mask
+        match terrain {
+            Terrain::Water => (raw_mask & !zoo.occ_mask) | zoo.tunnel_water_mask,
+            _ => raw_mask & !zoo.occ_mask,
+        }
     } else {
         raw_mask
     };
@@ -1443,10 +1502,10 @@ pub fn score_endgame_card(state: &mut GameState, seat: usize, card_id: CardId, d
         }
     } else {
         match num {
-            // MARINE_ENDGAME (only in Marine Worlds!)
-            203 | 209 if is_marine => d_cons += i32::from(player.universities.len() >= 3),
-            210 if is_marine => d_cons += i32::from(player.zoo.count(BuildingKind::Kiosk) >= 5),
-            211 if is_marine => {
+            // Official Base + Marine sponsor endgames (`sponsor_effects.py:468-485`)
+            203 | 209 => d_cons += i32::from(player.universities.len() >= 3),
+            210 => d_cons += i32::from(player.zoo.count(BuildingKind::Kiosk) >= 5),
+            211 => {
                 let cnt = player
                     .zoo
                     .buildings
@@ -1457,20 +1516,20 @@ pub fn score_endgame_card(state: &mut GameState, seat: usize, card_id: CardId, d
                     .count();
                 d_cons += i32::from(cnt >= 5);
             }
-            214 if is_marine => d_app += player.xtokens,
-            216 | 220 if is_marine => d_cons += i32::from(player.reputation >= 9),
-            217 if is_marine => {
+            214 => d_app += player.xtokens,
+            216 | 220 => d_cons += i32::from(player.reputation >= 9),
+            217 => {
                 d_app += if player.zoo.is_fully_covered(bits) {
                     5
                 } else {
                     0
                 };
             }
-            219 if is_marine => {
+            219 => {
                 let m = icons[Icon::Water.idx()].min(icons[Icon::Rock.idx()]) as i32;
                 d_app += (2 * m).min(6);
             }
-            221 if is_marine => {
+            221 => {
                 let empty_border = bits.plain_mask & bits.border_mask & !player.zoo.occ_mask;
                 d_cons += i32::from(empty_border == 0);
             }
@@ -1529,11 +1588,7 @@ pub fn score_endgame_card(state: &mut GameState, seat: usize, card_id: CardId, d
             258 => d_cons += terrain_counts(state, &player.zoo, Terrain::Water, data).1 / 2,
             259 => d_cons += terrain_counts(state, &player.zoo, Terrain::Rock, data).1 / 2,
             260 => {
-                d_cons += if is_marine {
-                    empty_components_conservation(&player.zoo, data)
-                } else {
-                    ((bits.plain_mask & !player.zoo.occ_mask).count_ones() as i32) / 6
-                };
+                d_cons += empty_components_conservation(&player.zoo, data);
             }
             264 => d_cons += bonus_spaces(&player.zoo, data).1 / 2,
             _ => {}
@@ -1586,10 +1641,8 @@ pub fn donate_apply(state: &mut GameState, option: &ActionKey, data: &GameData) 
 
 pub fn expedition_options(state: &GameState, p: u8, data: &GameData) -> Vec<ActionKey> {
     let mut out = vec![ActionKey::Skip, ActionKey::Dive];
-    let c282 = data.special.c282;
     for &cid in &state.players[p as usize].zoo_cards {
-        // Exact match to `marine_sponsors.py:187`: PERSON_SPONSORS (excludes promo #282!)
-        if data.card(cid).is_person_sponsor && cid != c282 {
+        if data.card(cid).is_person_sponsor {
             out.push(ActionKey::DiscardPerson(cid));
         }
     }
@@ -1627,6 +1680,15 @@ pub fn expedition_apply(state: &mut GameState, option: &ActionKey, data: &GameDa
             let pouched = pl.pop_pouch_cards(cid);
             state.discard.extend_from_slice(&pouched);
             pl.remove_card_token(cid);
+            if !pouched.is_empty() {
+                crate::public_events::emit_if(state.probing_venom, || {
+                    crate::public_events::PublicEvent::PouchRelease {
+                        player: p,
+                        source: cid,
+                        cards: pouched.to_vec(),
+                    }
+                });
+            }
             E::gain(
                 state,
                 p,
@@ -1831,6 +1893,10 @@ pub fn relocate_apply(state: &mut GameState, option: &ActionKey, data: &GameData
     let newly_covered = state.players[p as usize]
         .zoo
         .relocate_buildings(&data.map(mid).bits, &placements);
+    let nb = state.players[p as usize].zoo.buildings.len();
+    for bid in 0..nb {
+        E::apply_outdoor_area(state, p, bid as BldgId, data);
+    }
     E::coverage_rewards(state, p, &[], 1, newly_covered, false, data);
 }
 
@@ -1866,6 +1932,13 @@ pub fn ab_pouch_apply(state: &mut GameState, option: &ActionKey, data: &GameData
         let pos = hand.iter().position(|&c| c == cid).unwrap();
         hand.remove(pos);
         state.players[p as usize].tucked.push(cid);
+        crate::public_events::emit_if(state.probing_venom, || {
+            crate::public_events::PublicEvent::PouchTuck {
+                player: p,
+                source: None,
+                count: 1,
+            }
+        });
         E::gain(
             state,
             p,

@@ -129,6 +129,8 @@ pub struct MacroConfig {
     /// Track #4 (`M4-Free5`, default `-1.0`): optional `prior_weight` override on forced upgrade frames
     /// (`< 0.0` = use `prior_weight * prior_logp.max(-3.5)` floor; `0.0` = strictly prior-free Q ranking).
     pub upgrade_prior_weight: f32,
+    /// RT-75: Stage-boundary hard wall-clock budget in milliseconds (`0` = disabled; NEVER breaks CRN mid-batch!).
+    pub time_budget_ms: u32,
 }
 
 impl Default for MacroConfig {
@@ -189,6 +191,7 @@ impl Default for MacroConfig {
             opp_pikl_eta: 0.0,
             force_expand_all_upgrades: false,
             upgrade_prior_weight: -1.0,
+            time_budget_ms: 0,
         }
     }
 }
@@ -568,6 +571,8 @@ pub struct MacroSearch {
     terminal_leaves: u32,
     total_leaves: u32,
     rollout_steps_sum: u32,
+    search_start: Option<std::time::Instant>,
+    timed_out_stage: u8,
     result: Option<MacroResult>,
 }
 
@@ -629,6 +634,11 @@ impl MacroSearch {
         let root_turns = macro_total_turns(&true_state);
         let root_vp_lead = vp_lead_vs_best_opp(&true_state, actor);
         let root_end_triggered = true_state.end_by.is_some();
+        let search_start = if cfg.time_budget_ms > 0 {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         Self {
             cfg,
             true_state,
@@ -665,8 +675,21 @@ impl MacroSearch {
             terminal_leaves: 0,
             total_leaves: 0,
             rollout_steps_sum: 0,
+            search_start,
+            timed_out_stage: 0,
             result: None,
         }
+    }
+
+    #[inline]
+    fn elapsed_ms(&self) -> u32 {
+        self.search_start
+            .map_or(0, |t| t.elapsed().as_millis().min(u32::MAX as u128) as u32)
+    }
+
+    #[inline]
+    fn budget_exceeded(&self) -> bool {
+        self.cfg.time_budget_ms > 0 && self.elapsed_ms() >= self.cfg.time_budget_ms
     }
 
     pub fn is_done(&self) -> bool {
@@ -804,12 +827,11 @@ impl MacroSearch {
         a1: Option<f32>,
         a2: Option<f32>,
     ) -> f32 {
+        if self.cfg.terminal_anchor_mode >= 1 {
+            return tv;
+        }
         if self.cfg.soft_term_anchor_turns == 0 {
-            return if self.cfg.terminal_anchor_mode >= 1 {
-                tv
-            } else {
-                self.blend_with_anchors(tv, a1, a2)
-            };
+            return self.blend_with_anchors(tv, a1, a2);
         }
         if self.root_end_triggered {
             return tv;
@@ -1779,8 +1801,11 @@ impl MacroSearch {
         }
         self.branches.clear();
 
-        // Optional Stage 1: CRN Sequential Halving
+        // Optional Stage 1: CRN Sequential Halving (Stage-boundary `time_budget_ms` preserves CRN pairing!)
         if self.stage == 0 && self.worlds_spawned < self.total_worlds_target {
+            if self.budget_exceeded() {
+                self.timed_out_stage = 1;
+            } else {
             self.stage = 1;
             let rem_k = self.total_worlds_target - self.worlds_spawned;
             let mut order: Vec<usize> = (0..self.macro_cands.len()).collect();
@@ -1816,10 +1841,14 @@ impl MacroSearch {
             }
             self.spawn_world_batch(rem_k, &kept_order, det_rng, data);
             return;
+            }
         }
 
         // T1-3 Mini-Batched Top-Two Paired-CRN Racing (opt-in; replaces rigid Stage 2/3 when ON!)
-        if self.cfg.top_two_racing && self.macro_cands.len() >= 2 {
+        if self.timed_out_stage == 0 && self.cfg.top_two_racing && self.macro_cands.len() >= 2 {
+            if self.budget_exceeded() {
+                self.timed_out_stage = 2;
+            } else {
             if self.stage < 2 {
                 let max_cnt = self.cand_cnts.iter().copied().max().unwrap_or(0);
                 let mut active: Vec<usize> = (0..self.macro_cands.len())
@@ -1897,7 +1926,8 @@ impl MacroSearch {
                     return;
                 }
             }
-        } else {
+            }
+        } else if self.timed_out_stage == 0 {
             // Gen-3/Gen-4 Stage 2: Adaptive Finals CRN Verification (exact paired Student-t OR scalar margin!)
             if self.stage < 2
                 && self.cfg.verify_extra_worlds > 0
@@ -1982,11 +2012,15 @@ impl MacroSearch {
                     };
 
                     if finalists.len() >= 2 {
-                        self.stage = 2;
-                        self.verified = true;
-                        let extra_k = self.cfg.verify_extra_worlds;
-                        self.spawn_world_batch(extra_k, &finalists, det_rng, data);
-                        return;
+                        if self.budget_exceeded() {
+                            self.timed_out_stage = 2;
+                        } else {
+                            self.stage = 2;
+                            self.verified = true;
+                            let extra_k = self.cfg.verify_extra_worlds;
+                            self.spawn_world_batch(extra_k, &finalists, det_rng, data);
+                            return;
+                        }
                     }
                 }
             }
@@ -2014,10 +2048,14 @@ impl MacroSearch {
                         .find(|&&i| self.macro_cands[i].root_idx != top_root)
                     {
                         if self.paired_crn_t(best, runner_up) < self.cfg.verify_stage3_t_thresh {
-                            self.stage = 3;
-                            let extra3 = self.cfg.verify_stage3_worlds;
-                            self.spawn_world_batch(extra3, &[best, runner_up], det_rng, data);
-                            return;
+                            if self.budget_exceeded() {
+                                self.timed_out_stage = 3;
+                            } else {
+                                self.stage = 3;
+                                let extra3 = self.cfg.verify_stage3_worlds;
+                                self.spawn_world_batch(extra3, &[best, runner_up], det_rng, data);
+                                return;
+                            }
                         }
                     }
                 }
@@ -2842,6 +2880,7 @@ impl MacroH2HRunner {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: spec.v18_housing(),
+            euclid_rel_seat: false,
         };
         CollectedQueue {
             items,
@@ -3206,6 +3245,11 @@ impl SingleMacroRunner {
         if state.over {
             return Err("game is over".to_string());
         }
+        if cfg.use_privileged_value && state.n_players() > 2 {
+            return Err(
+                "privileged=True is only supported for 2-player games (v17 privileged slots only hold 1 opponent); use privileged=False with V_obs in 3P/4P (RT-84)".to_string()
+            );
+        }
         let n_p = state.n_players();
         if !(2..=MAX_PLAYERS).contains(&cfg.max_seats) || cfg.max_seats < n_p {
             return Err(format!(
@@ -3289,6 +3333,7 @@ impl SingleMacroRunner {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: self.v18_housing,
+            euclid_rel_seat: false,
         };
         let batch = self.pool.install(|| encode_batch(&items, enc_cfg, data));
         self.pending = Some((kind, phase));
@@ -3356,6 +3401,7 @@ impl SingleMacroRunner {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: self.v18_housing,
+            euclid_rel_seat: false,
         };
         let opt_arg = if need_opts { opt_bufs } else { None };
         let enc_res = self
@@ -3708,6 +3754,22 @@ mod tests {
                     v18_housing: true,
                     ..MacroConfig::default()
                 };
+                if n_p > 2 && use_priv {
+                    assert!(
+                        SingleMacroRunner::new_with_knowledge(
+                            &st,
+                            Some(&pks[actor as usize]),
+                            mcfg,
+                            777_777,
+                            2,
+                            256,
+                            gd,
+                        )
+                        .is_err(),
+                        "3P/4P privileged=true must be rejected (RT-84)"
+                    );
+                    continue;
+                }
                 let run_one = |state: &GameState| -> MacroResult {
                     let mut runner = SingleMacroRunner::new_with_knowledge(
                         state,
@@ -3772,21 +3834,30 @@ mod tests {
                 skip_p1_thresh: 0.999,
                 frame_scope: 2,
                 expand_turn_macros: 2,
-                use_privileged_value: true,
+                use_privileged_value: n_p == 2,
                 use_public_info_v2: true,
                 max_seats: 4,
                 v18_housing: true,
                 ..MacroConfig::default()
             };
+            if n_p > 2 {
+                let mut bad_mcfg = mcfg;
+                bad_mcfg.use_privileged_value = true;
+                assert!(
+                    SingleMacroRunner::new(&st, bad_mcfg, 555, 2, 256, gd).is_err(),
+                    "3P/4P privileged=true must be rejected by SingleMacroRunner (RT-84)"
+                );
+            }
             let mut r_unp = SingleMacroRunner::new(&st, mcfg, 555, 2, 256, gd).unwrap();
             let mut r_pck = SingleMacroRunner::new(&st, mcfg, 555, 2, 256, gd).unwrap();
 
             let enc_cfg = EncodeConfig {
                 max_seats: 4,
-                privileged: true,
+                privileged: n_p == 2,
                 compact_option_cells: true,
                 omit_option_effects: true,
                 v18_housing: true,
+                euclid_rel_seat: false,
             };
             let bs_cap = 256usize;
             let mut opt_cap = 8usize; // Deliberately tiny to force BufferTooSmall retry!

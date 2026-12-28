@@ -7,9 +7,10 @@ use crate::gumbel::{GumbelConfig, GumbelSearch};
 use arknova_core::data::GameData;
 use arknova_core::engine;
 use arknova_core::ids::{BuildingKind, CardType, MapId};
+use arknova_core::public_history::{PublicHistoryTracker, PublicPreSnap, PUB_HISTORY_DIM};
 use arknova_core::rng::GameRng;
 use arknova_core::state::{ActionKey, GameState};
-use arknova_encode::v17::{encode_batch, EncodeConfig, EncodedBatch};
+use arknova_encode::v17::{encode_batch_v20, EncodeConfig, EncodedBatchV20};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -154,6 +155,8 @@ const MAX_EVAL_DECISIONS: u32 = 2500;
 pub enum AgentSpec {
     Greedy {
         v18_housing: bool,
+        enc_v20: bool,
+        collect_history: bool,
     },
     Gumbel {
         strategic_sims: u32,
@@ -164,7 +167,27 @@ pub enum AgentSpec {
         q_rescale_floor: f32,
         privileged_value: bool,
         v18_housing: bool,
+        enc_v20: bool,
+        collect_history: bool,
     },
+}
+
+impl AgentSpec {
+    #[inline]
+    pub const fn collect_history(self) -> bool {
+        match self {
+            Self::Greedy { collect_history, .. } | Self::Gumbel { collect_history, .. } => {
+                collect_history
+            }
+        }
+    }
+
+    #[inline]
+    pub const fn enc_v20(self) -> bool {
+        match self {
+            Self::Greedy { enc_v20, .. } | Self::Gumbel { enc_v20, .. } => enc_v20,
+        }
+    }
 }
 
 enum SlotMode {
@@ -180,10 +203,29 @@ enum SlotMode {
     Finished,
 }
 
+fn advance_forced_with_history(
+    state: &mut GameState,
+    history: &mut PublicHistoryTracker,
+    data: &GameData,
+) -> Vec<ActionKey> {
+    while !state.over {
+        let opts = engine::legal_options(state, data);
+        if opts.len() > 1 || opts.is_empty() {
+            return opts;
+        }
+        let actor = engine::to_move(state);
+        let snap = PublicPreSnap::capture(state, actor);
+        engine::step_trusted(state, &opts[0], data);
+        history.record_public_action_snap(actor, &snap, &opts[0], state, data);
+    }
+    Vec::new()
+}
+
 struct H2HSlot {
     seed: u64,
     seat_a: u8,
     state: GameState,
+    history: PublicHistoryTracker,
     rng: GameRng,
     decisions: u32,
     last_break_pos: i32,
@@ -221,13 +263,17 @@ impl H2HSlot {
         }
     }
 
-    fn setup_next_decision(&mut self, specs: [AgentSpec; 2], data: &GameData) {
+    fn setup_next_decision(&mut self, specs: [AgentSpec; 2], track_history: bool, data: &GameData) {
         self.update_rhythm();
         if self.decisions >= MAX_EVAL_DECISIONS {
             self.mode = SlotMode::Finished;
             return;
         }
-        let opts = advance_forced(&mut self.state, data);
+        let opts = if track_history {
+            advance_forced_with_history(&mut self.state, &mut self.history, data)
+        } else {
+            advance_forced(&mut self.state, data)
+        };
         self.update_rhythm();
         if self.state.over || opts.is_empty() {
             self.mode = SlotMode::Finished;
@@ -263,8 +309,11 @@ impl H2HSlot {
                     num_worlds: num_worlds.max(1),
                     ..GumbelConfig::default()
                 };
-                let search =
+                let mut search =
                     GumbelSearch::start(&self.state, opts.clone(), cfg, &mut self.rng, data);
+                if track_history {
+                    search.set_root_history(self.history.clone());
+                }
                 self.mode = SlotMode::GumbelWait {
                     model_id,
                     opts,
@@ -278,6 +327,7 @@ impl H2HSlot {
 /// Concurrent batched evaluator for `N` games pitting Model 0 (`seat_a`) against Model 1 (`1 - seat_a`).
 pub struct HeadToHeadRunner {
     specs: [AgentSpec; 2],
+    track_history: bool,
     slots: Vec<H2HSlot>,
     pool: rayon::ThreadPool,
     max_batch_size: usize,
@@ -371,6 +421,7 @@ impl HeadToHeadRunner {
             .build()
             .expect("failed to build h2h rayon pool");
         let specs = [spec_a, spec_b];
+        let track_history = spec_a.collect_history() || spec_b.collect_history();
         let slots: Vec<H2HSlot> = pool.install(|| {
             games
                 .par_iter()
@@ -389,6 +440,7 @@ impl HeadToHeadRunner {
                         seed,
                         seat_a,
                         state,
+                        history: PublicHistoryTracker::new(),
                         rng,
                         decisions: 0,
                         last_break_pos: init_bp,
@@ -396,13 +448,14 @@ impl HeadToHeadRunner {
                         rhythm: [SeatRhythm::default(); 2],
                         mode: SlotMode::Finished,
                     };
-                    sl.setup_next_decision(specs, data);
+                    sl.setup_next_decision(specs, track_history, data);
                     sl
                 })
                 .collect()
         });
         Self {
             specs,
+            track_history,
             slots,
             pool,
             max_batch_size: 256,
@@ -418,8 +471,8 @@ impl HeadToHeadRunner {
             .all(|s| matches!(s.mode, SlotMode::Finished))
     }
 
-    /// Returns `Some((model_id, encoded_batch))` for whichever model currently has the larger queue.
-    pub fn next_batch(&mut self, data: &GameData) -> Option<(u8, EncodedBatch)> {
+    /// Returns `Some((model_id, encoded_batch_v20, optional_pub_history))` for whichever model currently has the larger queue.
+    pub fn next_batch(&mut self, data: &GameData) -> Option<(u8, EncodedBatchV20, Option<Vec<f32>>)> {
         assert!(
             self.pending_model.is_none(),
             "must call submit_evals before next_batch"
@@ -447,13 +500,19 @@ impl HeadToHeadRunner {
             (1u8, q1)
         };
 
-        let (privileged, v18_housing) = match self.specs[model_id as usize] {
-            AgentSpec::Greedy { v18_housing } => (false, v18_housing),
+        let (privileged, v18_housing, enc_v20, collect_history) = match self.specs[model_id as usize] {
+            AgentSpec::Greedy {
+                v18_housing,
+                enc_v20,
+                collect_history,
+            } => (false, v18_housing || enc_v20, enc_v20, collect_history),
             AgentSpec::Gumbel {
                 privileged_value,
                 v18_housing,
+                enc_v20,
+                collect_history,
                 ..
-            } => (privileged_value, v18_housing),
+            } => (privileged_value, v18_housing || enc_v20, enc_v20, collect_history),
         };
         let enc_cfg = EncodeConfig {
             max_seats: 2,
@@ -466,6 +525,8 @@ impl HeadToHeadRunner {
         let cap = self.max_batch_size.max(1);
         let mut items: Vec<(&GameState, &[ActionKey])> =
             Vec::with_capacity(cap.min(chosen.len() * 8));
+        let mut item_histories: Vec<&PublicHistoryTracker> =
+            Vec::with_capacity(cap.min(chosen.len() * 8));
         let mut targets: Vec<(usize, Option<usize>)> =
             Vec::with_capacity(cap.min(chosen.len() * 8));
         let mut counts: Vec<usize> = Vec::with_capacity(cap.min(chosen.len() * 8));
@@ -476,17 +537,19 @@ impl HeadToHeadRunner {
                         break;
                     }
                     items.push((&self.slots[si].state, opts.as_slice()));
+                    item_histories.push(&self.slots[si].history);
                     targets.push((si, None));
                     counts.push(opts.len());
                 }
                 SlotMode::GumbelWait { search, .. } => {
-                    let pe = search.pending_evals();
+                    let pe = search.pending_evals_with_history();
                     debug_assert!(!pe.is_empty(), "gumbel slot must have pending evals");
                     if !items.is_empty() && items.len() + pe.len() > cap {
                         break;
                     }
-                    for (wi, st, opts) in pe {
+                    for (wi, st, opts, opt_hist) in pe {
                         items.push((st, opts));
+                        item_histories.push(opt_hist.unwrap_or(&self.slots[si].history));
                         targets.push((si, Some(wi)));
                         counts.push(opts.len());
                     }
@@ -494,11 +557,22 @@ impl HeadToHeadRunner {
                 SlotMode::Finished => unreachable!(),
             }
         }
-        let batch = self.pool.install(|| encode_batch(&items, enc_cfg, data));
+        let batch = self.pool.install(|| encode_batch_v20(&items, enc_cfg, enc_v20, data));
+        let pub_history = if collect_history {
+            let mut ph = Vec::with_capacity(items.len() * PUB_HISTORY_DIM);
+            for (&(st, _), hist) in items.iter().zip(item_histories.iter()) {
+                let mut row = [0.0f32; PUB_HISTORY_DIM];
+                hist.encode_for_actor(engine::to_move(st), st, &mut row);
+                ph.extend_from_slice(&row);
+            }
+            Some(ph)
+        } else {
+            None
+        };
         self.pending_model = Some(model_id);
         self.pending_targets = targets;
         self.pending_counts = counts;
-        Some((model_id, batch))
+        Some((model_id, batch, pub_history))
     }
 
     pub fn submit_evals(&mut self, logits: &[f32], values: &[f32], data: &GameData) {
@@ -519,6 +593,7 @@ impl HeadToHeadRunner {
         debug_assert_eq!(off, logits.len());
 
         let specs = self.specs;
+        let track_history = self.track_history;
         let mut slot_evals: Vec<Vec<(Option<usize>, usize)>> = vec![Vec::new(); self.slots.len()];
         for (pos, &(si, wi)) in targets.iter().enumerate() {
             slot_evals[si].push((wi, pos));
@@ -541,9 +616,16 @@ impl HeadToHeadRunner {
                             })
                             .unwrap_or(0);
                         let chosen_opt = opts[best].clone();
-                        engine::step_trusted(&mut sl.state, &chosen_opt, data);
+                        if track_history {
+                            let actor = engine::to_move(&sl.state);
+                            let snap = PublicPreSnap::capture(&sl.state, actor);
+                            engine::step_trusted(&mut sl.state, &chosen_opt, data);
+                            sl.history.record_public_action_snap(actor, &snap, &chosen_opt, &sl.state, data);
+                        } else {
+                            engine::step_trusted(&mut sl.state, &chosen_opt, data);
+                        }
                         sl.decisions += 1;
-                        sl.setup_next_decision(specs, data);
+                        sl.setup_next_decision(specs, track_history, data);
                     }
                     SlotMode::GumbelWait { opts, search, .. } => {
                         for &(wi_opt, pos) in &slot_evals[si] {
@@ -555,9 +637,16 @@ impl HeadToHeadRunner {
                         if search.is_done() {
                             let res = search.take_result().expect("done without result");
                             let chosen_opt = opts[res.chosen_idx].clone();
-                            engine::step_trusted(&mut sl.state, &chosen_opt, data);
+                            if track_history {
+                                let actor = engine::to_move(&sl.state);
+                                let snap = PublicPreSnap::capture(&sl.state, actor);
+                                engine::step_trusted(&mut sl.state, &chosen_opt, data);
+                                sl.history.record_public_action_snap(actor, &snap, &chosen_opt, &sl.state, data);
+                            } else {
+                                engine::step_trusted(&mut sl.state, &chosen_opt, data);
+                            }
                             sl.decisions += 1;
-                            sl.setup_next_decision(specs, data);
+                            sl.setup_next_decision(specs, track_history, data);
                         }
                     }
                     SlotMode::Finished => unreachable!(),
@@ -608,7 +697,11 @@ mod tests {
     #[test]
     fn h2h_truncated_sets_flag_and_never_fabricates_winner() {
         let gd = game_data();
-        let spec = AgentSpec::Greedy { v18_housing: false };
+        let spec = AgentSpec::Greedy {
+            v18_housing: false,
+            enc_v20: false,
+            collect_history: false,
+        };
         let mut runner = HeadToHeadRunner::new(&[(777, 0), (778, 1)], spec, spec, 42, 2, false, gd);
         // Force slot 0 to stop unfinished (simulating MAX_EVAL_DECISIONS truncation)
         runner.slots[0].decisions = MAX_EVAL_DECISIONS;
@@ -616,17 +709,17 @@ mod tests {
         // Play slot 1 to natural completion with deterministic pseudo-random logits
         let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
         while !runner.is_done() {
-            let Some((_, batch)) = runner.next_batch(gd) else {
+            let Some((_, batch, _)) = runner.next_batch(gd) else {
                 break;
             };
-            let mut logits = Vec::with_capacity(batch.total_options);
-            for _ in 0..batch.total_options {
+            let mut logits = Vec::with_capacity(batch.base.total_options);
+            for _ in 0..batch.base.total_options {
                 rng ^= rng << 13;
                 rng ^= rng >> 7;
                 rng ^= rng << 17;
                 logits.push(((rng & 0xFFFF) as f32) / 65535.0);
             }
-            let values = vec![0.0f32; batch.batch_size];
+            let values = vec![0.0f32; batch.base.batch_size];
             runner.submit_evals(&logits, &values, gd);
         }
         let res = runner.results(gd);
@@ -657,5 +750,147 @@ mod tests {
                 assert!(s.first_upg_turn >= 1 && s.first_upg_turn <= s.turns.max(1));
             }
         }
+    }
+
+    #[test]
+    fn h2h_mixed_v20_with_history_vs_legacy_v18() {
+        use arknova_encode::vocab as EV;
+        let gd = game_data();
+        let spec_v20 = AgentSpec::Greedy {
+            v18_housing: true,
+            enc_v20: true,
+            collect_history: true,
+        };
+        let spec_v18 = AgentSpec::Greedy {
+            v18_housing: true,
+            enc_v20: false,
+            collect_history: false,
+        };
+        let mut runner = HeadToHeadRunner::new(
+            &[(20269901, 0), (20269901, 1)],
+            spec_v20,
+            spec_v18,
+            777,
+            2,
+            false,
+            gd,
+        );
+        let mut rng: u64 = 0xCAFE_BABE_1234_5678;
+        let mut saw_m0 = false;
+        let mut saw_m1 = false;
+        let mut saw_nonzero_hist = false;
+        let mut saw_nonzero_v20 = false;
+        let mut steps = 0usize;
+        while !runner.is_done() && steps < 400 {
+            let Some((mid, batch, pub_hist)) = runner.next_batch(gd) else {
+                break;
+            };
+            steps += 1;
+            let b = batch.base.batch_size;
+            let m = batch.base.total_options;
+            if mid == 0 {
+                saw_m0 = true;
+                assert!(batch.enc_v20);
+                assert_eq!(batch.base.set_extras.len(), b * EV::N_SET_SLOTS_2P * EV::SET_EXTRA_V20);
+                assert_eq!(batch.base.maps_dyn.len(), b * 2 * EV::N_CELLS * EV::MAP_DYN_V20);
+                assert_eq!(batch.base.option_numbers.len(), m * EV::OPT_NUMBERS_V20);
+                assert_eq!(batch.v20_global.len(), b * EV::V20_GLOBAL_DIM);
+                let ph = pub_hist.as_ref().expect("model 0 must emit pub_history");
+                assert_eq!(ph.len(), b * PUB_HISTORY_DIM);
+                if ph.iter().any(|&x| x != 0.0) {
+                    saw_nonzero_hist = true;
+                }
+                if batch.v20_global.iter().any(|&x| x != 0.0) {
+                    saw_nonzero_v20 = true;
+                }
+            } else {
+                saw_m1 = true;
+                assert!(!batch.enc_v20);
+                assert!(batch.v20_global.is_empty());
+                assert!(pub_hist.is_none());
+                assert_eq!(batch.base.set_extras.len(), b * EV::N_SET_SLOTS_2P * EV::SET_EXTRA_V18);
+                assert_eq!(batch.base.maps_dyn.len(), b * 2 * EV::N_CELLS * EV::CELL_FEATURES_V18);
+                assert_eq!(batch.base.option_numbers.len(), m * EV::OPTION_NUMBERS);
+            }
+            let mut logits = Vec::with_capacity(m);
+            for _ in 0..m {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                logits.push(((rng & 0xFFFF) as f32) / 65535.0);
+            }
+            runner.submit_evals(&logits, &vec![0.0f32; b], gd);
+        }
+        assert!(saw_m0 && saw_m1);
+        assert!(saw_nonzero_hist, "H2H v20 side must populate non-zero pub_history");
+        assert!(saw_nonzero_v20, "H2H v20 side must populate non-zero v20_global");
+    }
+
+    #[test]
+    fn eval_match_gumbel_advances_pub_history_dynamically_in_tree() {
+        let gd = game_data();
+        let spec_gumbel = AgentSpec::Gumbel {
+            strategic_sims: 8,
+            build_sims: 4,
+            sub_sims: 4,
+            num_worlds: 2,
+            c_scale: 0.1,
+            q_rescale_floor: 0.25,
+            privileged_value: false,
+            v18_housing: true,
+            enc_v20: true,
+            collect_history: true,
+        };
+        let spec_greedy = AgentSpec::Greedy {
+            v18_housing: true,
+            enc_v20: false,
+            collect_history: false,
+        };
+        let mut runner = HeadToHeadRunner::new(
+            &[(20269911, 0)],
+            spec_gumbel,
+            spec_greedy,
+            888,
+            1,
+            false,
+            gd,
+        );
+        let mut saw_dynamic_leaf_hist = false;
+        for _ in 0..300 {
+            let Some((mid, batch, pub_hist)) = runner.next_batch(gd) else {
+                break;
+            };
+            if mid == 0 {
+                let ph = pub_hist.as_ref().expect("gumbel v20 must emit pub_history");
+                if let SlotMode::GumbelWait { ref search, .. } = runner.slots[0].mode {
+                    let pe = search.pending_evals_with_history();
+                    for (idx, (_, st, _, opt_h)) in pe.iter().enumerate() {
+                        if let Some(lh) = opt_h {
+                            let mut root_row = [0.0f32; PUB_HISTORY_DIM];
+                            runner.slots[0]
+                                .history
+                                .encode_for_actor(engine::to_move(st), st, &mut root_row);
+                            let mut leaf_row = [0.0f32; PUB_HISTORY_DIM];
+                            lh.encode_for_actor(engine::to_move(st), st, &mut leaf_row);
+                            let batch_row = &ph[idx * PUB_HISTORY_DIM..(idx + 1) * PUB_HISTORY_DIM];
+                            assert_eq!(batch_row, &leaf_row[..]);
+                            if leaf_row != root_row {
+                                saw_dynamic_leaf_hist = true;
+                            }
+                        }
+                    }
+                }
+            }
+            let logits = vec![0.0f32; batch.base.total_options];
+            let values = vec![0.0f32; batch.base.batch_size];
+            runner.submit_evals(&logits, &values, gd);
+            if saw_dynamic_leaf_hist {
+                break;
+            }
+        }
+        assert!(
+            saw_dynamic_leaf_hist,
+            "Gumbel tree leaves in eval_match MUST advance PublicHistoryTracker beyond root history (RT-84)"
+        );
     }
 }

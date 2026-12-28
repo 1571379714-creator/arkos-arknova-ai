@@ -1,6 +1,6 @@
 <script lang="ts">
  import BuildingChoice from './BuildingChoice.svelte';
- import {label as kindLabel} from './types';
+ import {locale,t,labelL,trServer} from './i18n';
 
  type Option={id:number;kind:string;cells:{q:number;r:number}[];limit:number;used:number;capacity:number};
  export let options:Option[]=[];
@@ -31,24 +31,24 @@
  }
 </script>
 
-<section class="capacity-allocation" aria-label={label}>
- <div class="capacity-heading"><strong>{label}</strong><span aria-live="polite">已分配 {required===0?0:total} / {required}</span></div>
+<section class="capacity-allocation" aria-label={trServer(label,$locale)}>
+ <div class="capacity-heading"><strong>{trServer(label,$locale)}</strong><span aria-live="polite">{t($locale,'已分配 ','Allocated ')}{required===0?0:total} / {required}</span></div>
  <div class="capacity-options">
   {#each options as option (option.id)}
    <div class="capacity-option">
-    <BuildingChoice kind={option.kind} cells={option.cells} caption={`${option.id}号 · ${kindLabel(option.kind)}`} disabled/>
-    <div class="capacity-info"><strong>{option.id}号 · {kindLabel(option.kind)}</strong><span>已用 {option.used} / {option.capacity}</span></div>
+    <BuildingChoice kind={option.kind} cells={option.cells} caption={t($locale,`${option.id}号 · ${labelL(option.kind,'zh')}`,`#${option.id} · ${labelL(option.kind,'en')}`)} disabled/>
+    <div class="capacity-info"><strong>{t($locale,`${option.id}号 · ${labelL(option.kind,'zh')}`,`#${option.id} · ${labelL(option.kind,'en')}`)}</strong><span>{t($locale,'已用 ','Used ')}{option.used} / {option.capacity}</span></div>
     {#if required===0}
-     <button type="button" class="zero-choice" class:chosen={zeroSelected===option.id} aria-pressed={zeroSelected===option.id} aria-label={`选择${option.id}号馆零容量位置`} disabled={disabled} on:click={()=>chooseZero(option.id)}>选择0容量位置</button>
+     <button type="button" class="zero-choice" class:chosen={zeroSelected===option.id} aria-pressed={zeroSelected===option.id} aria-label={t($locale,`选择${option.id}号馆零容量位置`,`Select #${option.id} (0 capacity)`)} disabled={disabled} on:click={()=>chooseZero(option.id)}>{t($locale,'选择0容量位置','Select (0 cap)')}</button>
     {:else}
-     <div class="capacity-stepper" aria-label={`${option.id}号馆容量分配`}>
-      <button type="button" aria-label={`${option.id}号馆减少容量`} disabled={disabled||(value[option.id]??0)<=0} on:click={()=>adjust(option.id,-1)}>−</button>
-      <output aria-label={`${option.id}号馆已分配容量`}>{value[option.id]??0}</output>
-      <button type="button" aria-label={`${option.id}号馆增加容量`} disabled={disabled||(value[option.id]??0)>=option.limit||total>=required} on:click={()=>adjust(option.id,1)}>+</button>
+     <div class="capacity-stepper" aria-label={t($locale,`${option.id}号馆容量分配`,`#${option.id} capacity`)}>
+      <button type="button" aria-label={t($locale,`${option.id}号馆减少容量`,`Decrease #${option.id}`)} disabled={disabled||(value[option.id]??0)<=0} on:click={()=>adjust(option.id,-1)}>−</button>
+      <output aria-label={t($locale,`${option.id}号馆已分配容量`,`#${option.id} allocated`)}>{value[option.id]??0}</output>
+      <button type="button" aria-label={t($locale,`${option.id}号馆增加容量`,`Increase #${option.id}`)} disabled={disabled||(value[option.id]??0)>=option.limit||total>=required} on:click={()=>adjust(option.id,1)}>+</button>
      </div>
     {/if}
    </div>
-  {:else}<p class="capacity-empty">没有可分配的特殊馆。</p>{/each}
+  {:else}<p class="capacity-empty">{t($locale,'没有可分配的特殊馆。','No eligible special enclosures.')}</p>{/each}
  </div>
 </section>
 

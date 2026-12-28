@@ -30,13 +30,14 @@ import numpy as np
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str((Path(__file__).resolve().parents[3] / "oracle" / "python-marine-draft")),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/research/python-marine-draft-20261114",
     )
 )
-RS_ROOT = Path(os.environ.get("ARKNOVA_RS_ROOT", "/root/arknova-rs"))
+RS_ROOT = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0, str(ORACLE_ROOT))
 sys.path.insert(0, str(RS_ROOT))
+sys.path.insert(0, str(RS_ROOT / "py_ext"))
 
 import arknova_rs
 from arknova import engine as G

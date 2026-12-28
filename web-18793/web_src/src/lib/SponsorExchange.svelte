@@ -1,16 +1,17 @@
 <script lang="ts">
  import GameIcon from './GameIcon.svelte';
+ import {locale,t} from './i18n';
  export let before=true;export let upgraded=false;export let money=0;export let x=0;export let disabled=false;
  export let onexchange:(choice:string)=>void=()=>{};
- const exchanges=[
-  {id:'xToMoney',from:'x',cost:1,to:'money',gain:5,label:'1枚X换5钱币',ii:false},
-  {id:'moneyToX',from:'money',cost:5,to:'x',gain:1,label:'5钱币换1枚X',ii:false},
-  {id:'xToReputation',from:'x',cost:1,to:'reputation',gain:1,label:'1枚X换1声望',ii:true},
-  {id:'moneyToReputation',from:'money',cost:5,to:'reputation',gain:1,label:'5钱币换1声望',ii:true}
+ $: exchanges=[
+  {id:'xToMoney',from:'x',cost:1,to:'money',gain:5,label:t($locale,'1枚X换5钱币','1 X -> 5 Money'),ii:false},
+  {id:'moneyToX',from:'money',cost:5,to:'x',gain:1,label:t($locale,'5钱币换1枚X','5 Money -> 1 X'),ii:false},
+  {id:'xToReputation',from:'x',cost:1,to:'reputation',gain:1,label:t($locale,'1枚X换1声望','1 X -> 1 Rep'),ii:true},
+  {id:'moneyToReputation',from:'money',cost:5,to:'reputation',gain:1,label:t($locale,'5钱币换1声望','5 Money -> 1 Rep'),ii:true}
  ];
 </script>
 <div class="sponsor-exchange">
- <div class="exchange-heading"><GameIcon kind="sponsors" size={34}/><span><strong>赞助商1 · {before?'行动前':'行动后'}兑换</strong><small>本次执行限一次 · {upgraded?'II':'I'} 面</small></span><b>{before?'①':'③'}</b></div>
+ <div class="exchange-heading"><GameIcon kind="sponsors" size={34}/><span><strong>{t($locale,`赞助商1 · ${before?'行动前':'行动后'}兑换`,`Sponsors 1 · ${before?'Before':'After'} Action Trade`)}</strong><small>{t($locale,`本次执行限一次 · ${upgraded?'II':'I'} 面`,`Once per action · Side ${upgraded?'II':'I'}`)}</small></span><b>{before?'①':'③'}</b></div>
  <div class="exchange-options">
   {#each exchanges.filter(e=>upgraded||!e.ii) as e}
    <button aria-label={e.label} disabled={disabled||(e.from==='x'?x<e.cost:money<e.cost)} on:click={()=>onexchange(e.id)}>
@@ -19,8 +20,8 @@
    </button>
   {/each}
  </div>
- <p>{before?'主行动的强度已经锁定。兑换的钱与声望可用于随后出牌；新X不能回补本次强度。':'主行动的即时收益已经结算，行动卡还未滑动。现在可用刚获得的资源兑换。'}</p>
- <button class="exchange-skip" disabled={disabled} on:click={()=>onexchange('skip')}>{before?'保留兑换，继续主行动':'跳过兑换，完成行动'}</button>
+ <p>{before?t($locale,'主行动的强度已经锁定。兑换的钱与声望可用于随后出牌；新X不能回补本次强度。','Action strength is locked. Gained money/rep can be used now; new X cannot boost this action.'):t($locale,'主行动的即时收益已经结算，行动卡还未滑动。现在可用刚获得的资源兑换。','Immediate rewards settled. You may trade using newly gained resources.')}</p>
+ <button class="exchange-skip" disabled={disabled} on:click={()=>onexchange('skip')}>{before?t($locale,'保留兑换，继续主行动','Defer Trade, Continue Action'):t($locale,'跳过兑换，完成行动','Skip Trade & Finish')}</button>
 </div>
 <style>
  .sponsor-exchange{box-sizing:border-box;width:100%;padding:12px;border:1px solid #789897;border-radius:9px;background:linear-gradient(125deg,#f6f1d9,#e5f1e8);box-shadow:0 3px 8px #243e3918;color:#234b46}

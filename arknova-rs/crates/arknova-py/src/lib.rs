@@ -567,13 +567,25 @@ impl ParityEnv {
         Ok(())
     }
 
-    fn pub_history<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f32>> {
+    #[pyo3(signature = (seat=None))]
+    fn pub_history<'py>(&self, py: Python<'py>, seat: Option<u8>) -> PyResult<Bound<'py, PyArray1<f32>>> {
         let mut h = [0.0f32; PUB_HISTORY_DIM];
         if !self.state.over {
-            let actor = engine::to_move(&self.state);
+            let actor = match seat {
+                Some(s) => {
+                    if (s as usize) >= self.state.n_players() {
+                        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                            "seat={s} out of range for n_players={}",
+                            self.state.n_players()
+                        )));
+                    }
+                    s
+                }
+                None => engine::to_move(&self.state),
+            };
             self.history.encode_for_actor(actor, &self.state, &mut h);
         }
-        PyArray1::from_slice(py, &h)
+        Ok(PyArray1::from_slice(py, &h))
     }
 
     fn snapshot_json(&self) -> String {
@@ -612,14 +624,53 @@ impl ParityEnv {
     fn determinize(&self, actor: u8, det_seed: u64) -> Self {
         let gd = game_data();
         let mut rng = GameRng::fast(det_seed);
+        let st_det = determinize::determinize(&self.state, actor, &mut rng, gd);
+        // RT-74: Never clone opponent private `PublicKnowledgeTracker` into a determinized world!
+        let n_p = self.state.n_players() as u8;
+        let sanitized_knowledge = std::array::from_fn(|s| {
+            if s as u8 == actor {
+                self.knowledge[s].clone()
+            } else {
+                PublicKnowledgeTracker::new_for_players(s as u8, n_p)
+            }
+        });
         Self {
-            state: determinize::determinize(&self.state, actor, &mut rng, gd),
-            knowledge: self.knowledge.clone(),
+            state: st_det,
+            knowledge: sanitized_knowledge,
             history: self.history.clone(),
         }
     }
 
-    #[pyo3(signature = (privileged=false, max_seats=2, compact_option_cells=false, omit_option_effects=false, v18_housing=false))]
+    fn determinize_v2(&self, actor: u8, det_seed: u64) -> Self {
+        let gd = game_data();
+        let mut rng = GameRng::fast(det_seed);
+        let (st_det, _, _) = determinize::constrained_determinize_v2_with_learned_belief_flags(
+            &self.state,
+            actor,
+            &self.knowledge[(actor as usize) % self.knowledge.len()],
+            &mut rng,
+            gd,
+            0.0,
+            None,
+        );
+        // RT-74: Never clone opponent private `PublicKnowledgeTracker` into a determinized world!
+        let n_p = self.state.n_players() as u8;
+        let sanitized_knowledge = std::array::from_fn(|s| {
+            if s as u8 == actor {
+                self.knowledge[s].clone()
+            } else {
+                PublicKnowledgeTracker::new_for_players(s as u8, n_p)
+            }
+        });
+        Self {
+            state: st_det,
+            knowledge: sanitized_knowledge,
+            history: self.history.clone(),
+        }
+    }
+
+    #[pyo3(signature = (privileged=false, max_seats=2, compact_option_cells=false, omit_option_effects=false, v18_housing=false, enc_v20=false, collect_history=false))]
+    #[allow(clippy::too_many_arguments)]
     fn encode_v17<'py>(
         &self,
         py: Python<'py>,
@@ -628,6 +679,8 @@ impl ParityEnv {
         compact_option_cells: bool,
         omit_option_effects: bool,
         v18_housing: bool,
+        enc_v20: bool,
+        collect_history: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         if self.state.over {
             return Err(pyo3::exceptions::PyRuntimeError::new_err("game is over"));
@@ -639,15 +692,29 @@ impl ParityEnv {
             privileged,
             compact_option_cells,
             omit_option_effects,
-            v18_housing,
+            v18_housing: v18_housing || enc_v20,
         };
-        let batch = encode_batch(&[(&self.state, opts.as_slice())], cfg, gd);
-        encoded_batch_to_pydict(py, batch)
+        if enc_v20 || collect_history {
+            let bv20 = arknova_encode::encode_batch_v20(&[(&self.state, opts.as_slice())], cfg, enc_v20, gd);
+            let ph = if collect_history {
+                let actor = engine::to_move(&self.state);
+                let mut h = [0.0f32; arknova_core::public_history::PUB_HISTORY_DIM];
+                self.history.encode_for_actor(actor, &self.state, &mut h);
+                Some(h.to_vec())
+            } else {
+                None
+            };
+            search_bindings::encoded_batch_v20_to_pydict(py, bv20, ph)
+        } else {
+            let batch = encode_batch(&[(&self.state, opts.as_slice())], cfg, gd);
+            encoded_batch_to_pydict(py, batch)
+        }
     }
 }
 
 #[pyfunction]
-#[pyo3(signature = (envs, privileged=false, max_seats=2, compact_option_cells=true, omit_option_effects=true))]
+#[pyo3(signature = (envs, privileged=false, max_seats=2, compact_option_cells=true, omit_option_effects=true, v18_housing=false, enc_v20=false, collect_history=false))]
+#[allow(clippy::too_many_arguments)]
 fn encode_v17_batch<'py>(
     py: Python<'py>,
     envs: Vec<PyRef<'py, ParityEnv>>,
@@ -655,6 +722,9 @@ fn encode_v17_batch<'py>(
     max_seats: usize,
     compact_option_cells: bool,
     omit_option_effects: bool,
+    v18_housing: bool,
+    enc_v20: bool,
+    collect_history: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let gd = game_data();
     let cfg = EncodeConfig {
@@ -662,7 +732,7 @@ fn encode_v17_batch<'py>(
         privileged,
         compact_option_cells,
         omit_option_effects,
-        v18_housing: false,
+        v18_housing: v18_housing || enc_v20,
     };
     let opt_vecs: Vec<_> = envs
         .iter()
@@ -673,8 +743,25 @@ fn encode_v17_batch<'py>(
         .zip(opt_vecs.iter())
         .map(|(e, o)| (&e.state, o.as_slice()))
         .collect();
-    let batch = encode_batch(&pairs, cfg, gd);
-    encoded_batch_to_pydict(py, batch)
+    if enc_v20 || collect_history {
+        let bv20 = arknova_encode::encode_batch_v20(&pairs, cfg, enc_v20, gd);
+        let ph = if collect_history {
+            let mut out = Vec::with_capacity(envs.len() * arknova_core::public_history::PUB_HISTORY_DIM);
+            let mut h = [0.0f32; arknova_core::public_history::PUB_HISTORY_DIM];
+            for e in &envs {
+                let actor = engine::to_move(&e.state);
+                e.history.encode_for_actor(actor, &e.state, &mut h);
+                out.extend_from_slice(&h);
+            }
+            Some(out)
+        } else {
+            None
+        };
+        search_bindings::encoded_batch_v20_to_pydict(py, bv20, ph)
+    } else {
+        let batch = encode_batch(&pairs, cfg, gd);
+        encoded_batch_to_pydict(py, batch)
+    }
 }
 
 /// Phase 1 G5 pure-Rust single-core rollout throughput benchmark.

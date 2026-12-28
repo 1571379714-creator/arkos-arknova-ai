@@ -24,7 +24,7 @@ import numpy as np
 import torch
 
 ORACLE_ROOT = Path(
-    str((Path(__file__).resolve().parents[3] / "oracle" / "python-marine-draft"))
+    "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/research/python-marine-draft-20261114"
 )
 RS_ROOT = Path("/root/arknova-rs")
 if str(ORACLE_ROOT) not in sys.path:

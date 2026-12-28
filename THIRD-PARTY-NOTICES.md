@@ -17,3 +17,11 @@
 ## 海洋世界保护项目插图
 
 海洋世界 133–139 的参考图片来自 [Ludex 卡牌和组件页](https://ludex.dev/ark-nova/cards/)。用户于 2026-11-10 确认本项目获准接入这些插图。原始文件和 SHA-256 记录于 `third-party/marine-project-art.json`。界面取卡图上方的插图区域，卡名、条件和结算继续使用本项目规则数据。
+
+## 双语完整版卡面图片包（`web-wasm/static/card-images/`）
+
+Web UI 的可选「新版图片 / Card Art」模式内置了一套完整的双语（`zh-CN` / `en-US`）WebP 整卡卡面与行动卡图片包（共 707 张：全部 299 张卡牌的中英文版本 + 海洋世界版本覆盖 + 50×2 张行动卡），同时完整保留「原版样式 / Classic」与「自绘 / Vector」切换选项（图片缺失时自动回退原版样式）。
+
+- 英文整卡与行动卡图片、以及海洋世界保护项目 133–139 原图源自开源社区项目 [Next-Ark-Nova-Cards](https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards) 与 [ark-nova-replay-analysis](https://github.com/th1rt3en/ark-nova-replay-analysis)（仅作本地静态资源提供，游玩时不请求上游站点）。
+- 海洋世界保护项目 133–139 的中文版卡面与推广卡 561（水豚 / Capybara）映射由本项目基于上述开源英文卡面与官方中译名本地排版补全；全部卡牌结算规则仍严格以本项目规则引擎数据为准。
+- 《方舟动物园》原版美术与游戏版权归 Feuerland Spiele / Capstone Games 及各语言出版方所有；本图片包仅用于开源学习、规则研究与个人离线复盘，未对其附加任何新的开放素材许可。

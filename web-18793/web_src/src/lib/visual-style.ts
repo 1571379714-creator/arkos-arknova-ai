@@ -1,12 +1,12 @@
 import { get, writable, type Writable } from 'svelte/store';
 
-export type VisualStyle = 'original' | 'reference';
+export type VisualStyle = 'original' | 'reference' | 'image';
 export const VISUAL_STYLE_STORAGE_KEY = 'arknova-visual-style';
 
-const preference = writable<VisualStyle>('reference');
+const preference = writable<VisualStyle>('image');
 let initialized = false;
 const isVisualStyle = (value: unknown): value is VisualStyle =>
- value === 'original' || value === 'reference';
+ value === 'original' || value === 'reference' || value === 'image';
 
 export function setVisualStyle(value: VisualStyle): void {
  if (!isVisualStyle(value)) return;
@@ -21,17 +21,17 @@ export const visualStyle: Writable<VisualStyle> = {
  update: updater => setVisualStyle(updater(get(preference)))
 };
 
-/** Call on mount; server rendering always starts with the original artwork. */
+/** Call on mount; server rendering always starts with the default artwork style. */
 export function initializeVisualStyle(): void {
  if (typeof window === 'undefined' || initialized) return;
  initialized = true;
  try {
   const saved = window.localStorage.getItem(VISUAL_STYLE_STORAGE_KEY);
-  preference.set(isVisualStyle(saved) ? saved : 'reference');
+  preference.set(isVisualStyle(saved) ? saved : 'image');
  } catch { /* Keep the default when storage is unavailable. */ }
  window.addEventListener('storage', event => {
   if (event.key === VISUAL_STYLE_STORAGE_KEY || event.key === null) {
-   preference.set(isVisualStyle(event.newValue) ? event.newValue : 'reference');
+   preference.set(isVisualStyle(event.newValue) ? event.newValue : 'image');
   }
  });
 }

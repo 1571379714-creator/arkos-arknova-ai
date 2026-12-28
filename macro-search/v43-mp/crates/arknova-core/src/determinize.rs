@@ -121,6 +121,17 @@ pub fn determinize(
         });
     }
 
+    // RT-74: Also scrub opponent pending `Frame::AbPick` hidden drawn cards into `zoo_pool`!
+    let mut opp_ab_pick: SmallVec<[(usize, usize); 4]> = SmallVec::new();
+    for (fidx, fr) in w.stack.iter().enumerate() {
+        if let Frame::AbPick { player, cards, .. } = fr {
+            if *player != actor && !cards.is_empty() {
+                zoo_pool.extend_from_slice(cards);
+                opp_ab_pick.push((fidx, cards.len()));
+            }
+        }
+    }
+
     // Canonical sort BEFORE shuffle -> zero order leakage from true hidden state!
     zoo_pool.sort_by_key(|&c| data.lex_rank(c));
     det_rng.shuffle(&mut zoo_pool);
@@ -159,12 +170,19 @@ pub fn determinize(
             pos += 1;
         }
     }
+    for (fidx, n) in opp_ab_pick {
+        if let Frame::AbPick { cards, .. } = &mut w.stack[fidx] {
+            cards.clear();
+            cards.extend_from_slice(&zoo_pool[pos..pos + n]);
+            pos += n;
+        }
+    }
     w.deck.clear();
     w.deck.extend_from_slice(&zoo_pool[pos..]);
 
-    // ---- Zone 5: Hidden final scoring cards (`final_deck`, `final_discard`, opp `final_cards`) ----
+    // ---- Zone 5: Hidden final scoring cards (`final_deck`, `final_discard`, opp `final_cards`, opp `AbResist`) ----
     let mut final_pool: Vec<CardId> =
-        Vec::with_capacity(w.final_deck.len() + w.final_discard.len() + 4);
+        Vec::with_capacity(w.final_deck.len() + w.final_discard.len() + 6);
     final_pool.extend_from_slice(&w.final_deck);
     let fdisc_cnt = w.final_discard.len();
     final_pool.extend_from_slice(&w.final_discard);
@@ -174,6 +192,15 @@ pub fn determinize(
             let n = pl.final_cards.len();
             final_pool.extend_from_slice(&pl.final_cards);
             opp_final_cnts.push((seat, n));
+        }
+    }
+    let mut opp_ab_resist: SmallVec<[(usize, usize); 4]> = SmallVec::new();
+    for (fidx, fr) in w.stack.iter().enumerate() {
+        if let Frame::AbResist { player, cards } = fr {
+            if *player != actor && !cards.is_empty() {
+                final_pool.extend_from_slice(cards);
+                opp_ab_resist.push((fidx, cards.len()));
+            }
         }
     }
     final_pool.sort_by_key(|&c| data.lex_rank(c));
@@ -186,6 +213,13 @@ pub fn determinize(
             .final_cards
             .extend_from_slice(&final_pool[fpos..fpos + n]);
         fpos += n;
+    }
+    for (fidx, n) in opp_ab_resist {
+        if let Frame::AbResist { cards, .. } = &mut w.stack[fidx] {
+            cards.clear();
+            cards.extend_from_slice(&final_pool[fpos..fpos + n]);
+            fpos += n;
+        }
     }
     w.final_discard.clear();
     w.final_discard
@@ -609,6 +643,16 @@ pub fn constrained_determinize_v2_with_belief(
             }
         }
     }
+    // RT-74: Also scrub opponent pending `Frame::AbPick` hidden drawn cards into `zoo_pool`!
+    let mut opp_ab_pick: SmallVec<[(usize, usize); 4]> = SmallVec::new();
+    for (fidx, fr) in w.stack.iter().enumerate() {
+        if let Frame::AbPick { player, cards, .. } = fr {
+            if *player != actor && !cards.is_empty() {
+                zoo_pool.extend_from_slice(cards);
+                opp_ab_pick.push((fidx, cards.len()));
+            }
+        }
+    }
     // Canonical sort -> 100% invariant to true hidden card locations & order!
     zoo_pool.sort_by_key(|&cid| data.lex_rank(cid));
 
@@ -800,6 +844,13 @@ pub fn constrained_determinize_v2_with_belief(
             pos += 1;
         }
     }
+    for (fidx, n) in opp_ab_pick {
+        if let Frame::AbPick { cards, .. } = &mut w.stack[fidx] {
+            cards.clear();
+            cards.extend_from_slice(&zoo_pool[pos..pos + n]);
+            pos += n;
+        }
+    }
     w.deck.clear();
     for slot in deck_slots {
         if let Some(cid) = slot {
@@ -830,11 +881,27 @@ pub fn constrained_determinize_v2_with_belief(
         opp_final_cnts.push((seat, cnt, use_b));
     }
 
-    let mut final_pool: Vec<CardId> = Vec::with_capacity(fdeck_len + fdisc_cnt + total_opp_f);
+    let mut opp_ab_resist: SmallVec<[(usize, usize); 4]> = SmallVec::new();
+    let mut opp_ab_resist_total = 0usize;
+    for (fidx, fr) in w.stack.iter().enumerate() {
+        if let Frame::AbResist { player, cards } = fr {
+            if *player != actor && !cards.is_empty() {
+                opp_ab_resist.push((fidx, cards.len()));
+                opp_ab_resist_total += cards.len();
+            }
+        }
+    }
+    let mut final_pool: Vec<CardId> =
+        Vec::with_capacity(fdeck_len + fdisc_cnt + total_opp_f + opp_ab_resist_total);
     final_pool.extend_from_slice(&w.final_deck);
     final_pool.extend_from_slice(&w.final_discard);
     for &(seat, _, _) in &opp_final_cnts {
         final_pool.extend_from_slice(&w.players[seat].final_cards);
+    }
+    for &(fidx, _) in &opp_ab_resist {
+        if let Frame::AbResist { cards, .. } = &w.stack[fidx] {
+            final_pool.extend_from_slice(cards);
+        }
     }
     final_pool.sort_by_key(|&cid| data.lex_rank(cid));
 
@@ -899,8 +966,16 @@ pub fn constrained_determinize_v2_with_belief(
 
     let rem_fdisc = fdisc_cnt.saturating_sub(pinned_fdisc.len());
     let mut fpos = 0usize;
-    let fill_fdisc = rem_fdisc.min(final_pool.len());
-    pinned_fdisc.extend_from_slice(&final_pool[..fill_fdisc]);
+    for (fidx, n) in opp_ab_resist {
+        let take = n.min(final_pool.len().saturating_sub(fpos));
+        if let Frame::AbResist { cards, .. } = &mut w.stack[fidx] {
+            cards.clear();
+            cards.extend_from_slice(&final_pool[fpos..fpos + take]);
+            fpos += take;
+        }
+    }
+    let fill_fdisc = rem_fdisc.min(final_pool.len().saturating_sub(fpos));
+    pinned_fdisc.extend_from_slice(&final_pool[fpos..fpos + fill_fdisc]);
     fpos += fill_fdisc;
     w.final_discard = pinned_fdisc;
 
@@ -1474,5 +1549,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn determinize_v1_and_v2_scrub_opponent_ab_pick_and_ab_resist() {
+        let data = crate::data::game_data();
+        let cfg = crate::state::GameConfig::default();
+        let mut st = engine::new_game_with_config(20261222, &cfg, data, false);
+        for _ in 0..10 {
+            let opts = engine::legal_options(&st, data);
+            engine::step_trusted(&mut st, &opts[0], data);
+        }
+        assert!(st.deck.len() >= 6 && st.final_deck.len() >= 4);
+        let pick_a = vec![st.deck.pop().unwrap(), st.deck.pop().unwrap()];
+        let resist_a: SmallVec<[CardId; 2]> =
+            SmallVec::from_slice(&[st.final_deck.pop().unwrap(), st.final_deck.pop().unwrap()]);
+        st.stack.push(Frame::AbPick {
+            player: 1,
+            cards: pick_a,
+            count: 1,
+        });
+        st.stack.push(Frame::AbResist {
+            player: 1,
+            cards: resist_a,
+        });
+
+        let mut st_alt = st.clone();
+        if let Some(Frame::AbPick { cards, .. }) =
+            st_alt.stack.iter_mut().find(|f| matches!(f, Frame::AbPick { .. }))
+        {
+            std::mem::swap(&mut cards[0], &mut st_alt.deck[0]);
+            std::mem::swap(&mut cards[1], &mut st_alt.deck[1]);
+        }
+        if let Some(Frame::AbResist { cards, .. }) =
+            st_alt.stack.iter_mut().find(|f| matches!(f, Frame::AbResist { .. }))
+        {
+            std::mem::swap(&mut cards[0], &mut st_alt.final_deck[0]);
+            std::mem::swap(&mut cards[1], &mut st_alt.final_deck[1]);
+        }
+
+        let mut r1 = GameRng::fast(999111);
+        let mut r2 = GameRng::fast(999111);
+        let w1 = determinize(&st, 0, &mut r1, data);
+        let w2 = determinize(&st_alt, 0, &mut r2, data);
+        assert_eq!(format!("{:?}", w1.stack), format!("{:?}", w2.stack), "v1 determinize leaked AbPick/AbResist");
+        assert_eq!(w1.deck, w2.deck);
+        assert_eq!(w1.final_deck, w2.final_deck);
+
+        let pk = PublicKnowledgeTracker::new_for_players(0, 2);
+        let mut r3 = GameRng::fast(999222);
+        let mut r4 = GameRng::fast(999222);
+        let v1 = constrained_determinize_v2_with_belief(&st, 0, &pk, &mut r3, data, 0.0);
+        let v2 = constrained_determinize_v2_with_belief(&st_alt, 0, &pk, &mut r4, data, 0.0);
+        assert_eq!(format!("{:?}", v1.stack), format!("{:?}", v2.stack), "v2 determinize leaked AbPick/AbResist");
+        assert_eq!(v1.deck, v2.deck);
+        assert_eq!(v1.final_deck, v2.final_deck);
     }
 }

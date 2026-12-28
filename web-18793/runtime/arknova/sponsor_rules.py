@@ -181,15 +181,11 @@ def _diversity_immediate(state, p):
 
 
 def _archaeologist(state, p, building):
-    """Each border-space placement bonus covered by the building is gained once more."""
+    """Each border-space placement bonus covered by the building lets you copy an uncovered placement bonus."""
     player = state.players[p]
     if "placement" in state.map_for(p) or not has(player, ARCHAEOLOGIST):
         return
-    mapdef = player.zoo.mapdef
-    for c in sorted(building.cells):
-        bonus = mapdef.cells[c].bonus
-        if bonus and mapdef.is_border(c):
-            E.apply_effects(state, p, T.PLACEMENT_BONUS[bonus])
+    queue_uncovered_bonus(state, p, sorted(building.cells))
 
 
 if _archaeologist not in E.AFTER_BUILD_HOOKS:
@@ -227,7 +223,11 @@ def _apply_archaeologist(state, frame, option):
     p = frame.player
     cell = option.key[1][0]
     bonus = state.players[p].zoo.mapdef.cells[cell].bonus
-    E.apply_map_rewards(state, p, state.map_for(p)["placement"][bonus])
+    board = state.map_for(p)
+    if "placement" in board:
+        E.apply_map_rewards(state, p, board["placement"][bonus])
+    else:
+        E.apply_effects(state, p, T.PLACEMENT_BONUS[bonus])
 
 
 register_auto("archaeologist", _open_archaeologist)

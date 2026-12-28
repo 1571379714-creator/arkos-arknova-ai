@@ -1,13 +1,13 @@
 """Persistent WSL2 ROCm GPU / Pure-CPU MacroSearch v4.3 / v4.3-MP worker for Arkos 1.9 Universal 600M.
 
-Serves all non-Arkos-1.8 rooms across 2P / 3P / 4P x Base / Marine Worlds x Draft / NoDraft
-x Standard / Peaceful x Promo x all 25 maps using isolated `/root/arknova-rs-u19-v43/pylibs`,
-aligned with the exact 5-tier search ladder used by Arkos 1.8:
+Serves all non-Arkos-2.0 rooms across 2P / 3P / 4P x Base / Marine Worlds x Draft / NoDraft
+x Standard / Peaceful x Promo x all 25 maps using the repository's `macro-search/v43-mp/pylibs` extension,
+with a 5-tier compute ladder (2P uses multi-ply MacroSearch v4.3; 3P/4P uses 1-ply v4.3-MP):
   - low (fast/none):            0-sim Arkos 1.9 Universal 600M policy + calibrated zero-leak V_obs
-  - medium (macrofast/light):   MacroSearch v4.3 / v4.3-MP macrofast (shallow lookahead, CPU-usable)
-  - high (macropro/standard):   MacroSearch v4.3 / v4.3-MP macropro (full scope + TD8, no Student-t verify)
-  - max (studentT_v64):         MacroSearch v4.3 / v4.3-MP studentT_v64 (full + Stage-2 Student-t verify)
-  - ultra (Gen4_Titan/deep):    MacroSearch v4.3 / v4.3-MP Gen4_Titan (locked Gate-U19-3 v4.3 / v4.3-MP)
+  - medium (macrofast/light):   MacroSearch v4.3 / v4.3-MP Shallow (shallow lookahead, CPU-usable)
+  - high (macropro/standard):   MacroSearch v4.3 / v4.3-MP Standard (full scope + TD8, no Student-t verify)
+  - max (studentT_v64):         MacroSearch v4.3 / v4.3-MP Verify (full + Stage-2 Student-t verify)
+  - ultra (deep/v43):           MacroSearch v4.3 / v4.3-MP Deep (full + Stage-2/Stage-3 Student-t verify; 3P/4P is 1-ply)
 
 Supports two ops on one shared GPU/CPU model:
   1. `macro_choose`: Incremental `ParityEnv` + `PublicKnowledgeTracker` + zero-copy `PinnedStagingBuffer`
@@ -23,10 +23,13 @@ import argparse
 import base64
 from collections import OrderedDict
 import json
+import math
 import os
 import pickle
+import random
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -86,11 +89,13 @@ _U19_V43_COMMON: dict[str, Any] = {
     "traj_val_weight2": 0.0,
     "verify_t_thresh": 2.2,
     "verify_stage3_t_thresh": 1.9,
-    # Locked MacroSearch v4.3 / v4.3-MP upgrades:
-    "terminal_anchor_mode": 1,
+    # RT-74: Empirically locked Clean-E3 defaults (`tam=0, soft=2`, `dynamic_score_center=False`
+    # until u19 exposes per-leaf root_vp_lead). Replaces untested `tam=1, soft=0`.
+    "terminal_anchor_mode": 0,
     "soft_term_anchor_turns": 2,
-    "dynamic_score_center": True,
+    "dynamic_score_center": False,
     "score_center_scale": 20.0,
+    "time_budget_ms": 0,
     "use_public_info_v2": True,
     "use_packed_obs": True,
     # Explicitly keep eliminated options OFF:
@@ -181,48 +186,39 @@ _PRESET_ALIASES = {
     "low": "low",
     "fast": "low",
     "none": "low",
+    "greedy": "low",
     "medium": "medium",
     "light": "medium",
     "macrofast": "medium",
     "high": "high",
     "standard": "high",
     "macropro": "high",
+    "v43_fast": "high",
     "max": "max",
     "studentt_v64": "max",
+    "v43_pro": "max",
     "ultra": "ultra",
     "gen4_titan": "ultra",
     "deep": "ultra",
+    "v43_titan": "ultra",
+    "titan": "ultra",
     "v43": "ultra",
 }
 
 
 def _default_research_roots() -> tuple[Path, Path, Path]:
     here = Path(__file__).resolve()
+    # RT-19: Default to the exact same runtime `arknova` package as py_room_worker.py
+    # so pickle.loads() never crosses diverged engine forks.
+    runtime_root = here.parents[1]
     repo_root = here.parents[3]
-    env_oracle = os.environ.get("ARKNOVA_ORACLE_ROOT")
-    if env_oracle:
-        oracle = Path(env_oracle).expanduser().resolve()
-    elif (repo_root / "oracle" / "python-marine-draft").is_dir():
-        oracle = repo_root / "oracle" / "python-marine-draft"
-    else:
-        oracle = here.parents[4] / "research" / "python-marine-draft-20261114"
-    env_rs = os.environ.get("ARKNOVA_RS_U19_V43_ROOT") or os.environ.get("ARKOS_RS_V19_REPO")
-    if env_rs:
-        rs_repo = Path(env_rs).expanduser().resolve()
-    elif (repo_root / "macro-search" / "v43-mp").is_dir():
-        rs_repo = repo_root / "macro-search" / "v43-mp"
-    else:
-        rs_repo = Path("/root/arknova-rs-u19-v43")
-    env_pkg = os.environ.get("ARKNOVA_RS_U19_V43_PKG") or os.environ.get("ARKOS_RS_V19_PKG") or os.environ.get("ARKOS_RS_PKG")
-    if env_pkg:
-        rs_pkg = Path(env_pkg).expanduser().resolve()
-    elif (rs_repo / "pylibs").is_dir():
-        rs_pkg = rs_repo / "pylibs"
-    elif (rs_repo / "py_pkg").is_dir():
-        rs_pkg = rs_repo / "py_pkg"
-    else:
-        rs_pkg = rs_repo / "pylibs"
-    return oracle, rs_repo, rs_pkg
+    rs_repo = Path(
+        os.environ.get("ARKNOVA_RS_U19_V43_ROOT")
+        or os.environ.get("ARKOS_RS_V19_REPO")
+        or str(repo_root / "macro-search" / "v43-mp")
+    )
+    rs_pkg = Path(os.environ.get("ARKNOVA_RS_U19_V43_PKG", str(rs_repo / "pylibs")))
+    return runtime_root, rs_repo, rs_pkg
 
 
 def _norm_key(k_json: str) -> str:
@@ -242,10 +238,15 @@ def _blend_leaf_value(vw: torch.Tensor, vm: torch.Tensor) -> torch.Tensor:
     return 0.85 * vw.float().clamp(-1.0, 1.0) + 0.15 * torch.tanh(vm.float() / 20.0)
 
 
-def _build_spec(preset: str, n_players: int, *, use_packed: bool) -> dict[str, Any]:
+def _build_spec(preset: str, n_players: int, *, use_packed: bool, is_cuda: bool = False) -> dict[str, Any]:
     spec = dict(U19_MACRO_PRESETS[preset])
     spec["use_packed_obs"] = bool(use_packed)
+    # RT-74 / RT-75: Enforce interactive wall-clock cap on `high` preset (2.5s GPU / 6.0s CPU).
+    spec["time_budget_ms"] = (2500 if is_cuda else 6000) if preset == "high" else 0
     if int(n_players) >= 3:
+        # RT-84: 3P/4P strictly disallow `privileged=True` (v17 privileged slots only fit 1 opponent);
+        # use calibrated Pure-MC `V_obs` leaves (`privileged=False`, `obs_only=True`).
+        spec["privileged"] = False
         spec["opp_reply_cands"] = 0
         spec["opp_pikl_eta"] = 0.0
         spec["me_next_cands"] = 0
@@ -344,11 +345,269 @@ def observe_v18_universal(
     return obs
 
 
+def _scrub_for_perspective(state: Any, you: int, det_seed: int, state_mod: Any) -> Any:
+    """RT-74 Zero-leak determinization from `you`'s perspective: preserves `you`'s real private cards
+    and all publicly known cards, and deterministically resamples ALL hidden zones:
+      1) Opponents' non-public `hand` cards + `deck` + `tucked` + `marine_pouches` + opponent `ab_pick` stack cards
+      2) Unrevealed 6 `display` cards when `display_hidden` (Marine Worlds `action_draft`/`setup_keep`)
+      3) Opponents' Map 10 `stored_cards` (non-public hidden storage)
+      4) Opponents' `final_cards` + `final_deck` + `final_discard` + opponent `ab_resist` stack cards
+      5) Opponents' `action_draft` private `packets` / `kept` / `required` / `final` / `pool`
+      6) Re-seeds `sc.rng` from `det_seed` so the real match's RNG state never leaks.
+    Preserves `state.stack` frame structure intact so `display_hidden` & mid-turn frames are NEVER clobbered!"""
+    sc = state_mod.clone(state)
+    rng = random.Random(det_seed)
+    n_p = int(sc.n)
+
+    # 1, 2 & 3. Hidden zoo deck + unrevealed display + opponents' hidden hand/stored/tucked/marine_pouches/ab_pick
+    top_kind = sc.stack[-1].kind if sc.stack else ""
+    display_hidden = (sc.ruleset == "marine" and top_kind in ("action_draft", "setup_keep"))
+    unknown_zoo: list[str] = list(sc.deck)
+    disp_slots: list[int] = []
+    if display_hidden:
+        for d_i, d_card in enumerate(sc.display):
+            if d_card is not None:
+                unknown_zoo.append(d_card)
+                disp_slots.append(d_i)
+    opp_hidden_counts: dict[int, tuple[list[str], int]] = {}
+    opp_stored_counts: dict[int, int] = {}
+    opp_tucked_counts: dict[int, int] = {}
+    opp_pouch_shapes: dict[int, list[tuple[Any, int]]] = {}
+    opp_ab_pick_frames: list[tuple[int, int]] = []
+    for s in range(n_p):
+        if s == you:
+            continue
+        pl = sc.players[s]
+        pub_set = set(getattr(pl, "public_hand", ()) or ())
+        kept_pub = [c for c in pl.hand if c in pub_set]
+        hidden = [c for c in pl.hand if c not in pub_set]
+        unknown_zoo.extend(hidden)
+        opp_hidden_counts[s] = (kept_pub, len(hidden))
+        stored = list(getattr(pl, "stored_cards", ()) or ())
+        if stored:
+            unknown_zoo.extend(stored)
+            opp_stored_counts[s] = len(stored)
+        tucked = list(getattr(pl, "tucked", ()) or ())
+        if tucked:
+            unknown_zoo.extend(tucked)
+            opp_tucked_counts[s] = len(tucked)
+        pouches = getattr(pl, "marine_pouches", None)
+        if isinstance(pouches, dict) and pouches:
+            shape: list[tuple[Any, int]] = []
+            for p_host in sorted(pouches.keys(), key=str):
+                p_cards = list(pouches[p_host] or ())
+                if p_cards:
+                    unknown_zoo.extend(p_cards)
+                    shape.append((p_host, len(p_cards)))
+            if shape:
+                opp_pouch_shapes[s] = shape
+    for fr_idx, fr in enumerate(sc.stack):
+        if int(getattr(fr, "player", -1)) != you and getattr(fr, "kind", "") == "ab_pick":
+            fr_data = getattr(fr, "data", None)
+            if isinstance(fr_data, dict):
+                fr_cards = list(fr_data.get("cards") or ())
+                if fr_cards:
+                    unknown_zoo.extend(fr_cards)
+                    opp_ab_pick_frames.append((fr_idx, len(fr_cards)))
+    unknown_zoo.sort()
+    rng.shuffle(unknown_zoo)
+    pos = 0
+    if display_hidden:
+        for d_i in disp_slots:
+            sc.display[d_i] = unknown_zoo[pos]
+            pos += 1
+    for s, (kept_pub, n_hid) in opp_hidden_counts.items():
+        dealt = unknown_zoo[pos : pos + n_hid]
+        pos += n_hid
+        sc.players[s].hand = kept_pub + dealt
+    for s, n_st in opp_stored_counts.items():
+        sc.players[s].stored_cards = unknown_zoo[pos : pos + n_st]
+        pos += n_st
+    for s, n_tk in opp_tucked_counts.items():
+        sc.players[s].tucked = unknown_zoo[pos : pos + n_tk]
+        pos += n_tk
+    for s, shape in opp_pouch_shapes.items():
+        new_pouches = dict(sc.players[s].marine_pouches)
+        for p_host, n_pc in shape:
+            new_pouches[p_host] = unknown_zoo[pos : pos + n_pc]
+            pos += n_pc
+        sc.players[s].marine_pouches = new_pouches
+    for fr_idx, n_fc in opp_ab_pick_frames:
+        sc.stack[fr_idx].data["cards"] = unknown_zoo[pos : pos + n_fc]
+        pos += n_fc
+    sc.deck = unknown_zoo[pos:]
+
+    # 4. Hidden final scoring cards (opponents' final_cards + final_deck + final_discard + opponent ab_resist!)
+    rng_f = random.Random(det_seed ^ 0x9E3779B97F4A7C15)
+    unknown_fin: list[str] = list(sc.final_deck)
+    n_fin_disc = len(getattr(sc, "final_discard", ()) or ())
+    if n_fin_disc > 0:
+        unknown_fin.extend(sc.final_discard)
+    opp_fin_counts: dict[int, int] = {}
+    opp_ab_resist_frames: list[tuple[int, int]] = []
+    for s in range(n_p):
+        if s == you:
+            continue
+        pl = sc.players[s]
+        unknown_fin.extend(pl.final_cards)
+        opp_fin_counts[s] = len(pl.final_cards)
+    for fr_idx, fr in enumerate(sc.stack):
+        if int(getattr(fr, "player", -1)) != you and getattr(fr, "kind", "") == "ab_resist":
+            fr_data = getattr(fr, "data", None)
+            if isinstance(fr_data, dict):
+                fr_cards = list(fr_data.get("cards") or ())
+                if fr_cards:
+                    unknown_fin.extend(fr_cards)
+                    opp_ab_resist_frames.append((fr_idx, len(fr_cards)))
+    unknown_fin.sort()
+    rng_f.shuffle(unknown_fin)
+    fpos = 0
+    for s, n_f in opp_fin_counts.items():
+        sc.players[s].final_cards = unknown_fin[fpos : fpos + n_f]
+        fpos += n_f
+    for fr_idx, n_fr in opp_ab_resist_frames:
+        sc.stack[fr_idx].data["cards"] = unknown_fin[fpos : fpos + n_fr]
+        fpos += n_fr
+    if n_fin_disc > 0:
+        sc.final_discard = unknown_fin[fpos : fpos + n_fin_disc]
+        fpos += n_fin_disc
+    sc.final_deck = unknown_fin[fpos:]
+
+    # 5. Opponents' private Marine Worlds action_draft packets / kept / required / final / pool
+    ad = getattr(sc, "action_draft", None)
+    if isinstance(ad, dict):
+        rng_ad = random.Random(det_seed ^ 0xBF58476D1CE4E5B9)
+        ad_pool: list[str] = list(ad.get("pool") or ())
+        pkt_lens: dict[int, int] = {}
+        kept_lens: dict[int, int] = {}
+        req_present: dict[int, bool] = {}
+        fin_lens: dict[int, int] = {}
+        pkts = ad.get("packets") or []
+        kepts = ad.get("kept") or []
+        reqs = ad.get("required") or []
+        fins = ad.get("final") or []
+        for s in range(n_p):
+            if s == you:
+                continue
+            if s < len(pkts) and pkts[s]:
+                ad_pool.extend(pkts[s])
+                pkt_lens[s] = len(pkts[s])
+            if s < len(kepts) and kepts[s]:
+                ad_pool.extend(kepts[s])
+                kept_lens[s] = len(kepts[s])
+            if s < len(reqs) and reqs[s]:
+                ad_pool.append(reqs[s])
+                req_present[s] = True
+            if s < len(fins) and fins[s]:
+                ad_pool.extend(fins[s])
+                fin_lens[s] = len(fins[s])
+        ad_pool.sort()
+        rng_ad.shuffle(ad_pool)
+        apos = 0
+        for s, ln in pkt_lens.items():
+            pkts[s] = ad_pool[apos : apos + ln]
+            apos += ln
+        for s, ln in kept_lens.items():
+            kepts[s] = ad_pool[apos : apos + ln]
+            apos += ln
+        for s, has_req in req_present.items():
+            if has_req and apos < len(ad_pool):
+                reqs[s] = ad_pool[apos]
+                apos += 1
+        for s, ln in fin_lens.items():
+            fins[s] = ad_pool[apos : apos + ln]
+            apos += ln
+        if "pool" in ad:
+            ad["pool"] = ad_pool[apos:]
+
+    # 6. Reseed state RNG from `det_seed` so future draws/shuffles never leak real-match RNG state.
+    if hasattr(sc, "rng"):
+        sc.rng = random.Random(det_seed ^ 0xD1B54A32D192ED03)
+    return sc
+
+
+def _u19_rank_summary(val: float, n_players: int) -> tuple[float, float, float]:
+    """Exact k-way elimination piecewise-linear anchor mapping Zero-Sum Hybrid Rank -> (p1, exp_rank, slot_min)."""
+    n = max(2, int(n_players))
+    if n == 2:
+        v = max(-1.0, min(1.0, float(val)))
+        p1 = 0.5 * (v + 1.0)
+        return (p1, 2.0 - p1, -1.0)
+    if n == 3:
+        s_min = -0.7
+        v = max(s_min, min(1.0, float(val)))
+        p1 = (v + 0.7) / 2.1 if v <= 0.35 else (v + 0.3) / 1.3
+        if v <= 0.0:
+            er = 2.0 - (v / 0.7)
+        elif v <= 0.35:
+            er = 2.0 - 0.5 * (v / 0.35)
+        else:
+            er = 1.5 - 0.5 * ((v - 0.35) / 0.65)
+        return (max(0.0, min(1.0, p1)), max(1.0, min(3.0, er)), s_min)
+    s_min = -0.6
+    v = max(s_min, min(1.0, float(val)))
+    t2 = 7.0 / 15.0
+    if v <= 0.2:
+        p1 = (v + 0.6) / 2.4
+    elif v <= t2:
+        p1 = (1.0 / 3.0) + (v - 0.2) * (5.0 / 8.0)
+    else:
+        p1 = (v + 1.0 / 15.0) / (16.0 / 15.0)
+    if v <= 0.0:
+        er = 2.5 - 1.5 * (v / 0.6)
+    elif v <= 0.2:
+        er = 2.5 - 0.5 * (v / 0.2)
+    elif v <= t2:
+        er = 2.0 - 0.5 * ((v - 0.2) / (t2 - 0.2))
+    else:
+        er = 1.5 - 0.5 * ((v - t2) / (1.0 - t2))
+    return (max(0.0, min(1.0, p1)), max(1.0, min(4.0, er)), s_min)
+
+
+def _terminal_hybrid_rank(st: Any, seat: int) -> tuple[float, float, float]:
+    """Exact terminal Zero-Sum Hybrid Rank value, winrate, and rank for finished game `st`."""
+    n_p = int(st.n)
+    slots = (
+        [1.0, -1.0]
+        if n_p == 2
+        else ([1.0, -0.3, -0.7] if n_p == 3 else [1.0, -1.0 / 15.0, -5.0 / 15.0, -9.0 / 15.0])
+    )
+    scores = list(getattr(st, "scores", None) or [0] * n_p)
+    projs = [int(getattr(pl, "projects_supported", 0)) for pl in st.players]
+    keys = [(int(scores[i]), int(projs[i])) for i in range(n_p)]
+    my_k = keys[seat]
+    better = sum(1 for k in keys if k > my_k)
+    tied = sum(1 for k in keys if k == my_k)
+    val = sum(slots[better : better + tied]) / float(max(1, tied))
+    winrate = (1.0 / float(tied)) if better == 0 else 0.0
+    exp_rank = float(better) + 0.5 * float(tied + 1)
+    return float(val), float(winrate), float(exp_rank)
+
+
+def _bring_simultaneous_seat_py(st: Any, seat: int) -> bool:
+    """Mirror Rust `bring_simultaneous_to_top` on a Python State clone without clobbering frame kind."""
+    if st.over or not st.stack:
+        return False
+    top_kind = st.stack[-1].kind
+    if top_kind not in ("action_draft", "setup_keep", "discard_hand", "discard_final"):
+        return int(st.stack[-1].player) == int(seat)
+    if int(st.stack[-1].player) == int(seat):
+        return True
+    idx = len(st.stack) - 1
+    while idx >= 0 and st.stack[idx].kind == top_kind:
+        if int(st.stack[idx].player) == int(seat):
+            fr = st.stack.pop(idx)
+            st.stack.append(fr)
+            return True
+        idx -= 1
+    return False
+
+
 def main() -> None:
     def_oracle, def_rs, def_pkg = _default_research_roots()
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
+    parser.add_argument("--device", default="cuda", choices=("cuda", "cpu"))
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--workers", type=int, default=0)  # accepted for CLI backward compatibility
     parser.add_argument("--repo", default=str(def_oracle))
@@ -374,10 +633,7 @@ def main() -> None:
         except OSError:
             pass
 
-    eff_dev = str(args.device).lower()
-    if eff_dev == "auto" or (eff_dev == "cuda" and not torch.cuda.is_available()):
-        eff_dev = "cuda" if torch.cuda.is_available() else "cpu"
-    if eff_dev == "cpu":
+    if args.device == "cpu":
         torch.set_num_threads(max(1, min(int(args.threads), os.cpu_count() or 4)))
 
     import arknova_rs
@@ -389,7 +645,7 @@ def main() -> None:
     if not hasattr(arknova_rs, "MacroSearcher"):
         raise RuntimeError(f"arknova_rs 缺少 MacroSearcher（请检查隔离扩展 {rs_pkg}）")
 
-    device = torch.device(eff_dev)
+    device = torch.device(args.device)
     is_cuda = device.type == "cuda"
     use_bf16 = bool(is_cuda and torch.cuda.is_bf16_supported())
     max_bs = 2048 if is_cuda else 512
@@ -536,6 +792,179 @@ def main() -> None:
         vpk = int(vb.pop("pack_len"))
         return float(_forward_unpacked_value_only(vb, vpk, obs_only=True)[0])
 
+    def _eval_multiseat_debiased_vobs(
+        st: Any,
+        you: int,
+        *,
+        k_worlds: int = 4,
+        det_seed: int = 20261221,
+    ) -> dict[str, Any]:
+        """Strictly zero-leak, stack-preserving calibrated pure-MC V_obs evaluation from `you`'s perspective.
+
+        - NEVER clobbers `sc.stack = [Frame("turn", s)]` (preserves `display_hidden` during setup/draft,
+          preserves mid-turn sub-actions, and preserves first-player tempo!).
+        - When `you` is to move (or waiting in a simultaneous phase): evaluates pure-MC calibrated
+          `V_obs(you)` directly on the scrubbed state (0 private leak across all 4 opponent zones!).
+        - When opponents are to move: determinizes K scrubbed worlds, advances opponents via batched
+          0-sim policy until `to_move == you` or `over`, and evaluates the EXACT SAME `V_obs(you)` head!
+        """
+        t_ev0 = time.perf_counter()
+        n_p = int(st.n)
+        you_i = max(0, min(n_p - 1, int(you)))
+        slot_min = -1.0 if n_p == 2 else (-0.7 if n_p == 3 else -0.6)
+        if st.over:
+            val_t, wr_t, er_t = _terminal_hybrid_rank(st, you_i)
+            wall_ms = round((time.perf_counter() - t_ev0) * 1000.0, 2)
+            return {
+                "val": val_t,
+                "winrate": wr_t,
+                "exp_rank": er_t,
+                "slot_min": slot_min,
+                "raw_bias": 0.0,
+                "n_players": n_p,
+                "v_obs": {
+                    "winrate": round(wr_t, 5),
+                    "v_win_mean": round(val_t, 5),
+                    "exp_rank": round(er_t, 3),
+                    "raw_bias": 0.0,
+                    "source": "terminal",
+                    "det_worlds": 0,
+                },
+                "wall_ms": wall_ms,
+            }
+
+        # Always scrub opponents' 4 private zones first so ZERO opponent bits can ever enter observation!
+        sc0 = _scrub_for_perspective(st, you_i, int(det_seed), S)
+        can_act_now = bool(sc0.stack and int(sc0.stack[-1].player) == you_i)
+        if not can_act_now and _bring_simultaneous_seat_py(sc0, you_i):
+            can_act_now = True
+
+        dummy_opts = [S.Option(("break",))]
+        if can_act_now:
+            obs0 = observe_v18_universal(sc0, dummy_opts, privileged=False, max_seats=4)
+            col_b = {k_n: np.ascontiguousarray(obs0[k_n][None, ...]) for k_n in val_obs_keys}
+            pk_v = max(1, int((col_b["sets"] > 0).sum(axis=1).max()))
+            v_val = float(_forward_unpacked_value_only(col_b, pk_v, obs_only=True)[0])
+            v_val = max(slot_min, min(1.0, v_val))
+            wr, er, _ = _u19_rank_summary(v_val, n_p)
+            wall_ms = round((time.perf_counter() - t_ev0) * 1000.0, 2)
+            return {
+                "val": v_val,
+                "winrate": wr,
+                "exp_rank": er,
+                "slot_min": slot_min,
+                "raw_bias": 0.0,
+                "n_players": n_p,
+                "v_obs": {
+                    "winrate": round(wr, 5),
+                    "v_win_mean": round(v_val, 5),
+                    "exp_rank": round(er, 3),
+                    "raw_bias": 0.0,
+                    "source": "v_obs_pure_mc",
+                    "det_worlds": 1,
+                },
+                "wall_ms": wall_ms,
+            }
+
+        # Non-acting seat: roll opponents forward in K cleanly scrubbed worlds using batched 0-sim policy
+        # until `to_move == you_i` or `over`, then evaluate the EXACT SAME `V_obs(you_i)` head!
+        kw = max(1, int(k_worlds))
+        worlds = [
+            _scrub_for_perspective(
+                st,
+                you_i,
+                (int(det_seed) ^ ((wi + 1) * 0x9E3779B97F4A7C15)) & 0xFFFFFFFFFFFFFFFF,
+                S,
+            )
+            for wi in range(kw)
+        ]
+        max_roll_steps = 24 * max(1, n_p - 1)
+        for _ in range(max_roll_steps):
+            step_worlds: list[tuple[int, list[Any], dict[str, Any]]] = []
+            stepped_any = False
+            for wi, w in enumerate(worlds):
+                if w.over or not w.stack:
+                    continue
+                if int(w.stack[-1].player) == you_i:
+                    continue
+                if _bring_simultaneous_seat_py(w, you_i):
+                    continue
+                w_opts = engine.legal_options(w)
+                if not w_opts:
+                    continue
+                if len(w_opts) == 1:
+                    engine.step(w, w_opts[0].key)
+                    stepped_any = True
+                    continue
+                w_obs = observe_v18_universal(w, w_opts, privileged=False, max_seats=4)
+                step_worlds.append((wi, w_opts, w_obs))
+            if not step_worlds:
+                if not stepped_any:
+                    break
+                continue
+            col_s = enc17.collate([x[2] for x in step_worlds])
+            pk_s = max(1, int((col_s["sets"] > 0).sum(axis=1).max()))
+            logits_s = _forward_unpacked_policy_only(col_s, pk_s)
+            off = 0
+            for wi, w_opts, _ in step_worlds:
+                n_o = len(w_opts)
+                seg = logits_s[off : off + n_o]
+                off += n_o
+                best_a = int(np.argmax(seg)) if seg.size else 0
+                engine.step(worlds[wi], w_opts[best_a].key)
+
+        v_samples: list[float] = []
+        wr_samples: list[float] = []
+        er_samples: list[float] = []
+        obs_eval: list[dict[str, Any]] = []
+        eval_is_you: list[bool] = []
+        for w in worlds:
+            if w.over:
+                vt, wt, ert = _terminal_hybrid_rank(w, you_i)
+                v_samples.append(vt)
+                wr_samples.append(wt)
+                er_samples.append(ert)
+            else:
+                at_you = bool(w.stack and int(w.stack[-1].player) == you_i)
+                obs_eval.append(observe_v18_universal(w, dummy_opts, privileged=False, max_seats=4))
+                eval_is_you.append(at_you)
+        if obs_eval:
+            col_e = {k_n: np.ascontiguousarray(np.stack([o[k_n] for o in obs_eval], axis=0)) for k_n in val_obs_keys}
+            pk_e = max(1, int((col_e["sets"] > 0).sum(axis=1).max()))
+            v_arr = _forward_unpacked_value_only(col_e, pk_e, obs_only=True)
+            for idx_e, at_you in enumerate(eval_is_you):
+                raw_v = float(v_arr[idx_e])
+                if not at_you and n_p == 2:
+                    raw_v = -raw_v
+                elif not at_you:
+                    raw_v = max(slot_min, min(1.0, -raw_v / float(n_p - 1)))
+                v_c = max(slot_min, min(1.0, raw_v))
+                w_c, e_c, _ = _u19_rank_summary(v_c, n_p)
+                v_samples.append(v_c)
+                wr_samples.append(w_c)
+                er_samples.append(e_c)
+        val_m = float(np.mean(v_samples)) if v_samples else 0.0
+        wr_m = float(np.mean(wr_samples)) if wr_samples else (1.0 / float(n_p))
+        er_m = float(np.mean(er_samples)) if er_samples else (0.5 * float(n_p + 1))
+        wall_ms = round((time.perf_counter() - t_ev0) * 1000.0, 2)
+        return {
+            "val": val_m,
+            "winrate": wr_m,
+            "exp_rank": er_m,
+            "slot_min": slot_min,
+            "raw_bias": 0.0,
+            "n_players": n_p,
+            "v_obs": {
+                "winrate": round(wr_m, 5),
+                "v_win_mean": round(val_m, 5),
+                "exp_rank": round(er_m, 3),
+                "raw_bias": 0.0,
+                "source": "expected_vobs_zero_leak",
+                "det_worlds": kw,
+            },
+            "wall_ms": wall_ms,
+        }
+
     # Warm up ROCm bf16 policy + V_obs + V_world kernels once at startup to eliminate first-move cold latency.
     if is_cuda:
         try:
@@ -563,43 +992,54 @@ def main() -> None:
         except Exception:
             pass
 
-    # room_code -> (cfg_key, synced_norm_keys, ParityEnv)
-    env_cache: OrderedDict[str, tuple[tuple[Any, ...], list[str], Any]] = OrderedDict()
+    # room_code -> (cfg_key, synced_steps, ParityEnv)
+    # synced_steps elements are `(seat_or_none, norm_key_json, frame_tag)`.
+    env_cache: OrderedDict[str, tuple[tuple[Any, ...], list[tuple[int | None, str, str]], Any]] = OrderedDict()
     cache_max = 16
 
-    def _sync_env(
-        code: str,
+    _EQUIV_MERGE_FRAMES = frozenset({"marine_reef_order", "marine_project_reward_order", "token"})
+    _EQUIV_MERGE_PREFIXES = ('["reef",', '["project"', '["cube"', '["token",')
+
+    def _parse_steps(req_obj: dict[str, Any]) -> list[tuple[int | None, str, str]]:
+        raw_steps = req_obj.get("history_steps")
+        if isinstance(raw_steps, list):
+            out: list[tuple[int | None, str, str]] = []
+            for item in raw_steps:
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
+                    tag = str(item[2]) if len(item) >= 3 and item[2] is not None else ""
+                    out.append((int(item[0]), _norm_key(str(item[1])), tag))
+                elif isinstance(item, dict):
+                    s = item.get("seat")
+                    tag = str(item.get("tag") or "")
+                    out.append((int(s) if s is not None else None, _norm_key(str(item.get("key") or "")), tag))
+            return out
+        return [(None, _norm_key(str(k)), "") for k in (req_obj.get("history_keys") or [])]
+
+    def _new_u19_env(
         seed: int,
         n_players: int,
         ruleset: str,
         marine_draft: bool,
         peaceful: bool,
         seat_maps: tuple[str, ...],
-        promo_packs: list[str],
-        history_keys: list[str],
+        promo_spec: str,
+        merge_effect_choices: bool,
     ) -> Any:
-        promo_spec = ",".join(sorted({str(p).strip().lower() for p in promo_packs if str(p).strip()})) or "none"
-        cfg_key = (
-            int(seed),
-            int(n_players),
-            str(ruleset),
-            bool(marine_draft),
-            bool(peaceful),
-            tuple(str(m) for m in seat_maps),
-            promo_spec,
-        )
-        norm_hist = [_norm_key(k) for k in history_keys]
-        entry = env_cache.get(code)
-        env = None
-        synced: list[str] = []
-        if entry is not None:
-            prev_cfg, prev_hist, prev_env = entry
-            if prev_cfg == cfg_key and len(prev_hist) <= len(norm_hist) and norm_hist[: len(prev_hist)] == prev_hist:
-                env = prev_env
-                synced = prev_hist
-                env_cache.move_to_end(code)
-        if env is None:
-            env = arknova_rs.ParityEnv(
+        try:
+            return arknova_rs.ParityEnv(
+                seed=int(seed),
+                use_py_rng=True,
+                map_name=seat_maps[0],
+                seat_maps=list(seat_maps),
+                n_players=int(n_players),
+                ruleset=str(ruleset),
+                marine_draft=bool(marine_draft),
+                peaceful=bool(peaceful),
+                promo_packs=promo_spec,
+                merge_effect_choices=bool(merge_effect_choices),
+            )
+        except TypeError:
+            return arknova_rs.ParityEnv(
                 seed=int(seed),
                 use_py_rng=True,
                 map_name=seat_maps[0],
@@ -610,46 +1050,124 @@ def main() -> None:
                 peaceful=bool(peaceful),
                 promo_packs=promo_spec,
             )
+
+    def _sync_env(
+        code: str,
+        seed: int,
+        n_players: int,
+        ruleset: str,
+        marine_draft: bool,
+        peaceful: bool,
+        seat_maps: tuple[str, ...],
+        promo_packs: list[str],
+        norm_steps: list[tuple[int | None, str, str]],
+        merge_effect_choices: bool = False,
+    ) -> Any:
+        promo_spec = ",".join(sorted({str(p).strip().lower() for p in promo_packs if str(p).strip()})) or "none"
+        cfg_key = (
+            int(seed),
+            int(n_players),
+            str(ruleset),
+            bool(marine_draft),
+            bool(peaceful),
+            tuple(str(m) for m in seat_maps),
+            promo_spec,
+            bool(merge_effect_choices),
+        )
+        entry = env_cache.get(code)
+        env = None
+        synced: list[tuple[int | None, str, str]] = []
+        if entry is not None:
+            prev_cfg, prev_hist, prev_env = entry
+            if prev_cfg == cfg_key and len(prev_hist) <= len(norm_steps) and norm_steps[: len(prev_hist)] == prev_hist:
+                env = prev_env
+                synced = prev_hist
+                env_cache.move_to_end(code)
+        if env is None:
+            env = _new_u19_env(
+                seed=int(seed),
+                n_players=int(n_players),
+                ruleset=str(ruleset),
+                marine_draft=bool(marine_draft),
+                peaceful=bool(peaceful),
+                seat_maps=seat_maps,
+                promo_spec=promo_spec,
+                merge_effect_choices=bool(merge_effect_choices),
+            )
             synced = []
-        for k in norm_hist[len(synced) :]:
+        for s_seat, k, tag in norm_steps[len(synced) :]:
+            # RT-88 (EXTRA-8) defense-in-depth: skip source-tagged or Oracle-auto-resolved UI confirmation
+            # steps before calling `step_by_key_json` (never via post-hoc try/except on `["done"]`!).
+            if tag.startswith("skip:"):
+                continue
+            cur_kind = (
+                str(env.top_frame_kind() or "")
+                if (not env.is_over() and hasattr(env, "top_frame_kind"))
+                else ""
+            )
+            base_tag = tag.split(":", 1)[0] if tag else ""
+            if (
+                base_tag in ("marine_reef_order", "marine_project_reward_order")
+                and cur_kind != base_tag
+                and not k.startswith('["use_track_tile"')
+            ):
+                continue
+            if base_tag == "act_association" and k == '["done"]' and cur_kind != "act_association":
+                continue
+            if not base_tag and cur_kind not in ("marine_reef_order", "marine_project_reward_order"):
+                if k in ('["cube"]', '["project",0]') or (
+                    k.startswith('["reef",') and k.endswith(",0]")
+                ):
+                    continue
+            if s_seat is not None and not env.is_over() and int(env.to_move()) != int(s_seat):
+                if hasattr(env, "bring_simultaneous_to_top"):
+                    env.bring_simultaneous_to_top(int(s_seat))
             try:
                 env.step_by_key_json(k)
             except ValueError as step_exc:
                 msg = str(step_exc)
-                if k == '["done"]' and any(
-                    fk in msg for fk in ("marine_reef_order", "marine_project_reward_order", "token")
-                ):
-                    for _ in range(16):
-                        if env.is_over():
-                            break
-                        lkeys = [_norm_key(lk) for lk in env.legal_keys_json()]
-                        if not lkeys or not any(
-                            lk.startswith(('["reef"', '["project_reward"', '["token"')) for lk in lkeys
-                        ):
-                            break
-                        env.step_by_key_json(lkeys[0])
-                elif k == '["cube"]' and "illegal option JSON" in msg:
+                if k == '["cube"]' and "illegal option JSON" in msg:
                     # `runtime/arknova/marine.py` retains a trailing 1-option `("cube",)` step after
-                    # `("project",)`, whereas `arknova-rs-u19-v43` auto-runs `MarineProjectCube`.
+                    # `("project",)`, whereas `arknova-rs-u19` auto-runs `MarineProjectCube`.
                     continue
-                else:
-                    raise
-        env_cache[code] = (cfg_key, norm_hist, env)
+                if k == '["done"]' and merge_effect_choices and "illegal option JSON" in msg:
+                    # RT-27: Only expand strictly order-equivalent merged frames (marine_reef_order,
+                    # marine_project_reward_order, token) belonging to the same actor; NEVER blind-click
+                    # arbitrary frames! Abort to honest fallback if any non-equivalent frame appears.
+                    cur_kind = str(env.top_frame_kind() or "")
+                    if cur_kind in _EQUIV_MERGE_FRAMES and not env.is_over():
+                        orig_actor = int(env.to_move())
+                        expanded = False
+                        for _ in range(16):
+                            if env.is_over() or str(env.top_frame_kind() or "") != cur_kind or int(env.to_move()) != orig_actor:
+                                break
+                            lkeys = [_norm_key(lk) for lk in (env.legal_keys_json() or [])]
+                            if not lkeys or not all(lk.startswith(_EQUIV_MERGE_PREFIXES) for lk in lkeys):
+                                raise ValueError(f"Non-equivalent option inside merged {cur_kind}: {lkeys[:3]}")
+                            env.step_by_key_json(lkeys[0])
+                            expanded = True
+                        if expanded and (env.is_over() or str(env.top_frame_kind() or "") != cur_kind):
+                            continue
+                raise
+        env_cache[code] = (cfg_key, norm_steps, env)
         env_cache.move_to_end(code)
         while len(env_cache) > cache_max:
             env_cache.popitem(last=False)
         return env
 
+    so_path_u19 = str(getattr(arknova_rs, "__file__", ""))
     sys.stdout.write(
         json.dumps(
             {
                 "ready": True,
                 "device": str(device),
                 "model": "arkos-1.9-universal-600m",
+                "soPath": so_path_u19,
                 "encoderVersion": enc_ver,
                 "maxSeats": max_seats,
                 "assumeFullSeats": assume_full,
                 "packed": use_packed,
+                "hipGraph": False,
                 "searchVersion": "v4.3/v4.3-MP",
             }
         )
@@ -669,7 +1187,9 @@ def main() -> None:
                     "ok": True,
                     "device": str(device),
                     "model": "arkos-1.9-universal-600m",
+                    "soPath": so_path_u19,
                     "packed": use_packed,
+                    "hipGraph": False,
                     "searchVersion": "v4.3/v4.3-MP",
                 }
             elif op == "macro_choose":
@@ -685,14 +1205,14 @@ def main() -> None:
                 else:
                     seat_maps = (str(req.get("map_name") or "map0"),) * n_players
                 promo_packs = [str(p) for p in (req.get("promo_packs") or [])]
-                history_keys = [str(k) for k in (req.get("history_keys") or [])]
+                norm_steps = _parse_steps(req)
                 caller_keys = [str(k) for k in (req.get("caller_keys") or [])]
                 actor = int(req.get("actor", 0))
-                raw_preset = str(req.get("preset") or "ultra").strip().lower()
-                preset = _PRESET_ALIASES.get(raw_preset, "ultra")
+                raw_preset = str(req.get("preset") or "high").strip().lower()
+                preset = _PRESET_ALIASES.get(raw_preset, "high")
                 raw_det = req.get("det_seed")
                 if raw_det is None:
-                    det_seed = (20261216 ^ ((seed * 131 + len(history_keys)) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
+                    det_seed = (20261216 ^ ((seed * 131 + len(norm_steps)) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
                 else:
                     det_seed = int(raw_det) & 0xFFFFFFFFFFFFFFFF
 
@@ -706,7 +1226,8 @@ def main() -> None:
                         peaceful,
                         seat_maps,
                         promo_packs,
-                        history_keys,
+                        norm_steps,
+                        merge_effect_choices=bool(req.get("merge_effect_choices", False)),
                     )
                 except Exception as sync_exc:
                     resp = {"ok": True, "fallback": True, "reason": f"ParityEnv sync failed: {sync_exc}"}
@@ -714,17 +1235,29 @@ def main() -> None:
                     sys.stdout.flush()
                     continue
 
-                if env.is_over() or env.to_move() != actor:
+                if env.is_over():
+                    resp = {"ok": True, "fallback": True, "reason": "game is over"}
+                    sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                    sys.stdout.flush()
+                    continue
+
+                work_env = env
+                if int(work_env.to_move()) != actor:
+                    if hasattr(work_env, "clone_env") and hasattr(work_env, "bring_simultaneous_to_top"):
+                        work_env = work_env.clone_env()
+                        work_env.bring_simultaneous_to_top(actor)
+
+                if work_env.is_over() or int(work_env.to_move()) != actor:
                     resp = {
                         "ok": True,
                         "fallback": True,
-                        "reason": f"actor/over mismatch (over={env.is_over()} actor={actor})",
+                        "reason": f"actor/over mismatch (over={work_env.is_over()} to_move={work_env.to_move() if not work_env.is_over() else -1} actor={actor})",
                     }
                     sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
                     sys.stdout.flush()
                     continue
 
-                rs_keys = [_norm_key(k) for k in env.legal_keys_json()]
+                rs_keys = [_norm_key(k) for k in work_env.legal_keys_json()]
                 caller_norm = [_norm_key(k) for k in caller_keys]
                 caller_idx_by_key = {k: i for i, k in enumerate(caller_norm)}
                 if len(rs_keys) != len(caller_norm) or set(rs_keys) != set(caller_norm):
@@ -738,7 +1271,7 @@ def main() -> None:
                     continue
 
                 if preset == "low" or len(rs_keys) <= 1:
-                    pb = env.encode_v17(
+                    pb = work_env.encode_v17(
                         privileged=False,
                         max_seats=4,
                         compact_option_cells=True,
@@ -764,9 +1297,9 @@ def main() -> None:
                         "verified": False,
                     }
                 else:
-                    spec = _build_spec(preset, n_players, use_packed=use_packed)
+                    spec = _build_spec(preset, n_players, use_packed=use_packed, is_cuda=is_cuda)
                     searcher = arknova_rs.MacroSearcher(
-                        env,
+                        work_env,
                         spec,
                         det_seed=det_seed,
                         num_threads=int(args.threads),
@@ -787,17 +1320,19 @@ def main() -> None:
                                     staging_buf.ensure_option_cap(needed)
                             if nxt_p is None:
                                 break
-                            bkind, bs, tot_opts, pk, _priv_flag = nxt_p
+                            bkind, bs, tot_opts, pk, priv_flag = nxt_p
+                            leaf_obs_only = not bool(priv_flag)
                             if bkind == "policy":
                                 l_np = _forward_packed_policy_only(staging_buf, bs, tot_opts, pk)
                                 v_np = empty_f32
                             elif bkind == "value":
                                 l_np = empty_f32
-                                v_np = _forward_packed_value_only(staging_buf, bs, pk, obs_only=False)
+                                v_np = _forward_packed_value_only(staging_buf, bs, pk, obs_only=leaf_obs_only)
                             else:
-                                l_np, v_np = _forward_packed_policy_value(staging_buf, bs, tot_opts, pk, obs_only=False)
+                                l_np, v_np = _forward_packed_policy_value(staging_buf, bs, tot_opts, pk, obs_only=leaf_obs_only)
                             searcher.submit_evals(l_np, v_np)
                     else:
+                        leaf_obs_only = not bool(spec.get("privileged", True))
                         while not searcher.is_done():
                             nxt = searcher.next_batch()
                             if nxt is None:
@@ -809,9 +1344,9 @@ def main() -> None:
                                 v_np = empty_f32
                             elif bkind == "value":
                                 l_np = empty_f32
-                                v_np = _forward_unpacked_value_only(batch, pk, obs_only=False)
+                                v_np = _forward_unpacked_value_only(batch, pk, obs_only=leaf_obs_only)
                             else:
-                                l_np, v_np = _forward_unpacked_policy_value(batch, pk, obs_only=False)
+                                l_np, v_np = _forward_unpacked_policy_value(batch, pk, obs_only=leaf_obs_only)
                             searcher.submit_evals(l_np, v_np)
                     res = searcher.result()
                     rs_probs = [float(x) for x in res["root_probs"]]
@@ -830,8 +1365,22 @@ def main() -> None:
                                 mapped_cands.append(ci)
                                 mapped_scores.append(float(sc))
                     best_sc = res.get("best_score")
-                    v_obs_val = _root_obs_value(env)
-                    val = float(best_sc) if best_sc is not None else v_obs_val
+                    v_obs_val = _root_obs_value(work_env)
+                    v_obs_dict: dict[str, Any] | None = None
+                    raw_bias = 0.0
+                    if req.get("state_b64"):
+                        try:
+                            st_root = pickle.loads(base64.b64decode(req["state_b64"]))
+                            _hydrate_research_state(st_root)
+                            deb = _eval_multiseat_debiased_vobs(st_root, actor, k_worlds=4, det_seed=det_seed)
+                            v_obs_val = float(deb["val"])
+                            v_obs_dict = deb["v_obs"]
+                            raw_bias = float(deb["raw_bias"])
+                        except Exception:
+                            pass
+                    # RT-74: Do NOT collapse `best_score` back into `v_obs_val` via `raw_bias = best_sc - v_obs_val`.
+                    # `val` carries calibrated zero-leak `V_obs` while `best_score`/`cand_scores` report true MacroSearch Q.
+                    val = float(v_obs_val)
                     resp = {
                         "ok": True,
                         "fallback": False,
@@ -841,6 +1390,8 @@ def main() -> None:
                         "val": val,
                         "best_score": float(best_sc) if best_sc is not None else None,
                         "v_obs_val": float(v_obs_val),
+                        "v_obs": v_obs_dict,
+                        "raw_bias": round(float(raw_bias), 4),
                         "cands": mapped_cands,
                         "cand_scores": mapped_scores,
                         "searched": bool(res["searched"]),
@@ -849,7 +1400,7 @@ def main() -> None:
             elif op == "batch_choose":
                 items = req.get("items") or []
                 results: list[dict[str, Any]] = [{"probs": [], "val": 0.0} for _ in items]
-                valid_entries: list[tuple[int, dict[str, Any], int]] = []
+                valid_entries: list[tuple[int, Any, dict[str, Any], int, int]] = []
                 for idx_item, item in enumerate(items):
                     st = pickle.loads(base64.b64decode(item["state_b64"]))
                     caller_keys = pickle.loads(base64.b64decode(item["caller_keys_b64"]))
@@ -860,19 +1411,25 @@ def main() -> None:
                     if not eval_opts:
                         continue
                     obs = observe_v18_universal(st, eval_opts, privileged=False, max_seats=4)
-                    valid_entries.append((idx_item, obs, len(eval_opts)))
+                    actor_i = int(st.stack[-1].player) if st.stack else 0
+                    valid_entries.append((idx_item, st, obs, len(eval_opts), actor_i))
                 chunk_size = 24
                 for start_i in range(0, len(valid_entries), chunk_size):
                     chunk = valid_entries[start_i:start_i + chunk_size]
-                    col = enc17.collate([c[1] for c in chunk])
+                    col = enc17.collate([c[2] for c in chunk])
                     pk = max(1, int((col["sets"] > 0).sum(axis=1).max()))
                     logits, vals = _forward_unpacked_policy_value(col, pk, obs_only=True)
                     off = 0
-                    for ci, (orig_idx, _obs, n_opt) in enumerate(chunk):
+                    for ci, (orig_idx, st_i, _obs, n_opt, actor_i) in enumerate(chunk):
                         seg = logits[off:off + n_opt]
                         off += n_opt
                         probs_list = _softmax(seg)
                         val_i = float(vals[ci]) if ci < vals.size else 0.0
+                        try:
+                            deb_i = _eval_multiseat_debiased_vobs(st_i, actor_i, k_worlds=2, det_seed=20261500 + orig_idx * 97)
+                            val_i = float(deb_i["val"])
+                        except Exception:
+                            pass
                         results[orig_idx] = {
                             "probs": [float(x) for x in probs_list],
                             "val": val_i,
@@ -905,15 +1462,48 @@ def main() -> None:
                     logits, vals = _forward_unpacked_policy_value(col, pk, obs_only=True)
                     probs_list = _softmax(logits)
                     val = float(vals[0]) if vals.size else 0.0
+                    v_obs_dict = None
+                    raw_bias = 0.0
+                    try:
+                        actor_i = int(st.stack[-1].player) if st.stack else 0
+                        seed_h = int(req.get("det_seed") or (20261221 ^ (len(st.deck) * 131 + actor_i)))
+                        deb = _eval_multiseat_debiased_vobs(st, actor_i, k_worlds=4, det_seed=seed_h)
+                        val = float(deb["val"])
+                        v_obs_dict = deb["v_obs"]
+                        raw_bias = float(deb["raw_bias"])
+                    except Exception:
+                        pass
                     best_idx = max(range(len(caller_keys)), key=probs_list.__getitem__)
                     best_key = caller_keys[best_idx]
                     resp = {
                         "ok": True,
                         "probs": [float(x) for x in probs_list],
                         "val": val,
+                        "v_obs": v_obs_dict,
+                        "raw_bias": round(float(raw_bias), 4),
                         "chosen_key_b64": base64.b64encode(pickle.dumps(best_key)).decode("ascii"),
                         "info": {"mode": "fast", "model": "arkos-1.9-universal-600m"},
                     }
+            elif op == "eval_vobs_perspective":
+                st = pickle.loads(base64.b64decode(req["state_b64"]))
+                _hydrate_research_state(st)
+                seat = int(req.get("seat", 0))
+                det_seed = int(req.get("det_seed") or (20261600 ^ (len(st.deck) * 131 + seat)))
+                req_k = req.get("k_worlds")
+                k_w = max(1, min(16, int(req_k))) if req_k is not None else 4
+                deb = _eval_multiseat_debiased_vobs(st, seat, k_worlds=k_w, det_seed=det_seed)
+                resp = {
+                    "ok": True,
+                    "fallback": False,
+                    "val": float(deb["val"]),
+                    "winrate": float(deb["winrate"]),
+                    "exp_rank": float(deb["exp_rank"]),
+                    "slot_min": float(deb["slot_min"]),
+                    "n_players": int(deb["n_players"]),
+                    "raw_bias": round(float(deb["raw_bias"]), 4),
+                    "v_obs": deb["v_obs"],
+                    "wall_ms": deb["wall_ms"],
+                }
             else:
                 resp = {"ok": False, "error": f"Unknown op: {op}"}
         except Exception as exc:

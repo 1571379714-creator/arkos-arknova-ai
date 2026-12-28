@@ -7,7 +7,7 @@ export type SourceChoice={ready:boolean;enclosures?:number[];sourceAllocation?:R
 export type HousingBoard=(Hex&{terrain:string})[];
 export type HousingBuilding=Player['enclosures'][number];
 export const housingFamily=(kind:string)=>['small_aquarium','large_aquarium','tunnel'].includes(kind)?'aquarium':kind;
-export const housingCapacity:Record<string,number>={small_aquarium:2,large_aquarium:5,tunnel:2,reptile_house:7,large_bird_aviary:5,petting_zoo:3};
+export const housingCapacity:Record<string,number>={small_aquarium:2,large_aquarium:5,tunnel:2,reptile_house:5,large_bird_aviary:5,petting_zoo:3};
 export const housingFacts=(card:ReferenceCard|undefined|null):HousingFacts=>card?.kind==='animal'?(card.facts as HousingFacts):{};
 export const usedCapacity=(building:Player['enclosures'][number])=>Object.values(building.spaces||{}).reduce((total,n)=>total+n,0);
 export function capacityOptions(buildings:Player['enclosures'],family:string,remove=false,exclude=0){

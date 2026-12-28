@@ -23,6 +23,10 @@ pub struct EncodeConfig {
     pub compact_option_cells: bool,
     pub omit_option_effects: bool,
     pub v18_housing: bool,
+    /// RT-74: Opt-in Euclidean `(a - b).rem_euclid(n_p)` relative seat index for `Target` & `display_mark`.
+    /// Default `false` preserves C signed `%` matching active `_encode_cy.pyx:202` and frozen `1.9-600M`
+    /// (switching unconditionally causes measured 3P OOD shift up to `max|d_logit|=11.01, TVD=0.7035`).
+    pub euclid_rel_seat: bool,
 }
 
 impl Default for EncodeConfig {
@@ -33,6 +37,7 @@ impl Default for EncodeConfig {
             compact_option_cells: true,
             omit_option_effects: true,
             v18_housing: false,
+            euclid_rel_seat: false,
         }
     }
 }
@@ -778,6 +783,7 @@ fn encode_option_row(
     frame: &Frame,
     opt: &ActionKey,
     compact_cells: bool,
+    euclid_rel_seat: bool,
     words: &mut [i16],
     cards: &mut [i16],
     numbers: &mut [f32],
@@ -1240,8 +1246,15 @@ fn encode_option_row(
         }
         ActionKey::Target(q) => {
             words[0] = V::word_id("target");
-            // Matches active `_encode_cy.pyx:202` (`cdivision=True`, C signed `%`) used by active Oracle!
-            let rel = ((fplayer as i32) - (*q as i32)) % (state.n_players() as i32);
+            // Default `euclid_rel_seat=false` matches active `_encode_cy.pyx:202` (`cdivision=True`, C signed `%`)
+            // used by frozen `arkos_1.9_universal_600m_vobs_mc.pt`; opt-in `true` uses non-negative `.rem_euclid`.
+            let diff = (fplayer as i32) - (*q as i32);
+            let np = state.n_players() as i32;
+            let rel = if euclid_rel_seat {
+                diff.rem_euclid(np)
+            } else {
+                diff % np
+            };
             push_num(rel, &mut n_numbers, numbers);
         }
         ActionKey::Card => words[0] = V::word_id("card"),
@@ -1621,7 +1634,12 @@ pub fn encode_one_into(
                 set_extras_out[at * se + 1] = f32::from(folder < reachable);
                 if let Some(owner) = state.display_mark_of(cid) {
                     set_extras_out[at * se + 2] = f32::from(owner as usize == me_idx);
-                    let rel = ((me_idx as i32) - (owner as i32)) % (n_p as i32);
+                    let diff = (me_idx as i32) - (owner as i32);
+                    let rel = if cfg.euclid_rel_seat {
+                        diff.rem_euclid(n_p as i32)
+                    } else {
+                        diff % (n_p as i32)
+                    };
                     set_extras_out[at * se + 3] = rel as f32;
                 }
                 at += 1;
@@ -1758,6 +1776,7 @@ pub fn encode_one_into(
             frame,
             opt,
             cfg.compact_option_cells,
+            cfg.euclid_rel_seat,
             w_sl,
             c_sl,
             n_sl,
@@ -2586,7 +2605,7 @@ fn encode_one_packed_with_perspective_into(
             let c_sl = &mut po.cards[i * 5..(i + 1) * 5];
             let n_sl = &mut po.numbers[i * 15..(i + 1) * 15];
             let cl_sl = &mut po.cell_ids[i * cell_row_len..(i + 1) * cell_row_len];
-            encode_option_row(state, frame, opt, true, w_sl, c_sl, n_sl, cl_sl);
+            encode_option_row(state, frame, opt, true, cfg.euclid_rel_seat, w_sl, c_sl, n_sl, cl_sl);
             let s_sl = &mut po.packed_slots[i * 5..(i + 1) * 5];
             for j in 0..5 {
                 s_sl[j] = slot_of[c_sl[j] as usize];
@@ -2609,6 +2628,11 @@ pub fn encode_batch_packed_into(
     state_bufs: &mut PackedStateBuffers<'_>,
     mut opt_bufs: Option<&mut PackedOptionBuffers<'_>>,
 ) -> Result<PackedEncodeResult, String> {
+    if cfg.privileged && items.iter().any(|(st, _)| st.n_players() > 2) {
+        return Err(
+            "privileged=True is only supported for 2-player games (v17 privileged slots only hold 1 opponent); use privileged=False with V_obs in 3P/4P (RT-84)".to_string()
+        );
+    }
     let b = items.len();
     if b == 0 {
         return Ok(PackedEncodeResult {

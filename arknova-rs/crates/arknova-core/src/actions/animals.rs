@@ -201,12 +201,7 @@ pub fn housings(player: &Player, card: &CardDef, data: &GameData) -> SmallVec<[(
             AccommodationKind::Aquarium => continue,
         };
         for b in &player.zoo.buildings {
-            // Marine Worlds: Reptile House capacity is 7!
-            let limit = if b.kind == BuildingKind::ReptileHouse {
-                7
-            } else {
-                b.size
-            };
+            let limit = b.size;
             if b.kind == bkind
                 && limit.saturating_sub(b.used) >= entry.capacity
                 && terrain_ok(player, b.cells, card, data)

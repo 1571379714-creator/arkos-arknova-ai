@@ -149,7 +149,8 @@
  "tokens": [
   [
    [
-    "card1"
+    "snap",
+    1
    ],
    true
   ],
@@ -167,7 +168,8 @@
   ],
   [
    [
-    "upgrade_PROBABLE"
+    "extra_action",
+    1
    ],
    false
   ],

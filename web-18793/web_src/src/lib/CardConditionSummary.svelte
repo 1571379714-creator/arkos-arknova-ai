@@ -1,18 +1,19 @@
 <script lang="ts">
  import type {CardConditions} from './types';
+ import {locale,t,trServer} from './i18n';
  export let condition:CardConditions|undefined=undefined;
  export let setup=false;
 </script>
 
 {#if condition||setup}
- <section class="hover-conditions" class:blocked={!!condition?.reasons.length} aria-label="当前出牌条件">
-  <strong>{condition?.context==='project'?'保护项目档位':condition?.context==='preview'?'按当前资源检查':'当前出牌条件'}</strong>
+ <section class="hover-conditions" class:blocked={!!condition?.reasons.length} aria-label={t($locale,'当前出牌条件','Playability check')}>
+  <strong>{condition?.context==='project'?t($locale,'保护项目档位','Project tiers'):condition?.context==='preview'?t($locale,'按当前资源检查','Resource preview'):t($locale,'当前出牌条件','Playability check')}</strong>
   {#if condition?.reasons.length}
-   <ul>{#each condition.reasons.flatMap(text=>text.split('；')) as reason}<li>{reason}</li>{/each}</ul>
+   <ul>{#each condition.reasons.flatMap(text=>text.split('；')) as reason}<li>{trServer(reason,$locale)}</li>{/each}</ul>
   {:else if condition}
-   <p>目前没有发现缺少的条件。</p>
+   <p>{t($locale,'目前没有发现缺少的条件。','All visible requirements appear satisfied.')}</p>
   {:else}
-   <p>起手准备结束后显示实时条件。现在可查看下方卡牌条件。</p>
+   <p>{t($locale,'起手准备结束后显示实时条件。现在可查看下方卡牌条件。','Live playability checks activate after setup. See printed requirements below.')}</p>
   {/if}
  </section>
 {/if}

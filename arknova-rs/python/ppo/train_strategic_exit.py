@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Plan 2 — Online Strategic-Frame Macro-ExIt + Interleaved CRN-RGSC PPO (`train_strategic_exit.py`).
+r"""Plan 2 — Online Strategic-Frame Macro-ExIt + Interleaved Turn-stratified TTL=1 RGSC PPO (`train_strategic_exit.py`).
 
 Uses ultra-fast `M0b` (`MacroSearch-Micro`: K=4, H=4, 1-ply, 0 verify -> 72.5% WR / +12.97 VP vs 3.0B
 Greedy in 0.41s/g on L4!) as an online Expert Iteration teacher strictly over strategic frames
@@ -19,7 +19,7 @@ Strict Sprint 4B Guardrails:
      `non_strategic_kl` pin on `act_build / discard_hand / take_card` frames!
   5. 100% deal-disjoint (`deal_seed`) 90/10 train/val split monitoring `val_dq_gain`, `val_cf`, `val_ent`,
      and `val_non_strat_kl`.
-  6. Interleaved short `CRN-RGSC` PPO polish (`4M-8M` frames on `PpoVecEnv`) keeping `act_build /
+  6. Interleaved short `Turn-stratified TTL=1 RGSC` PPO polish (`4M-8M` frames on `PpoVecEnv`) keeping `act_build /
      discard_hand / take_card` and `V_world` sharp & calibrated.
   7. Auto-saves `best_exit.pt` ONLY if `val_dq_gain > 0` AND 0-sim H2H beats `3.0B` base (`wr > 0.50`).
   8. Sacred holdout range `[20261200, 20262500]` strictly forbidden.
@@ -44,7 +44,9 @@ from torch.nn import functional as F
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str((Path(__file__).resolve().parents[3] / "oracle" / "python-marine-draft")),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+        "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/"
+        "research/python-marine-draft-20261114",
     )
 )
 RS_ROOT = Path(os.environ.get("ARKNOVA_RS_ROOT", str(Path(__file__).resolve().parents[2])))
@@ -98,7 +100,7 @@ STRATEGIC_FRAME_NAMES: tuple[str, ...] = (
 STRATEGIC_FRAME_WORD_IDS: frozenset[int] = frozenset(
     int(encode.WORD_INDEX[k]) for k in STRATEGIC_FRAME_NAMES if k in encode.WORD_INDEX
 )
-# Modules strictly frozen during supervised ExIt steps (unfrozen for CRN-RGSC PPO polish!)
+# Modules strictly frozen during supervised ExIt steps (unfrozen for Turn-stratified TTL=1 RGSC PPO polish!)
 _EXIT_FROZEN_PREFIXES: tuple[str, ...] = (
     "value_trunk",
     "val_head",
@@ -820,7 +822,7 @@ def run_crn_rgsc_ppo_polish(
     minibatch_size: int,
     use_bf16: bool,
 ) -> dict[str, Any]:
-    """Short `CRN-RGSC` PPO polish keeping `act_build / discard_hand / take_card` & `V_world` calibrated."""
+    """Short `Turn-stratified TTL=1 RGSC` PPO polish keeping `act_build / discard_hand / take_card` & `V_world` calibrated."""
     if int(rollouts) <= 0:
         return {"rollouts": 0, "decisions": 0}
     t0 = time.perf_counter()
@@ -921,7 +923,7 @@ def run_crn_rgsc_ppo_polish(
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="Plan 2 Online Strategic-Frame Macro-ExIt (`M0b`) + Interleaved CRN-RGSC PPO."
+        description="Plan 2 Online Strategic-Frame Macro-ExIt (`M0b`) + Interleaved Turn-stratified TTL=1 RGSC PPO."
     )
     ap.add_argument("--ckpt", type=str, required=True, help="Starting & frozen anchor champion checkpoint (e.g. ema_2400M.pt)")
     ap.add_argument("--out-dir", type=str, required=True, help="Directory for iter checkpoints & best_exit.pt")
@@ -950,8 +952,8 @@ def main() -> None:
     ap.add_argument("--exit-lr", type=float, default=2.0e-5)
     ap.add_argument("--minibatch-size", type=int, default=256)
     ap.add_argument("--ema-decay", type=float, default=0.90)
-    # Interleaved CRN-RGSC PPO polish
-    ap.add_argument("--ppo-polish-rollouts", type=int, default=80, help="Short CRN-RGSC PPO rollouts/iter (0 to skip)")
+    # Interleaved Turn-stratified TTL=1 RGSC PPO polish
+    ap.add_argument("--ppo-polish-rollouts", type=int, default=80, help="Short Turn-stratified TTL=1 RGSC PPO rollouts/iter (0 to skip)")
     ap.add_argument("--ppo-envs-per-pool", type=int, default=1024)
     ap.add_argument("--ppo-num-pools", type=int, default=2, choices=[1, 2])
     ap.add_argument("--ppo-horizon", type=int, default=32)
@@ -1188,7 +1190,7 @@ def main() -> None:
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-            # D. Interleaved short CRN-RGSC PPO polish
+            # D. Interleaved short Turn-stratified TTL=1 RGSC PPO polish
             ppo_stats = run_crn_rgsc_ppo_polish(
                 net,
                 ema,

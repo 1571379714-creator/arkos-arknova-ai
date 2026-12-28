@@ -196,6 +196,14 @@ func (s *Server) runBots(r *Room) {
 		state, seq := r.State, len(r.Events)
 		roomCode := r.Code
 		pyWorker := r.pyWorker
+		if pyWorker == nil {
+			pyWorker = s.pyWorker
+			r.pyWorker = pyWorker
+		}
+		var pyNeedRebuild bool
+		if eng == "python" && pyWorker != nil {
+			pyNeedRebuild = pyWorker.Gen() == 0 || r.pyBuiltGen != pyWorker.Gen() || r.pyBuiltSeq != seq || len(r.History) != seq+1
+		}
 		if state.Turn != turn {
 			turn = state.Turn
 			steps = 0
@@ -235,9 +243,33 @@ func (s *Server) runBots(r *Room) {
 				r.Unlock()
 				return
 			}
+			if pyNeedRebuild {
+				if rerr := r.ensurePyRoomUnlocked(pyWorker); rerr != nil {
+					r.Lock()
+					s.botFailureLocked(r, rerr)
+					r.Unlock()
+					return
+				}
+				r.Lock()
+				if len(r.Events) == seq && r.State != nil {
+					state = r.State
+				}
+				r.Unlock()
+			}
 			switch pol {
 			case "python-ppo", "python-heuristic":
+				genBefore := pyWorker.Gen()
 				method, cmd, _, err := pyWorker.PythonAdvice(roomCode, who, pol, budget, compute)
+				if shouldAutoRebuildAndRetry(pyWorker, genBefore, err) {
+					if rerr := r.ensurePyRoomUnlocked(pyWorker); rerr == nil {
+						r.Lock()
+						if len(r.Events) == seq && r.State != nil {
+							state = r.State
+						}
+						r.Unlock()
+						method, cmd, _, err = pyWorker.PythonAdvice(roomCode, who, pol, budget, compute)
+					}
+				}
 				r.Lock()
 				if r.botStop {
 					r.botRunning = false
@@ -254,16 +286,20 @@ func (s *Server) runBots(r *Room) {
 					r.Unlock()
 					return
 				}
-				if len(r.History) != len(r.Events)+1 {
-					r.History, err = pyWorker.RebuildRoom(r.Code, r.Seed, roomSeatNames(r), r.Options, r.Events, r.PythonMergeEffects)
-					if err != nil {
-						s.botFailureLocked(r, err)
-						r.Unlock()
-						return
-					}
+				if err = r.ensurePyRoomLocked(pyWorker); err != nil {
+					s.botFailureLocked(r, err)
+					r.Unlock()
+					return
 				}
 				cmd.Player = who
-				next, err := pyWorker.ApplyCommand(r.Code, who, cmd)
+				genApply := pyWorker.Gen()
+				next, execAct, err := pyWorker.ApplyCommand(r.Code, who, cmd, seq)
+				if shouldAutoRebuildAndRetry(pyWorker, genApply, err) {
+					r.pyBuiltSeq = -1
+					if rerr := r.ensurePyRoomLocked(pyWorker); rerr == nil {
+						next, execAct, err = pyWorker.ApplyCommand(r.Code, who, cmd, seq)
+					}
+				}
 				if err != nil {
 					s.botFailureLocked(r, ExplicitBotPolicyError{Msg: err.Error()})
 					r.Unlock()
@@ -273,13 +309,25 @@ func (s *Server) runBots(r *Room) {
 					r.Unlock()
 					return
 				}
+				r.recordExecutedAction(execAct)
 				recovery = false
 				notify(r)
 				r.Unlock()
 				continue
 
 			case "go-h-bridge":
+				genBefore := pyWorker.Gen()
 				bridgeState, forced, err := pyWorker.PrepareHBridge(roomCode, who)
+				if shouldAutoRebuildAndRetry(pyWorker, genBefore, err) {
+					if rerr := r.ensurePyRoomUnlocked(pyWorker); rerr == nil {
+						r.Lock()
+						if len(r.Events) == seq && r.State != nil {
+							state = r.State
+						}
+						r.Unlock()
+						bridgeState, forced, err = pyWorker.PrepareHBridge(roomCode, who)
+					}
+				}
 				if err != nil {
 					r.Lock()
 					s.botFailureLocked(r, ExplicitBotPolicyError{Msg: err.Error()})
@@ -311,7 +359,18 @@ func (s *Server) runBots(r *Room) {
 					r.Unlock()
 					continue
 				}
+				if err = r.ensurePyRoomLocked(pyWorker); err != nil {
+					s.botFailureLocked(r, err)
+					r.Unlock()
+					return
+				}
+				genApply := pyWorker.Gen()
 				cmd, method, _, next, err := pyWorker.ApplyHBridge(r.Code, who, cands)
+				if shouldAutoRebuildAndRetry(pyWorker, genApply, err) {
+					if rerr := r.ensurePyRoomLocked(pyWorker); rerr == nil {
+						cmd, method, _, next, err = pyWorker.ApplyHBridge(r.Code, who, cands)
+					}
+				}
 				if err != nil {
 					s.botFailureLocked(r, ExplicitBotPolicyError{Msg: err.Error()})
 					r.Unlock()
@@ -457,9 +516,12 @@ func (s *Server) commitBotStepLocked(r *Room, seq int, prevState, next *game.Sta
 		r.DecisionTimings = r.DecisionTimings[:oldTimings]
 		r.TurnClock = clock
 		if normalizedRoomEngine(r.Engine) == "python" && r.pyWorker != nil {
-			if rebuilt, rerr := r.pyWorker.RebuildRoom(r.Code, r.Seed, roomSeatNames(r), r.Options, r.Events, r.PythonMergeEffects); rerr == nil && len(rebuilt) > 0 {
+			if rebuilt, _, rerr := r.pyWorker.RebuildRoomEx(r.Code, r.Seed, roomSeatNames(r), r.Options, r.Events, r.PythonMergeEffects, true); rerr == nil && len(rebuilt) > 0 {
 				r.History = rebuilt
 				r.State = rebuilt[len(rebuilt)-1]
+				r.pyBuiltGen = r.pyWorker.Gen()
+				r.pyBuiltSeq = len(r.Events)
+				r.invalidatePyCachesLocked()
 			}
 		}
 		s.botFailureLocked(r, err)
@@ -467,6 +529,11 @@ func (s *Server) commitBotStepLocked(r *Room, seq int, prevState, next *game.Sta
 	}
 	r.State = next
 	r.History = append(r.History, next)
+	if normalizedRoomEngine(r.Engine) == "python" && r.pyWorker != nil {
+		r.pyBuiltGen = r.pyWorker.Gen()
+		r.pyBuiltSeq = len(r.Events)
+	}
+	r.invalidatePyCachesLocked()
 	s.scheduleTimeoutLocked(r)
 	return true
 }
@@ -485,6 +552,21 @@ func (s *Server) botFailureLocked(r *Room, err error) {
 	notify(r)
 }
 
+func playerCanDecide(st *game.State, who int) bool {
+	if st == nil || st.Phase == "ended" || who < 0 || who >= len(st.Players) {
+		return false
+	}
+	if len(st.Pending) > 0 {
+		for _, p := range st.Pending {
+			if p.Player == who {
+				return true
+			}
+		}
+		return false
+	}
+	return game.DecisionPlayer(st) == who
+}
+
 func (s *Server) hint(w http.ResponseWriter, req *http.Request) {
 	r, err := s.get(req)
 	if err != nil {
@@ -501,13 +583,22 @@ func (s *Server) hint(w http.ResponseWriter, req *http.Request) {
 	if normalizedRoomEngine(r.Engine) == "python" {
 		code := r.Code
 		state, seq := r.State, len(r.Events)
-		if state == nil || state.Phase == "ended" || game.DecisionPlayer(state) != who {
-			r.Unlock()
-			sendError(w, 409, errors.New("请在轮到自己选择时查看提示"))
-			return
+		qEvalOnly := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("evalOnly")))
+		evalOnly := qEvalOnly == "1" || qEvalOnly == "true" || qEvalOnly == "yes"
+		atSeq := -1
+		if qAtSeq := strings.TrimSpace(req.URL.Query().Get("atSeq")); qAtSeq != "" {
+			var parsedSeq int
+			if _, perr := fmt.Sscanf(qAtSeq, "%d", &parsedSeq); perr != nil || parsedSeq < 0 || parsedSeq > seq {
+				r.Unlock()
+				sendError(w, 400, errors.New("无效的 atSeq 参数"))
+				return
+			}
+			atSeq = parsedSeq
 		}
-		turnNum := state.Turn
 		budget := normalizedBotBudget(r.BotBudget)
+		if evalOnly {
+			budget = "low"
+		}
 		compute := normalizedBotCompute(r.BotCompute)
 		topK := 3
 		if qBudget := strings.TrimSpace(req.URL.Query().Get("budget")); qBudget != "" {
@@ -532,12 +623,63 @@ func (s *Server) hint(w http.ResponseWriter, req *http.Request) {
 				topK = parsedK
 			}
 		}
-		r.Unlock()
-		if s.pyWorker == nil {
+		pw := r.pyWorker
+		if pw == nil {
+			pw = s.pyWorker
+			r.pyWorker = pw
+		}
+		if pw == nil {
+			r.Unlock()
 			sendError(w, 503, errors.New("Python worker 尚未就绪"))
 			return
 		}
-		advice, hintMeta, err := s.pyWorker.PythonHint(code, who, turnNum, topK, budget, compute)
+		// RT-61: Rebuild room history FIRST via serialized lock-free helper whenever missing/stale
+		// (especially before validating historical `atSeq`, NEVER falling back to latest `r.State`!).
+		needRebuild := pw.Gen() == 0 || r.pyBuiltGen != pw.Gen() || r.pyBuiltSeq != seq || len(r.History) != seq+1 || (atSeq >= 0 && atSeq >= len(r.History))
+		if needRebuild {
+			r.Unlock()
+			if rerr := r.ensurePyRoomUnlocked(pw); rerr != nil {
+				sendError(w, 500, rerr)
+				return
+			}
+			r.Lock()
+			state, seq = r.State, len(r.Events)
+		}
+		var targetState *game.State
+		if atSeq >= 0 {
+			if atSeq >= len(r.History) {
+				r.Unlock()
+				sendError(w, 409, errors.New("历史局面尚未重建完成，请重试"))
+				return
+			}
+			targetState = r.History[atSeq]
+		} else {
+			targetState = state
+		}
+		if evalOnly {
+			if state == nil || targetState == nil {
+				r.Unlock()
+				sendError(w, 409, errors.New("对局尚未开始"))
+				return
+			}
+		} else {
+			// RT-39 & RT-34 & RT-61: Support simultaneous multi-seat decisions (`playerCanDecide`) AND verified historical `atSeq`.
+			if targetState == nil || targetState.Phase == "ended" || !playerCanDecide(targetState, who) {
+				r.Unlock()
+				sendError(w, 409, errors.New("请在轮到自己选择时查看提示"))
+				return
+			}
+		}
+		turnNum := targetState.Turn
+		r.Unlock()
+
+		genBefore := pw.Gen()
+		advice, hintMeta, err := pw.PythonHint(code, who, turnNum, topK, budget, compute, evalOnly, atSeq)
+		if shouldAutoRebuildAndRetry(pw, genBefore, err) {
+			if rerr := r.ensurePyRoomUnlocked(pw); rerr == nil {
+				advice, hintMeta, err = pw.PythonHint(code, who, turnNum, topK, budget, compute, evalOnly, atSeq)
+			}
+		}
 		if err != nil {
 			sendError(w, 422, err)
 			return
@@ -552,7 +694,7 @@ func (s *Server) hint(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	state, seq := r.State, len(r.Events)
-	if state == nil || state.Phase == "ended" || game.DecisionPlayer(state) != who {
+	if state == nil || state.Phase == "ended" || !playerCanDecide(state, who) {
 		r.Unlock()
 		sendError(w, 409, errors.New("请在轮到自己选择时查看提示"))
 		return
@@ -583,11 +725,14 @@ type TrainingEntry struct {
 	Reasons   []string `json:"reasons"`
 }
 type TrainingAnalysis struct {
-	Player     int             `json:"player"`
-	Name       string          `json:"name"`
-	Method     string          `json:"method"`
-	Summary    string          `json:"summary"`
-	Decisions  int             `json:"decisions"`
+	Player        int             `json:"player"`
+	Name          string          `json:"name"`
+	Method        string          `json:"method"`
+	Fallback      bool            `json:"fallback,omitempty"`
+	FallbackSteps int             `json:"fallbackSteps,omitempty"`
+	FallbackModel string          `json:"fallbackModel,omitempty"`
+	Summary       string          `json:"summary"`
+	Decisions     int             `json:"decisions"`
 	Overview   json.RawMessage `json:"overview,omitempty"`
 	Kline      json.RawMessage `json:"kline,omitempty"`
 	Breaks     json.RawMessage `json:"breaks,omitempty"`
@@ -622,15 +767,6 @@ func (s *Server) analysis(w http.ResponseWriter, req *http.Request) {
 			send(w, 200, cached)
 			return
 		}
-		pw := r.pyWorker
-		if pw == nil {
-			pw = s.pyWorker
-		}
-		if pw == nil {
-			r.Unlock()
-			sendError(w, 503, errors.New("Python worker 尚未就绪"))
-			return
-		}
 		code := r.Code
 		names := roomSeatNames(r)
 		seed := r.Seed
@@ -638,15 +774,35 @@ func (s *Server) analysis(w http.ResponseWriter, req *http.Request) {
 		evs := append([]game.Event{}, r.Events...)
 		merge := r.PythonMergeEffects
 		compute := normalizedBotCompute(r.BotCompute)
-		needRebuild := len(r.History) != len(r.Events)+1
-		r.Unlock()
-		if needRebuild {
-			if _, rerr := pw.RebuildRoom(code, seed, names, opts, evs, merge); rerr != nil {
-				sendError(w, 500, rerr)
+		if qCompute := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("compute"))); qCompute != "" {
+			if qCompute != "gpu" && qCompute != "cpu" {
+				r.Unlock()
+				sendError(w, 400, errors.New("赛后分析算力 compute 仅支持 gpu 或 cpu"))
 				return
 			}
+			compute = qCompute
 		}
-		report, aerr := pw.PythonAnalysis(code, who, names, compute)
+		r.Unlock()
+
+		// RT-75: Run 180s post-game `/analysis` on a dedicated `analysisWorker` process
+		// completely isolated from `s.pyWorker.mu` so live `/commands` & `/hint` never block!
+		apw, werr := s.getOrStartAnalysisWorker()
+		if werr != nil {
+			sendError(w, 503, fmt.Errorf("赛后分析 worker 尚未就绪: %w", werr))
+			return
+		}
+		if _, _, rerr := apw.RebuildRoomEx(code, seed, names, opts, evs, merge, true); rerr != nil {
+			sendError(w, 500, rerr)
+			return
+		}
+		defer func() { _ = apw.DeleteRoom(code) }()
+		genBefore := apw.Gen()
+		report, aerr := apw.PythonAnalysis(code, who, names, compute)
+		if shouldAutoRebuildAndRetry(apw, genBefore, aerr) {
+			if _, _, rerr := apw.RebuildRoomEx(code, seed, names, opts, evs, merge, true); rerr == nil {
+				report, aerr = apw.PythonAnalysis(code, who, names, compute)
+			}
+		}
 		if aerr != nil {
 			sendError(w, 422, aerr)
 			return
