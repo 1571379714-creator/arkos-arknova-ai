@@ -8,6 +8,7 @@
  export let card:ReferenceCard;export let upgraded=false;export let power:number|undefined=undefined;
  let failedSources:Record<string,boolean>={};
  onMount(initializeVisualStyle);
+ $: if($visualStyle||$locale){failedSources={};}
  $: face=actionFace(card,upgraded);
  $: localizedActionSource=actionCardImageSrc(face.kind,face.variant,upgraded,$locale);
  $: legacyActionSource=`/reference-cards/actions/${face.kind}_${face.variant}_${upgraded?2:1}.webp`;

@@ -2119,7 +2119,7 @@ func (s *Server) load() error {
 		if e = json.Unmarshal(b, &rec); e == nil && rec.Version != game.RulesVersion {
 			e = errors.New("规则版本不兼容")
 		}
-		if e == nil && !compatibleContent(rec.Version, rec.ContentHash, game.ContentHash()) {
+		if e == nil && normalizedRoomEngine(rec.Engine) != "python" && !compatibleContent(rec.Version, rec.ContentHash, game.ContentHash()) {
 			e = errors.New("结算规则或卡牌内容版本不兼容，原存档已保留")
 		}
 		if e == nil && (!codePattern.MatchString(rec.Code) || rec.Capacity < 1 || rec.Capacity > 4 || len(rec.Seats) > rec.Capacity || (rec.Started && len(rec.Seats) != rec.Capacity)) {

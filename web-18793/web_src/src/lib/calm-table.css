@@ -27,11 +27,12 @@ div.exercise-shell.bga-layout .journal{background:#f5f1e7;border:0;box-shadow:0 
 div.exercise-shell.bga-layout .journal li{border-bottom-color:#6371581a}
 
 /* The tray can span the viewport, but its backing stops at the last card. */
-div.exercise-shell.bga-layout section.hand.card-tray,div.arena-shell.bga-layout section.hand.card-tray{height:268px;background:transparent;border:0;box-shadow:none;padding:0;pointer-events:none}
+div.exercise-shell.bga-layout section.hand.card-tray,div.arena-shell.bga-layout section.hand.card-tray{height:296px;background:transparent;border:0;box-shadow:none;padding:0;pointer-events:none}
 div.exercise-shell.bga-layout .card-tray .tray-handle,div.arena-shell.bga-layout .card-tray .tray-handle{pointer-events:auto;left:0}
 div.exercise-shell.bga-layout .card-tray .tray-panel,div.arena-shell.bga-layout .card-tray .tray-panel{box-sizing:border-box;width:max-content;max-width:100%;height:100%;background:rgba(18,24,23,.67);border:0;border-radius:5px 5px 0 0;pointer-events:auto;color:#f2f3eb}
-div.exercise-shell.bga-layout .card-tray .card-row,div.arena-shell.bga-layout .card-tray .card-row{height:268px;width:max-content;max-width:100%;padding:13px 5px 2px;gap:8px;scrollbar-color:#c5cdc080 transparent}
-div.exercise-shell.bga-layout .card-tray .card-row>:not(.tray-empty),div.arena-shell.bga-layout .card-tray .card-row>:not(.tray-empty){zoom:1.1}
+div.exercise-shell.bga-layout .card-tray .card-row,div.arena-shell.bga-layout .card-tray .card-row{height:296px;width:max-content;max-width:100%;padding:12px 6px 4px;gap:9px;scrollbar-color:#c5cdc080 transparent}
+div.exercise-shell.bga-layout .card-tray .card-row>:not(.tray-empty),div.arena-shell.bga-layout .card-tray .card-row>:not(.tray-empty){zoom:1}
+div.exercise-shell.bga-layout .card-tray .table-card:not(.expanded),div.arena-shell.bga-layout .card-tray .table-card:not(.expanded){--card-width:194px}
 div.exercise-shell.bga-layout .card-tray .tray-handle button,div.arena-shell.bga-layout .card-tray .tray-handle button{background:#303c36e6;border:0;color:#c8d0c9;box-shadow:none}
 div.exercise-shell.bga-layout .card-tray .tray-tabs button.active,div.arena-shell.bga-layout .card-tray .tray-tabs button.active{background:#18201be8;color:#f5f3e9;border:0;box-shadow:inset 0 2px #b7c9b2}
 div.exercise-shell.bga-layout .card-tray .tray-tabs b,div.arena-shell.bga-layout .card-tray .tray-tabs b{background:#ffffff18;color:#eff2e8}
@@ -62,21 +63,30 @@ div.exercise-shell.bga-layout .played-stack .table-card:not(.expanded){--card-wi
 div.exercise-shell.bga-layout .played-stack .table-card:is(:hover,:focus-visible){z-index:5;box-shadow:0 4px 14px #24372a55;transform:translateY(-3px)}
 
 div.exercise-shell.bga-layout .played .played-stack{grid-template-columns:repeat(2,minmax(0,180px))}
-div.bga-layout .table-card.reference-style:not(.expanded){grid-template-rows:auto 20px minmax(0,1fr) 20px}
-div.bga-layout .table-card.reference-style.sponsor:not(.expanded){grid-template-rows:auto 20px minmax(0,1fr) 21px}
-div.bga-layout .table-card.reference-style.project-visual-card:not(.expanded){grid-template-rows:auto 20px minmax(0,1fr) 14px}
+div.bga-layout .table-card.reference-style:not(.expanded){grid-template-rows:auto 23px minmax(0,1fr) 20px}
+div.bga-layout .table-card.reference-style.sponsor:not(.expanded){grid-template-rows:auto 23px minmax(0,1fr) 21px}
+div.bga-layout .table-card.reference-style.project-visual-card:not(.expanded){grid-template-rows:auto 23px minmax(0,1fr) 14px}
 div.bga-layout .table-card.reference-style:not(.expanded) .paper-picture{height:auto;min-height:0}
-div.bga-layout .table-card.reference-style:not(.expanded) .paper-name{height:20px;line-height:20px;font-size:11px}
+div.bga-layout .table-card.reference-style:not(.expanded) .paper-name{height:23px;line-height:23px;font-size:13px;font-weight:700}
 div.bga-layout .table-card.reference-style:not(.expanded) .paper-bottom{height:20px;box-sizing:border-box;padding-top:0}
 div.bga-layout .table-card.reference-style.sponsor:not(.expanded) .paper-bottom{height:21px}
 div.bga-layout .table-card.reference-style.project-visual-card:not(.expanded) .paper-bottom{height:14px}
 div.bga-layout .market .table-card .paper-text.project-visual,div.bga-layout .market-cards .table-card .paper-text.project-visual{padding:2px 2px 0}
 div.exercise-shell.bga-layout .played-stack .paper-tab{display:none}
 
-div.bga-layout .table-card.reference-style:not(.expanded) .face-line{height:13.5px;min-height:13.5px;font-size:10.5px;line-height:13.5px;gap:2px}
-div.bga-layout .table-card.reference-style:not(.expanded) .face-line svg{width:12px;height:12px}
+div.bga-layout .table-card.reference-style:not(.expanded) .face-line{height:17px;min-height:17px;font-size:12.5px;line-height:17px;gap:3px;font-weight:400}
+div.bga-layout .table-card.reference-style:not(.expanded) .face-line svg{width:14px;height:14px}
+div.bga-layout .table-card.reference-style:not(.expanded) .more-effects,div.bga-layout .table-card.reference-style:not(.expanded) .reef-label{height:14px;line-height:14px;font-size:10.5px}
 div.bga-layout .table-card.reference-style:not(.expanded) .paper-text{padding:2px 4px 1px;gap:0}
 div.bga-layout .market .table-card .paper-text,div.bga-layout .market-cards .table-card .paper-text{padding:2px 4px 1px}
+div.bga-layout .card-tray .table-card.reference-style:not(.expanded){grid-template-rows:auto 25px minmax(0,1fr) 22px}
+div.bga-layout .card-tray .table-card.reference-style.sponsor:not(.expanded){grid-template-rows:auto 25px minmax(0,1fr) 23px}
+div.bga-layout .card-tray .table-card.reference-style:not(.expanded) .paper-name{height:25px;line-height:25px;font-size:14px}
+div.bga-layout .card-tray .table-card.reference-style:not(.expanded) .paper-bottom{height:22px}
+div.bga-layout .card-tray .table-card.reference-style.sponsor:not(.expanded) .paper-bottom{height:23px}
+div.bga-layout .card-tray .table-card.reference-style:not(.expanded) .face-line{height:19px;min-height:19px;font-size:13.5px;line-height:19px;gap:3.5px}
+div.bga-layout .card-tray .table-card.reference-style:not(.expanded) .face-line svg{width:15px;height:15px}
+div.bga-layout .card-tray .table-card.reference-style:not(.expanded) .more-effects,div.bga-layout .card-tray .table-card.reference-style:not(.expanded) .reef-label{height:15px;line-height:15px;font-size:11px}
 
 /* Intrinsic hand-card width: wrappers must match the rendered card instead of a narrower fallback. */
 div.exercise-shell.bga-layout .card-tray .hand-card,div.arena-shell.bga-layout .card-tray .hand-card{width:max-content;min-width:0}
@@ -86,50 +96,50 @@ div.exercise-shell.bga-layout .card-tray .hand-card,div.arena-shell.bga-layout .
  div.exercise-shell.bga-layout .card-tray .card-row>:not(.tray-empty),
  div.arena-shell.bga-layout .card-tray .card-row>:not(.tray-empty){zoom:1}
  div.exercise-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)),
- div.arena-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)){height:min(226px,35dvh)}
+ div.arena-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)){height:min(254px,38dvh)}
  div.exercise-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)),
- div.arena-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)){height:min(226px,35dvh)}
+ div.arena-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)){height:min(254px,38dvh)}
  div.exercise-shell.bga-layout .card-tray .table-card:not(.expanded),
- div.arena-shell.bga-layout .card-tray .table-card:not(.expanded){--card-width:132px}
+ div.arena-shell.bga-layout .card-tray .table-card:not(.expanded){--card-width:166px}
 }
 @media(max-height:640px){
  div.exercise-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)),
- div.arena-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)){height:min(196px,36dvh)}
+ div.arena-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)){height:min(212px,39dvh)}
  div.exercise-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)),
- div.arena-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)){height:min(196px,36dvh)}
+ div.arena-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)){height:min(212px,39dvh)}
  div.exercise-shell.bga-layout .card-tray .table-card:not(.expanded),
- div.arena-shell.bga-layout .card-tray .table-card:not(.expanded){--card-width:114px}
+ div.arena-shell.bga-layout .card-tray .table-card:not(.expanded){--card-width:138px}
 }
 @media(max-width:640px){
  div.exercise-shell.bga-layout,
  div.arena-shell.bga-layout{padding-bottom:calc(68px + env(safe-area-inset-bottom,0px))}
  div.exercise-shell.bga-layout:has(.hand:not(.collapsed)),
  div.arena-shell.bga-layout:has(.hand:not(.collapsed)),
- div.arena-shell.bga-layout:has(.card-tray:not(.collapsed)){padding-bottom:calc(232px + env(safe-area-inset-bottom,0px))}
+ div.arena-shell.bga-layout:has(.card-tray:not(.collapsed)){padding-bottom:calc(248px + env(safe-area-inset-bottom,0px))}
  div.exercise-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)),
- div.arena-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)){height:calc(min(188px,28dvh) + env(safe-area-inset-bottom,0px))}
+ div.arena-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)){height:calc(min(204px,31dvh) + env(safe-area-inset-bottom,0px))}
  div.exercise-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)),
- div.arena-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)){height:min(188px,28dvh);padding:12px 5px 4px;gap:6px;-webkit-overflow-scrolling:touch}
+ div.arena-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)){height:min(204px,31dvh);padding:12px 5px 4px;gap:6px;-webkit-overflow-scrolling:touch}
  div.exercise-shell.bga-layout .card-tray .tray-panel,
  div.arena-shell.bga-layout .card-tray .tray-panel{padding-bottom:env(safe-area-inset-bottom,0px)}
  div.exercise-shell.bga-layout .card-tray .table-card:not(.expanded),
- div.arena-shell.bga-layout .card-tray .table-card:not(.expanded){--card-width:108px}
- div.bga-layout .table-card.reference-style:not(.expanded){grid-template-rows:auto 17px minmax(0,1fr) 17px}
- div.bga-layout .table-card.reference-style.sponsor:not(.expanded){grid-template-rows:auto 17px minmax(0,1fr) 18px}
- div.bga-layout .table-card.reference-style.project-visual-card:not(.expanded){grid-template-rows:auto 17px minmax(0,1fr) 13px}
- div.bga-layout .table-card.reference-style:not(.expanded) .paper-name{height:17px;line-height:17px;font-size:9.5px}
- div.bga-layout .table-card.reference-style:not(.expanded) .paper-bottom{height:17px}
- div.bga-layout .table-card.reference-style.sponsor:not(.expanded) .paper-bottom{height:18px}
+ div.arena-shell.bga-layout .card-tray .table-card:not(.expanded){--card-width:124px}
+ div.bga-layout .table-card.reference-style:not(.expanded){grid-template-rows:auto 19px minmax(0,1fr) 18px}
+ div.bga-layout .table-card.reference-style.sponsor:not(.expanded){grid-template-rows:auto 19px minmax(0,1fr) 19px}
+ div.bga-layout .table-card.reference-style.project-visual-card:not(.expanded){grid-template-rows:auto 19px minmax(0,1fr) 13px}
+ div.bga-layout .table-card.reference-style:not(.expanded) .paper-name{height:19px;line-height:19px;font-size:11.5px}
+ div.bga-layout .table-card.reference-style:not(.expanded) .paper-bottom{height:18px}
+ div.bga-layout .table-card.reference-style.sponsor:not(.expanded) .paper-bottom{height:19px}
  div.bga-layout .table-card.reference-style.project-visual-card:not(.expanded) .paper-bottom{height:13px}
  div.bga-layout .table-card.reference-style:not(.expanded) .paper-text{padding:1px 3px 0;gap:0}
- div.bga-layout .table-card.reference-style:not(.expanded) .face-line{height:10px;min-height:10px;font-size:8.5px;line-height:10px;gap:1.5px}
- div.bga-layout .table-card.reference-style:not(.expanded) .face-line svg{width:9.5px;height:9.5px}
+ div.bga-layout .table-card.reference-style:not(.expanded) .face-line{height:14px;min-height:14px;font-size:11px;line-height:14px;gap:2px}
+ div.bga-layout .table-card.reference-style:not(.expanded) .face-line svg{width:12px;height:12px}
 }
 @media(max-height:480px){
  div.exercise-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)),
- div.arena-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)){height:min(158px,41dvh)}
+ div.arena-shell.bga-layout section.hand.card-tray:not(.collapsed):not(:has(.tray-empty)){height:min(170px,41dvh)}
  div.exercise-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)),
- div.arena-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)){height:min(158px,41dvh)}
+ div.arena-shell.bga-layout .card-tray .card-row:not(:has(.tray-empty)){height:min(170px,41dvh)}
  div.exercise-shell.bga-layout .card-tray .table-card:not(.expanded),
- div.arena-shell.bga-layout .card-tray .table-card:not(.expanded){--card-width:96px}
+ div.arena-shell.bga-layout .card-tray .table-card:not(.expanded){--card-width:108px}
 }

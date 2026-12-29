@@ -15,6 +15,7 @@
  let detail:ReferenceCard|null=null;
  let panel:HTMLElement;
  let failedHoverImg='';
+ $: if($visualStyle||$locale){failedHoverImg='';}
  $: status=$hoveredCard?conditions?.[$hoveredCard.card.id]:undefined;
  $: hoverDisplaySlot=$hoveredCard?display.indexOf($hoveredCard.card.id)+1:0;
  $: hoverFullSrc=$hoveredCard&&$visualStyle==='image'?fullCardImageSrc($hoveredCard.card,$locale):null;
@@ -73,9 +74,9 @@
 {/if}
 {#if detail}{#key detail.key}<CardRules card={detail} condition={conditions?.[detail.id]} {setup} displaySlot={display.indexOf(detail.id)+1} initialDetailed onclose={()=>detail=null}/>{/key}{/if}
 <style>
- .card-hover-preview{position:fixed;z-index:900;box-sizing:border-box;width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:16px;overflow:auto;overscroll-behavior:contain;background:#f5edda;border:1px solid #9b895e;border-radius:10px;box-shadow:0 12px 40px #18291c66;color:#30392c;font-family:Arial,'Microsoft YaHei',sans-serif}
+ .card-hover-preview{position:fixed;z-index:900;box-sizing:border-box;width:min(540px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:14px;overflow:auto;overscroll-behavior:contain;background:#f5edda;border:1px solid #9b895e;border-radius:10px;box-shadow:0 12px 40px #18291c66;color:#30392c;font-family:Arial,'Microsoft YaHei',sans-serif}
  .hover-full-art-wrap{display:flex;flex-direction:column;align-items:center;gap:8px}
- .hover-full-art{display:block;width:min(360px,100%);height:auto;border-radius:10px;box-shadow:0 6px 20px #18241844}
+ .hover-full-art{display:block;width:auto;max-width:min(460px,100%);max-height:76dvh;height:auto;object-fit:contain;border-radius:10px;box-shadow:0 6px 20px #18241844;image-rendering:-webkit-optimize-contrast}
  .hover-slot-note{width:100%;box-sizing:border-box;padding:5px 9px;border-radius:5px;background:#e8ebd7;border:1px solid #aeb89a;color:#2e4a38;font-size:12px;text-align:center;font-weight:600}
  .hover-slot-note.live{background:#dcf0e5;border-color:#72a98b;color:#1b4d37}
  .hover-unplayable-coach{margin:0 0 12px;padding:9px 11px;border:1px solid #c19a70;border-left:4px solid #a85432;border-radius:5px;background:#f8e6ce;color:#6e3823;font-size:12.5px;line-height:1.5}

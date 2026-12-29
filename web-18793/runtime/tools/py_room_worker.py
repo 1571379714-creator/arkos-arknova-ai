@@ -5303,33 +5303,37 @@ def _maybe_replay_legacy_base_uni_order(
             target_verb = ""
     if target_verb in _ORDER_VERBS:
         return
-    if cmd.get("kind") == "choice" and choice_s.startswith("pyopt:") and not target_verb:
+    if cmd.get("kind") == "choice" and (choice_s.startswith("pyopt:") or choice_s.isdigit()) and not target_verb:
         return
+    _LEGACY_FIRST_SOURCES = frozenset({"hand", "science_rep", "build", "partner_zoo"})
     for _ in range(4):
         if not st.stack:
             return
         top = st.stack[-1]
-        if top.kind != "marine_reef_order" or top.player != seat or "items" not in top.data:
+        if top.kind != "marine_reef_order" or "items" not in top.data:
             return
         items = top.data.get("items") or []
-        rep_item_idx = next(
-            (
-                i
-                for i, it in enumerate(items)
-                if isinstance(it, dict)
-                and it.get("op") == "gain"
-                and it.get("kind") == "reputation"
-                and it.get("source") in ("hand", "science_rep")
-            ),
-            None,
-        )
-        if rep_item_idx is None:
-            return
         opts = engine.legal_options(st)
-        pick_opt = next(
-            (o for o in opts if o.key and o.key[0] == "reef" and o.key[-1] == rep_item_idx),
-            None,
-        )
+        pick_opt = next((o for o in opts if o.key == ("done",)), None) if len(opts) == 1 else None
+        if pick_opt is None:
+            if top.player != seat and cmd.get("kind") != "action":
+                return
+            rep_item_idx = next(
+                (
+                    i
+                    for i, it in enumerate(items)
+                    if isinstance(it, dict) and str(it.get("source") or "") in _LEGACY_FIRST_SOURCES
+                ),
+                None,
+            )
+            if rep_item_idx is None:
+                return
+            pick_opt = next(
+                (o for o in opts if o.key and o.key[0] == "reef" and o.key[-1] == rep_item_idx),
+                None,
+            )
+            if pick_opt is None:
+                pick_opt = next((o for o in opts if o.key == ("done",)), None)
         if pick_opt is None:
             return
         _public_step(st, pick_opt, entries, step_sink)
@@ -5342,7 +5346,57 @@ def _maybe_replay_legacy_base_uni_order(
                 _public_step(st, rem_opt, entries, step_sink)
 
 
+def _order_frame_item_count(frame: S.Frame) -> int:
+    if frame.kind == "marine_reef_order":
+        return len(frame.data.get("items") or ())
+    if frame.kind == "marine_project_reward_order":
+        has_tok = 1 if frame.data.get("token") is not None else 0
+        return has_tok + len(frame.data.get("program") or ())
+    return 0
+
+
+def _probe_same_turn_ok(
+    st: S.State,
+    seat: int,
+    first_cmd: dict[str, Any],
+    events: list[dict[str, Any]],
+    start_idx: int,
+    names: list[str],
+    turn_num: int,
+) -> bool:
+    """Dry-run `first_cmd` and up to 16 subsequent same-seat choice events on a clone.
+    Returns True if no ValueError is raised before the next action / undo / seat switch.
+    Used exclusively inside `_handle_rebuild_room` to disambiguate pre-audit two-stage
+    `marine_project_reward_order` clicks from post-audit flattened menu clicks."""
+    probe = S.clone(st)
+    try:
+        _step_and_log(probe, seat, first_cmd, names, turn_num)
+    except Exception:
+        return False
+    limit = min(len(events), start_idx + 17)
+    for j in range(start_idx + 1, limit):
+        nc = dict(events[j].get("command") or {})
+        nseat = int(nc.get("player", events[j].get("player", 0)))
+        if nc.get("kind") != "choice" or nseat != seat:
+            break
+        nc["player"] = nseat
+        try:
+            _step_and_log(probe, nseat, nc, names, turn_num)
+        except Exception:
+            return False
+    return True
+
+
 def _handle_rebuild_room(req: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return _handle_rebuild_room_impl(req, legacy_pre_issue2=bool(req.get("legacy_pre_issue2", False)))
+    except ValueError:
+        if req.get("legacy_pre_issue2"):
+            raise
+        return _handle_rebuild_room_impl(req, legacy_pre_issue2=True)
+
+
+def _handle_rebuild_room_impl(req: dict[str, Any], *, legacy_pre_issue2: bool = False) -> dict[str, Any]:
     code = str(req["code"])
     seed = int(req.get("seed") or 0)
     names = list(req["names"])
@@ -5350,6 +5404,10 @@ def _handle_rebuild_room(req: dict[str, Any]) -> dict[str, Any]:
     events = list(req.get("events") or [])
     force = bool(req.get("force", False))
     st0 = _new_python_state(seed, names, options, merge_effect_choices=bool(req.get("merge_effect_choices")))
+    if legacy_pre_issue2:
+        st0._legacy_pre_issue2 = True
+        for _p in st0.players:
+            _p._legacy_pre_issue2 = True
     eff_seed = _effective_seed(seed)
     t0 = 1 if _is_clean_turn_start(st0) else 0
     states = [st0]
@@ -5358,6 +5416,13 @@ def _handle_rebuild_room(req: dict[str, Any]) -> dict[str, Any]:
     snaps = [synthesize_go_state(st0, names, options, eff_seed, turn_num=t0, round_num=1)]
     recorded_events: list[dict[str, Any]] = []
     rust_steps: list[list[tuple[str, int, str]]] = [[]]
+    # Track 1-remaining-item `marine_reef_order` / `marine_project_reward_order` auto-resolutions
+    # and pre-audit two-stage `marine_project_reward_order` menus (`[project, cube]` -> `[project 0, 1]`)
+    # so pre-audit historical saves replay cleanly without affecting live play or new saves.
+    legacy_reef_confirms: dict[int, int] = {}
+    legacy_reef_history: list[dict[int, int]] = [{}]
+    legacy_proj_stage2: dict[int, bool] = {}
+    legacy_proj_history: list[dict[int, bool]] = [{}]
     cur = st0
     for idx, ev in enumerate(events):
         cmd = dict(ev.get("command") or {})
@@ -5370,19 +5435,128 @@ def _handle_rebuild_room(req: dict[str, Any]) -> dict[str, Any]:
             r_cur = rounds[target] if 0 <= target < len(rounds) else rounds[-1]
             recorded_events.append({"command": cmd, "undoTo": target, "objectiveOnly": obj_only})
             rust_steps.append(list(rust_steps[target]))
+            legacy_reef_confirms = dict(legacy_reef_history[target]) if 0 <= target < len(legacy_reef_history) else {}
+            legacy_proj_stage2 = dict(legacy_proj_history[target]) if 0 <= target < len(legacy_proj_history) else {}
         else:
             nxt = S.clone(cur)
             step_rec: list[tuple[str, int, str]] = []
-            _maybe_replay_legacy_base_uni_order(nxt, seat, cmd, [], step_rec)
-            _step_and_log(nxt, seat, cmd, names, turns[-1], step_sink=step_rec)
-            t_cur = _advance_turn_num(turns[-1], cur, nxt)
-            r_cur = _advance_round_num(rounds[-1], cur, nxt)
-            recorded_events.append({"command": cmd})
-            rust_filtered = [item for item in step_rec if not str(item[0]).startswith("skip:")]
-            rust_steps.append(list(rust_steps[-1]) + rust_filtered)
+            # Absorb legacy 1-item `marine_reef_order` / `marine_project_reward_order` confirmation clicks
+            # that effects.py / marine.py now auto-resolve.
+            top_cur = nxt.stack[-1] if nxt.stack else None
+            c_choice = str(cmd.get("choice") or "")
+            c_target = str(cmd.get("target") or "")
+            _ORDER_KINDS = ("marine_reef_order", "marine_project_reward_order")
+            is_legacy_reef_confirm = (
+                legacy_reef_confirms.get(seat, 0) > 0
+                and cmd.get("kind") == "choice"
+                and (top_cur is None or top_cur.kind not in _ORDER_KINDS)
+                and (
+                    (c_choice == "0" and c_target == "")
+                    or (
+                        c_choice == "pyopt:0"
+                        and (
+                            c_target in ('["done"]', '["cube"]', '["project"]', '["project", 0]')
+                            or (c_target.startswith('["reef",') and c_target.endswith(", 0]"))
+                        )
+                    )
+                )
+            )
+            # Detect legacy two-stage `marine_project_reward_order` Stage 1 (`[("project",), ("cube",)]`)
+            # when `token is not None` and `len(program) > 1` (post-audit flattened menu puts `("cube",)` at 0).
+            is_proj_multi = (
+                top_cur is not None
+                and top_cur.kind == "marine_project_reward_order"
+                and top_cur.player == seat
+                and top_cur.data.get("token") is not None
+                and len(top_cur.data.get("program") or ()) > 1
+                and cmd.get("kind") == "choice"
+                and len(engine.legal_options(nxt)) > 1
+            )
+            is_legacy_proj_stage1_defer = False
+            if is_proj_multi and not legacy_proj_stage2.get(seat):
+                if c_target == '["project"]':
+                    is_legacy_proj_stage1_defer = True
+                elif c_target == "" and c_choice == "0" and idx + 1 < len(events):
+                    ev1 = events[idx + 1].get("command") or {}
+                    ev1_choice = str(ev1.get("choice") or "")
+                    if (
+                        ev1.get("kind") == "choice"
+                        and int(ev1.get("player", events[idx + 1].get("player", 0))) == seat
+                        and str(ev1.get("target") or "") == ""
+                        and ev1_choice.isdigit()
+                        and 0 <= int(ev1_choice) < len(top_cur.data.get("program") or ())
+                        and not _probe_same_turn_ok(nxt, seat, cmd, events, idx, names, turns[-1])
+                    ):
+                        is_legacy_proj_stage1_defer = True
+                elif c_target == "" and c_choice == "1":
+                    if not _probe_same_turn_ok(nxt, seat, cmd, events, idx, names, turns[-1]):
+                        cmd_cube = {**cmd, "choice": "0"}
+                        if _probe_same_turn_ok(nxt, seat, cmd_cube, events, idx, names, turns[-1]):
+                            cmd = cmd_cube
+                            c_choice = "0"
+            if is_legacy_reef_confirm:
+                legacy_reef_confirms[seat] -= 1
+                t_cur = turns[-1]
+                r_cur = rounds[-1]
+                recorded_events.append({"command": cmd})
+                rust_steps.append(list(rust_steps[-1]))
+            elif is_legacy_proj_stage1_defer:
+                legacy_proj_stage2[seat] = True
+                t_cur = turns[-1]
+                r_cur = rounds[-1]
+                recorded_events.append({"command": cmd})
+                rust_steps.append(list(rust_steps[-1]))
+            else:
+                if cmd.get("kind") == "action":
+                    legacy_reef_confirms.pop(seat, None)
+                    legacy_proj_stage2.pop(seat, None)
+                if is_proj_multi and legacy_proj_stage2.get(seat):
+                    if c_target == "" and c_choice.isdigit():
+                        cmd = {**cmd, "choice": str(int(c_choice) + 1)}
+                elif (
+                    top_cur is not None
+                    and top_cur.kind == "marine_project_reward_order"
+                    and top_cur.player == seat
+                    and top_cur.data.get("token") is not None
+                    and len(top_cur.data.get("program") or ()) == 1
+                    and cmd.get("kind") == "choice"
+                    and c_target == '["project", 0]'
+                ):
+                    cmd = {**cmd, "target": '["project"]'}
+                _maybe_replay_legacy_base_uni_order(nxt, seat, cmd, [], step_rec)
+                top_pre = nxt.stack[-1] if nxt.stack else None
+                was_2_item_reef = (
+                    top_pre is not None
+                    and top_pre.kind in _ORDER_KINDS
+                    and top_pre.player == seat
+                    and _order_frame_item_count(top_pre) == 2
+                    and (top_pre.kind == "marine_project_reward_order" or bool(nxt.merge_effect_choices))
+                    and len(engine.legal_options(nxt)) > 1
+                )
+                _step_and_log(nxt, seat, cmd, names, turns[-1], step_sink=step_rec)
+                if legacy_proj_stage2.get(seat):
+                    top_post = nxt.stack[-1] if nxt.stack else None
+                    still_multi = (
+                        top_post is not None
+                        and top_post.kind == "marine_project_reward_order"
+                        and top_post.player == seat
+                        and top_post.data.get("token") is not None
+                        and len(top_post.data.get("program") or ()) > 1
+                    )
+                    if not still_multi:
+                        legacy_proj_stage2.pop(seat, None)
+                if was_2_item_reef:
+                    legacy_reef_confirms[seat] = legacy_reef_confirms.get(seat, 0) + 1
+                t_cur = _advance_turn_num(turns[-1], cur, nxt)
+                r_cur = _advance_round_num(rounds[-1], cur, nxt)
+                recorded_events.append({"command": cmd})
+                rust_filtered = [item for item in step_rec if not str(item[0]).startswith("skip:")]
+                rust_steps.append(list(rust_steps[-1]) + rust_filtered)
         states.append(nxt)
         turns.append(t_cur)
         rounds.append(r_cur)
+        legacy_reef_history.append(dict(legacy_reef_confirms))
+        legacy_proj_history.append(dict(legacy_proj_stage2))
         snaps.append(synthesize_go_state(nxt, names, options, eff_seed, turn_num=t_cur, round_num=r_cur))
         cur = nxt
 

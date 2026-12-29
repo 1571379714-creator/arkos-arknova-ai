@@ -51,9 +51,9 @@ div.exercise-shell.bga-layout .live-player-icons svg,div.arena-shell.bga-layout 
 div.arena-shell.bga-layout .sidebar-icons b{font-size:10px}div.arena-shell.bga-layout .player-resources{margin:7px 0}
 div.arena-shell.bga-layout .player-resources>span,div.arena-shell.bga-layout .player-resources .resource-cp,div.arena-shell.bga-layout .player-resources .resource-appeal{font-size:15px;padding:3px}
 div.arena-shell.bga-layout .mini-actions{gap:3px}div.arena-shell.bga-layout .mini-actions button{width:29px;height:30px;border-width:2px}
-div.arena-shell.bga-layout section.hand.card-tray,div.exercise-shell.bga-layout section.hand.card-tray{width:calc(100% - 14px);max-width:none;height:270px;padding:3px 4px 0;background:#f6edcbe6;border:1px solid #807550;box-shadow:0 -2px 5px #35261844}
+div.arena-shell.bga-layout section.hand.card-tray,div.exercise-shell.bga-layout section.hand.card-tray{width:calc(100% - 14px);max-width:none;height:296px;padding:3px 4px 0;background:#f6edcbe6;border:1px solid #807550;box-shadow:0 -2px 5px #35261844}
 div.arena-shell.bga-layout .card-tray .tray-heading,div.exercise-shell.bga-layout .card-tray .tray-heading{display:none}
-div.arena-shell.bga-layout .card-tray .card-row,div.exercise-shell.bga-layout .card-tray .card-row{box-sizing:border-box;height:264px;max-height:none;padding:22px 4px 8px;gap:6px}
+div.arena-shell.bga-layout .card-tray .card-row,div.exercise-shell.bga-layout .card-tray .card-row{box-sizing:border-box;height:290px;max-height:none;padding:12px 6px 6px;gap:9px}
 @media(min-width:901px) and (max-width:1180px){
  div.arena-shell.bga-layout,div.exercise-shell.bga-layout{--table-rail:clamp(212px,21vw,244px);--table-gap:7px}
  div.arena-shell.bga-layout .arena-layout{display:grid}div.arena-shell.bga-layout .arena-sidebar{display:flex;flex-direction:column;order:0;width:auto;gap:6px}

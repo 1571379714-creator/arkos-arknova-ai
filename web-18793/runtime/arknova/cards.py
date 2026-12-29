@@ -106,7 +106,38 @@ def normal_abilities(state, card_id):
             for effect in abilities]
 
 
+@lru_cache(maxsize=2)
+def _legacy_pre_issue2_cards(ruleset):
+    """Cached read-only pre-Issue-#2 overrides for cards 129/279/482.
+    Only consulted when replaying historical saves that explicitly set `_legacy_pre_issue2=True`."""
+    import copy as _copy
+    src = marine_opening_cards() if ruleset == "marine" else all_cards()
+    out = {}
+    if "279" in src:
+        c279 = _copy.deepcopy(src["279"])
+        c279["wave"] = False
+        out["279"] = c279
+    if "482" in src:
+        c482 = _copy.deepcopy(src["482"])
+        if isinstance(c482.get("enclosure"), dict):
+            c482["enclosure"]["water"] = 0
+        out["482"] = c482
+    if "129" in src:
+        c129 = _copy.deepcopy(src["129"])
+        slots = c129.get("slots")
+        if isinstance(slots, list) and len(slots) > 1 and isinstance(slots[1], dict):
+            slots[1]["required"] = 4
+            if isinstance(slots[1].get("condition"), dict):
+                slots[1]["condition"]["minimum"] = 4
+        out["129"] = c129
+    return out
+
+
 def opening_card(state, card_id):
+    if getattr(state, "_legacy_pre_issue2", False):
+        ov = _legacy_pre_issue2_cards(state.ruleset).get(card_id)
+        if ov is not None:
+            return ov
     return (marine_opening_cards().get(card_id) or promo_cards()[card_id]
             if state.ruleset == "marine" else card(card_id))
 

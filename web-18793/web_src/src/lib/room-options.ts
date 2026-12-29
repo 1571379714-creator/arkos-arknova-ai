@@ -366,10 +366,12 @@ export function getActiveModelSummary(
   if(p2Eligible) {
    const info=getP2ModelInfo(meta);
    const rawName=info?.name||meta?.activeModels?.model2p||meta?.active_model_2p||'Arkos 2.0 v4 (4.5B) + MacroSearch v4.3';
-   const is45B=/4\.?5\s*b/i.test(`${info?.id||''} ${rawName}`);
+   const idAndName=`${info?.id||''} ${rawName}`;
+   const is55B=/5\.?5\s*b/i.test(idAndName);
+   const is45B=/4\.?5\s*b/i.test(idAndName);
    return {
     isArkos20:true,
-    modelLabel:is45B?'Arkos 2.0 v4 (4.5B · 25 图)':rawName,
+    modelLabel:is55B?'Arkos 2.0 (5.5B · 25 图)':is45B?'Arkos 2.0 v4 (4.5B · 25 图)':rawName,
     searchLabel:meta?.activeModels?.searchEngine||meta?.search_engine||'MacroSearch v4.3',
     badgeText:rawName,
     is2PAllMaps:true,
