@@ -4988,7 +4988,13 @@ def _is_oracle_auto_resolved_frame(st: S.State, frame: S.Frame, opt_key: tuple |
     kind = str(frame.kind)
     data = frame.data or {}
     if kind == "marine_reef_order":
-        return bool(getattr(st, "merge_effect_choices", False)) and len(data.get("items") or ()) <= 1
+        # Only collector `items` frames (not Reef Dweller `"reef"` frames!) auto-resolve at <=1 item
+        # under `merge_effect_choices=True` (matches Rust `effects.rs:340` `is_collector_items`).
+        return (
+            "items" in data
+            and bool(getattr(st, "merge_effect_choices", False))
+            and len(data.get("items") or ()) <= 1
+        )
     if kind == "marine_project_reward_order":
         has_tok = 1 if data.get("token") is not None else 0
         prog_len = len(data.get("program") or ())
@@ -5388,15 +5394,27 @@ def _probe_same_turn_ok(
 
 
 def _handle_rebuild_room(req: dict[str, Any]) -> dict[str, Any]:
-    try:
-        return _handle_rebuild_room_impl(req, legacy_pre_issue2=bool(req.get("legacy_pre_issue2", False)))
-    except ValueError:
-        if req.get("legacy_pre_issue2"):
-            raise
-        return _handle_rebuild_room_impl(req, legacy_pre_issue2=True)
+    # Pass 1: strict replay with ZERO legacy shims (100% of post-audit and future saves).
+    if not req.get("legacy_pre_issue2"):
+        try:
+            return _handle_rebuild_room_impl(req, legacy_compat=False, legacy_pre_issue2=False)
+        except ValueError:
+            pass
+        # Pass 2: legacy pre-audit UI/ordering shims with current card data.
+        try:
+            return _handle_rebuild_room_impl(req, legacy_compat=True, legacy_pre_issue2=False)
+        except ValueError:
+            pass
+    # Pass 3: legacy pre-audit shims + pre-Issue-#2 card data (129/279/482).
+    return _handle_rebuild_room_impl(req, legacy_compat=True, legacy_pre_issue2=True)
 
 
-def _handle_rebuild_room_impl(req: dict[str, Any], *, legacy_pre_issue2: bool = False) -> dict[str, Any]:
+def _handle_rebuild_room_impl(
+    req: dict[str, Any],
+    *,
+    legacy_compat: bool = False,
+    legacy_pre_issue2: bool = False,
+) -> dict[str, Any]:
     code = str(req["code"])
     seed = int(req.get("seed") or 0)
     names = list(req["names"])
@@ -5437,19 +5455,29 @@ def _handle_rebuild_room_impl(req: dict[str, Any], *, legacy_pre_issue2: bool = 
             rust_steps.append(list(rust_steps[target]))
             legacy_reef_confirms = dict(legacy_reef_history[target]) if 0 <= target < len(legacy_reef_history) else {}
             legacy_proj_stage2 = dict(legacy_proj_history[target]) if 0 <= target < len(legacy_proj_history) else {}
-        else:
+        elif not legacy_compat:
             nxt = S.clone(cur)
             step_rec: list[tuple[str, int, str]] = []
+            _step_and_log(nxt, seat, cmd, names, turns[-1], step_sink=step_rec)
+            t_cur = _advance_turn_num(turns[-1], cur, nxt)
+            r_cur = _advance_round_num(rounds[-1], cur, nxt)
+            recorded_events.append({"command": cmd})
+            rust_filtered = [item for item in step_rec if not str(item[0]).startswith("skip:")]
+            rust_steps.append(list(rust_steps[-1]) + rust_filtered)
+        else:
+            nxt = S.clone(cur)
+            step_rec = []
             # Absorb legacy 1-item `marine_reef_order` / `marine_project_reward_order` confirmation clicks
             # that effects.py / marine.py now auto-resolve.
             top_cur = nxt.stack[-1] if nxt.stack else None
             c_choice = str(cmd.get("choice") or "")
             c_target = str(cmd.get("target") or "")
             _ORDER_KINDS = ("marine_reef_order", "marine_project_reward_order")
+            _ORDER_OR_TOKEN_KINDS = ("marine_reef_order", "marine_project_reward_order", "token")
             is_legacy_reef_confirm = (
                 legacy_reef_confirms.get(seat, 0) > 0
                 and cmd.get("kind") == "choice"
-                and (top_cur is None or top_cur.kind not in _ORDER_KINDS)
+                and (top_cur is None or top_cur.kind not in _ORDER_OR_TOKEN_KINDS)
                 and (
                     (c_choice == "0" and c_target == "")
                     or (

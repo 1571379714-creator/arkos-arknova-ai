@@ -73,10 +73,10 @@
   <div class="full-image-frame">
    {#key `${fullImageSrc}:${fullImgRetry}`}<img class="full-card-art" src={fullImageSrc} alt={displayName} loading="lazy" on:error={handleFullImageError}/>{/key}
    {#if liveCost&&liveCost.current!==liveCost.printed}
-    <span class="full-live-pill cost" title={t($locale,'实时费用（含折扣/展示区加价）','Live cost (with modifiers)')}><CardLiveNumber value={liveCost} badge compact={!expanded}/></span>
+    <span class="full-live-pill cost" class:animal-cost={animal} class:sponsor-cost={card.kind==='sponsor'} class:increased={liveCost.current>liveCost.printed} title={t($locale,'实时费用（含折扣/展示区加价）','Live cost (with modifiers)')}><CardLiveNumber value={liveCost} badge compact={!expanded}/></span>
    {/if}
    {#if liveLevel&&liveLevel.current!==liveLevel.printed}
-    <span class="full-live-pill level" title={t($locale,'实时赞助商等级','Live sponsor level')}><CardLiveNumber value={liveLevel} badge compact={!expanded}/></span>
+    <span class="full-live-pill level" class:increased={liveLevel.current>liveLevel.printed} title={t($locale,'实时赞助商等级','Live sponsor level')}><CardLiveNumber value={liveLevel} badge compact={!expanded}/></span>
    {/if}
   </div>
  {:else}
@@ -123,8 +123,14 @@
  .table-card.full-image-style.expanded{min-height:0;height:auto;aspect-ratio:676 / 938}
  .full-image-frame{position:relative;width:100%;height:100%;border-radius:6px;overflow:hidden;background:#202921}
  .full-card-art{display:block;width:100%;height:100%;object-fit:fill;image-rendering:-webkit-optimize-contrast}
- .full-live-pill{position:absolute;left:4px;top:4px;z-index:3;display:inline-flex;align-items:center;padding:2px 5px;border-radius:5px;background:#1b553fed;border:1.5px solid #a8ffcf;color:#fff;font-size:11px;font-weight:800;line-height:1;box-shadow:0 2px 5px #00000099}
- .full-live-pill.level{top:28px}
+ .full-live-pill{position:absolute;left:2%;top:14.2%;z-index:3;display:inline-flex;align-items:center;padding:2px 5px;border-radius:5px;background:#1b553ff2;border:1.5px solid #a8ffcf;color:#fff;font-size:11px;font-weight:800;line-height:1;box-shadow:0 2px 5px #00000099}
+ .full-live-pill.increased{background:#6e261ef2;border-color:#ffd2c7}
+ .full-live-pill.level{top:2.2%;left:2%}
+ .full-live-pill.sponsor-cost{top:43.5%;left:2%}
+ .expanded .full-live-pill{padding:4px 8px;border-radius:7px;font-size:15px}
+ .expanded .full-live-pill :global(.live-number.badge){gap:3px;font-size:15px}
+ .expanded .full-live-pill :global(.live-number.badge del){font-size:12px}
+ .expanded .full-live-pill :global(.live-number.badge strong){font-size:16px}
  .full-live-pill :global(.live-number.badge){width:auto;height:auto;gap:2px;font-size:11px;line-height:1}
  .full-live-pill :global(.live-number.badge del){position:static;font-size:9px;color:#cdebd9;opacity:.92}
  .full-live-pill :global(.live-number.badge strong){position:static;font-size:12px;color:#a8ffcf;font-weight:800}
