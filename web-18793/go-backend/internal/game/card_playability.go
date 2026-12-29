@@ -217,7 +217,7 @@ func (s *State) cardPlayability(viewer int, display []string, preview bool) map[
 						add("霍加狓厩舍已没有可用标记")
 					}
 				} else {
-					if cardR.Variant == 3 && cardR.Upgraded && cardR.SponsorDiscountAvailable && cardR.SponsorWindow == "main" {
+					if cardR.Variant == 3 && cardR.Upgraded && cardR.SponsorDiscountAvailable && (cardR.SponsorWindow == "" || cardR.SponsorWindow == "main") {
 						level = max(0, level-2)
 					}
 					if level > cardR.Remaining {

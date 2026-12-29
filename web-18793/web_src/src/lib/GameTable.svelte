@@ -10,8 +10,8 @@
  import AiCoachPanel from './AiCoachPanel.svelte';
  import AiEvalBar from './AiEvalBar.svelte';
  import AiReplayCoachStrip from './AiReplayCoachStrip.svelte';
- import {aiCoach,appendSequenceStep,clearCoachState,markExerciseCompleted,persistRoomCoachHistory,popActiveSequenceStep,pushWinrateHistory,resetActiveSequence,restoreRoomCoachHistory,rollbackUndoableWinrateEntries,setLastCoachFeedback,setLastHintMeta,setLastSequenceEval,setLastWinrateDelta,setSelectedHistorySeq,setSequenceSettling,startActiveSequence,toggleExerciseShowHints,toggleRevealLastAlternative,toggleSequenceDetails,updateSequenceStepPostWinrate,type ActiveSequence,type CoachMode,type CompletedSequenceEval} from './ai-coach-store.svelte';
- import {buildEvalOnlyHintUrl,evaluatePlayerMove,evaluateSequenceStep,extractCoachTop1,extractRootWinrate,finalizeSequenceEval,formatWinrateMetric} from './ai-coach-utils';
+ import {aiCoach,appendSequenceStep,awaitInFlightSilentHint,cachePreHint,clearCoachState,getCachedPreHint,markExerciseCompleted,persistRoomCoachHistory,popActiveSequenceStep,pushWinrateHistory,resetActiveSequence,restoreRoomCoachHistory,rollbackUndoableWinrateEntries,setLastCoachFeedback,setLastHintMeta,setLastSequenceEval,setLastWinrateDelta,setSelectedHistorySeq,setSequenceSettling,startActiveSequence,toggleExerciseShowHints,toggleRevealLastAlternative,toggleSequenceDetails,updateSequenceStepPostWinrate,updateSequenceStepRecord,type ActiveSequence,type CoachBudgetMode,type CoachMode,type CompletedSequenceEval,type SequenceStepRecord} from './ai-coach-store.svelte';
+ import {buildEvalOnlyHintUrl,buildRetroactiveHintUrl,evaluatePlayerMove,evaluateSequenceStep,extractCoachTop1,extractRootWinrate,finalizeSequenceEval,formatWinrateMetric,summarizePlayerCommand} from './ai-coach-utils';
  import {getCachedBackendMeta,subscribeBackendMeta,type RuntimeHealthMetadata} from './room-options';
  import PlayerPanels from './PlayerPanels.svelte';import TurnTimer from './TurnTimer.svelte';import IrreversibleConfirm from './IrreversibleConfirm.svelte';import AppealIncome from './AppealIncome.svelte';import {appealIncomeHint} from './appeal-income';
  import {boardMotion} from './board-motion';import Journal from './Journal.svelte';
@@ -79,8 +79,8 @@
  let reconstructionPlanner:ReconstructionChoice;let reconstructionPreview:{enclosures:NonNullable<typeof p>['enclosures'];picks:Hex[];choosing:boolean}|null=null;
  $: if(r?.input?.kind!=='reconstruction')reconstructionPreview=null;
  let migrationAllocation:Record<number,number>={};let migrationHousingKey='';let housingMethod='enclosure';let housingAllocation:Record<number,number>={};let housingKey='';let migrationSource:SourceChoice={ready:true};let releaseSource:SourceChoice={ready:true};let bonusBuildTarget='';let placementKey='';let freeSmallKind='kiosk';let sponsorDiscard='';let useSponsorDiscount=false;let associationExtraWorkers=0;
- const sponsorPrice=(id:string)=>Math.max(0,Number((find(id)?.facts as any)?.level||0)-(p?.sponsorLevelDiscount||0));
- function selectCard(id:string){if(busy||replaying||blockedForCardPlay(id))return;viewedSeat=null;selected=selected===id?'':id;useBonus='';cells=[];useSponsorDiscount=false}
+ const sponsorPrice=(id:string)=>find(id)?.liveValues?.level?.current??Math.max(0,Number((find(id)?.facts as any)?.level||0)-(p?.sponsorLevelDiscount||0));
+ function selectCard(id:string){if(busy||replaying||blockedForCardPlay(id))return;viewedSeat=null;const next=selected===id?'':id;selected=next;useBonus='';cells=[];if(pending?.kind==='sponsorNext'&&r?.sponsorDiscountAvailable&&next){if(sponsorPrice(next)>(r.remaining||0))useSponsorDiscount=true}else{useSponsorDiscount=false}}
  function selectSponsorDiscard(id:string){sponsorDiscard=sponsorDiscard===id?'':id;selected='';cells=[]}
  function chooseSponsorFour(id:string){const c=find(id);if(!c||!s||!r||!p)return;if(id===sponsorDiscard||p.hand.includes(id)&&(!r.upgraded||!sponsorDiscard||c.kind!=='sponsor')){selectSponsorDiscard(id);return}if(c.kind==='sponsor'&&id!==sponsorDiscard&&(r.upgraded?p.hand.includes(id):s.display.includes(id)))selectCard(id)}
  let confirmTurn=true;let maps:MapDefinition[]=[];let handOpen=true;let trayTab:'hand'|'objectives'='hand';let pickerOpen=false;let exerciseQuery='';let library:ReferenceDeck|null=null;let exercises:Exercise[]=[];let live:Env|null=null;let view:Env|null=null;let localTokens:string[]=[];let token='';let busy=false;let error='';let selected='';let enclosure=1;let picks:string[]=[];let marketSlot=0;let replaying=false;let detail:ReferenceCard|null=null;
@@ -90,7 +90,10 @@
  const settleAbortMap=new Map<number,Set<AbortController>>();
  let settlePendingCount=0;
  let latestSettledSeq=0;
+ let sendingCommand=false;
  const seqPostWinrateCache=new Map<number,number>();
+ type StepEvalContext={command:Record<string,unknown>;preLive:Env;nextRoom:Env;coachModeNow:CoachMode;budgetModeNow:CoachBudgetMode};
+ const stepEvalContextMap=new Map<number,StepEvalContext>();
  function abortSettlementsForSeqs(seqs:number[]){
   for(const seq of seqs){
    const ctrls=settleAbortMap.get(seq);
@@ -110,7 +113,39 @@
   settlePendingCount=0;
   latestSettledSeq=0;
   seqPostWinrateCache.clear();
+  stepEvalContextMap.clear();
   setSequenceSettling(false);
+ }
+ async function backfillUnmatchedStep(step:SequenceStepRecord,code:string,seat:number,room:Env,signal:AbortSignal,forceLow=false):Promise<SequenceStepRecord>{
+  if(step.matchedBy!=='unmatched'&&step.grade!=='unknown')return step;
+  const ctx=stepEvalContextMap.get(step.seqAfter);
+  if(!ctx)return step;
+  try{
+   let preHint=await awaitInFlightSilentHint(code,seat,step.seqBefore);
+   if(signal.aborted||destroyed||live?.code!==code||live?.you!==seat)return step;
+   if(!preHint&&room.engine==='python'){
+    const retroUrl=buildRetroactiveHintUrl(code,step.seqBefore,room,ctx.coachModeNow,ctx.budgetModeNow,backendMeta,forceLow);
+    const resp=await fetch(retroUrl,{method:'GET',headers:{...(token?{Authorization:`Bearer ${token}`}:{})},signal});
+    if(resp.ok){
+     const data=await resp.json();
+     if(signal.aborted||destroyed||live?.code!==code||live?.you!==seat)return step;
+     if(data&&Array.isArray(data.recommendations)&&data.recommendations.length>0){
+      preHint=data;
+      cachePreHint(code,seat,step.seqBefore,data);
+     }
+    }
+   }
+   if(!preHint)return step;
+   const reEval=evaluateSequenceStep(ctx.command,ctx.preLive,preHint,step.seqAfter,ctx.nextRoom,find);
+   const postWinrate=step.postWinrate??seqPostWinrateCache.get(step.seqAfter)??null;
+   const preWinrate=reEval.preWinrate??step.preWinrate;
+   const stepDelta=postWinrate!==null&&preWinrate!==null?Number((postWinrate-preWinrate).toFixed(1)):step.stepDelta;
+   const merged:SequenceStepRecord={...reEval,preWinrate,postWinrate,stepDelta};
+   updateSequenceStepRecord(step.seqAfter,merged);
+   return merged;
+  }catch{
+   return step;
+  }
  }
  function isMyDecision(env:Env|null|undefined):boolean{
   const st=env?.state;
@@ -190,11 +225,26 @@
      }
     }
     if(seqSnap){
-     commitFinalizedSequence(seqSnap,seqAfter,root.winrate,root.expectedRank,triggerReason,turnLabel,root.headSource,coachModeNow);
+     const unmatchedCount=seqSnap.steps.filter(st=>st.matchedBy==='unmatched'||st.grade==='unknown').length;
+     const forceLowBackfill=unmatchedCount>=3&&(room.botCompute==='cpu'||!!backendMeta?.gpuLocked);
+     const resolvedSteps:SequenceStepRecord[]=[];
+     for(const st of seqSnap.steps){
+      if(ac.signal.aborted||destroyed||live?.code!==code||live?.you!==seat)return;
+      if(st.matchedBy==='unmatched'||st.grade==='unknown'){
+       resolvedSteps.push(await backfillUnmatchedStep(st,code,seat,room,ac.signal,forceLowBackfill));
+      }else{
+       resolvedSteps.push(st);
+      }
+      stepEvalContextMap.delete(st.seqAfter);
+     }
+     if(ac.signal.aborted||destroyed||live?.code!==code||live?.you!==seat)return;
+     const patchedSnap:ActiveSequence={...seqSnap,anchorWinrate:seqSnap.anchorWinrate??resolvedSteps[0]?.preWinrate??null,anchorHeadSource:seqSnap.anchorHeadSource??resolvedSteps[0]?.preHeadSource??null,steps:resolvedSteps};
+     commitFinalizedSequence(patchedSnap,seqAfter,root.winrate,root.expectedRank,triggerReason,turnLabel,root.headSource,coachModeNow);
     }
    }catch{
     if(ac.signal.aborted||destroyed||live?.code!==code||live?.you!==seat)return;
     if(seqSnap){
+     for(const st of seqSnap.steps)stepEvalContextMap.delete(st.seqAfter);
      commitFinalizedSequence(seqSnap,seqAfter,null,null,triggerReason,turnLabel,null,coachModeNow);
     }
    }finally{
@@ -227,6 +277,11 @@
      startActiveSequence(seqAfter,root.winrate,root.expectedRank,root.headSource);
     }
    }
+   // Opportunistically backfill the just-played reversible step while the player thinks about the next sub-step.
+   const curStep=$aiCoach.activeSequence?.steps.find(st=>st.seqAfter===seqAfter);
+   if(curStep&&(curStep.matchedBy==='unmatched'||curStep.grade==='unknown')){
+    await backfillUnmatchedStep(curStep,code,seat,room,ac.signal,false);
+   }
   }catch{
    /* ignore transient reversible probe error */
   }
@@ -243,27 +298,8 @@
   if(ev.endWinrate!==null)return formatWinrateMetric(ev.endWinrate,nPlayers,ev.endExpectedRank);
   return loc==='en'?'Winrate syncing...':'胜率待同步';
  }
- function shortCmdSummary(cmd:Record<string,unknown>):string{
-  const k=String(cmd.kind||'');
-  if(k==='action'){
-   const act=label(String(cmd.action||''));
-   const m=String(cmd.mode||'');
-   if(m==='x')return `取 1 枚 X（${act}）`;
-   if(m==='money')return '赞助商拿钱 + 推进休息';
-   if(m==='snap')return '卡牌精选';
-   return `执行${act}行动`;
-  }
-  if(k==='choice'&&Array.isArray(cmd.tasks)&&cmd.tasks.length>0){
-   const t=cmd.tasks[0] as Record<string,unknown>;
-   return `协会任务：${label(String(t?.kind||''))}${t?.target?' · '+label(String(t.target)):''}`;
-  }
-  if(k==='choice'&&typeof cmd.choice==='string'&&!cmd.choice.startsWith('pyopt:'))return `选择 ${label(cmd.choice)}`;
-  if(k==='choice'&&Array.isArray(cmd.cards)&&cmd.cards.length>0)return `选择卡牌 ${cmd.cards.slice(0,2).map(c=>'#'+String(c)).join('、')}`;
-  if(k==='choice'&&Array.isArray(cmd.buildings)&&cmd.buildings.length>0){const b=cmd.buildings[0] as Record<string,unknown>;return `建造${label(String(b?.kind||'enclosure'))}`;}
-  if(k==='harbor')return '商业港口弃牌换钱';
-  if(k==='returnStored')return '洞穴取回卡牌';
-  if(k==='useBonus')return `使用灰片 ${label(String(cmd.choice||''))}`;
-  return label(k)||'上一步操作';
+ function shortCmdSummary(cmd:Record<string,unknown>,state?:ExerciseState):string{
+  return summarizePlayerCommand(cmd,state,find);
  }
  function winrateGradeText(grade:string,loc:'zh'|'en'='zh'):string{
   if(loc==='en'){
@@ -348,7 +384,7 @@
  function beginCurrentAction(){if(busy||replaying||r||pending||!s||s.awaitingConfirmation||s.phase==='exerciseComplete')return;if(exerciseSnapIdle&&!exerciseSnapReady){error=`请先从展示区选择 ${exerciseSnapLimit===2?'1–2':'1'} 张要捕捉的卡牌`;return}send({kind:'action',confirmTurn,action:exercise?.action||'animals',discardBoost,mode:exercise?.mode,slots:exerciseSnapSlots})}
  function selectingKind(){if(pending?.kind==='animalNext'||r?.input?.kind==='wazaSmallAnimal')return 'animal';if(pending?.kind==='sponsorNext'||['marketing','tokenSponsor'].includes(r?.input?.kind||''))return 'sponsor';return ''}
  function cardStatus(id:string,_state=s){const cp=_state?.cardPlayability?.[id],cc=_state?.cardConditions?.[id];if(cp&&cc){const combine=_state?.pending?.length?cc.context===cp.context:true;return combine?{playable:cp.playable&&cc.playable,reasons:[...new Set([...cp.reasons,...cc.reasons])],context:cp.context||cc.context}:cp}return cp??cc}
- function pickCard(id:string){if(blockedForCardPlay(id))return;viewedSeat=null;if(diggingActive){digCard('hand',id);return}if(pending?.kind==='sponsorNext')useSponsorDiscount=false;if(r?.input?.kind==='marineSponsorThree'){selectSponsorDiscard(id);return}if(r?.input?.kind==='marineSponsorFour'){chooseSponsorFour(id);return}if(match&&idle){if(cardStatus(id,s)?.playable!==true){detail=find(id)||null;return}const card=find(id);if(card?.kind==='animal'||card?.kind==='sponsor'){chooseRoot(card.kind==='animal'?'animals':'sponsors');send({kind:'action',action:rootAction,boost,discardBoost,confirmTurn}).then(sent=>{if(sent&&p?.hand.includes(id))selected=id});return}}if(selectableCards.has(id)){selectCard(id)}else{detail=find(id)||null}}
+ function pickCard(id:string){if(blockedForCardPlay(id))return;viewedSeat=null;if(diggingActive){digCard('hand',id);return}if(r?.input?.kind==='marineSponsorThree'){selectSponsorDiscard(id);return}if(r?.input?.kind==='marineSponsorFour'){chooseSponsorFour(id);return}if(match&&idle){if(cardStatus(id,s)?.playable!==true){detail=find(id)||null;return}const card=find(id);if(card?.kind==='animal'||card?.kind==='sponsor'){chooseRoot(card.kind==='animal'?'animals':'sponsors');send({kind:'action',action:rootAction,boost,discardBoost,confirmTurn}).then(sent=>{if(sent&&p?.hand.includes(id))selected=id});return}}if(selectableCards.has(id)){selectCard(id)}else{detail=find(id)||null}}
  function cardOptions(kind:string,_state=s,_resolution=r,_busy=busy){const hasCond=!!(_state?.cardPlayability||_state?.cardConditions);return [...hand.filter(c=>c.kind===kind).map(card=>({card,caption:'手牌',disabled:false})),...(r?.upgraded?s?.display.map((id,i)=>{const card=find(id),baseCost=card?.liveValues?.cost?.current??Number((card?.facts as any)?.cost??0);return {card,caption:kind==='animal'?'公共 '+(i+1)+'槽 · +'+(i+1)+'钱（共 '+(baseCost+i+1)+' 钱）':'公共 '+(i+1)+'槽 · +'+(i+1)+'钱',disabled:!inReputationRange(i)}}).filter((x):x is {card:ReferenceCard;caption:string;disabled:boolean}=>!!x.card&&x.card.kind===kind)||[]:[])].filter(x=>{if(x.disabled)return false;const st=cardStatus(x.card.id,_state);return hasCond?st?.playable===true:st?.playable!==false}).map(x=>({...x,disabled:_busy}))}
  function blockedForCardPlay(id:string){return !replaying&&!!selectableKind&&cardStatus(id,s)?.playable===false}
  function handUnavailable(card:ReferenceCard){return !replaying&&!!selectableKind&&(blockedForCardPlay(card.id)||card.kind!==selectableKind)}
@@ -474,6 +510,7 @@
   const modeForSettle=$aiCoach.coachMode;
   const becameIrreversibleRemotely=
    match&&
+   !sendingCommand&&
    !!prevLiveForSettle&&
    e.code===prevLiveForSettle.code&&
    e.you===prevLiveForSettle.you&&
@@ -504,13 +541,11 @@
  function answerConfirmation(value:boolean){irreversibleReason='';const resolve=confirmationAnswer;confirmationAnswer=null;resolve?.(value)}
  async function send(command:Record<string,unknown>){
   if(!live||live.you<0||replaying||busy)return false;
-  const code=live.code,expected=live.seq,seat=live.you,preLive=live,preSilent=$aiCoach.silentPreHint,preLiveHint=$aiCoach.liveHint,modeNow=$aiCoach.coachMode;
-  const preHint=preLiveHint?.seq===expected?preLiveHint:(preSilent?.seq===expected?preSilent.hint:null);
-  const preRoot=preHint?extractRootWinrate(preHint):null;
-  const prevWinrate=preSilent?.seq===expected?preSilent.winrate:(preRoot?.winrate??null);
-  const prevRank=preRoot?.expectedRank??null;
+  const code=live.code,expected=live.seq,seat=live.you,preLive=live,modeNow=$aiCoach.coachMode,budgetModeNow=$aiCoach.coachBudgetMode;
+  const initialPreHint=getCachedPreHint(code,seat,expected);
+  const initialSilent=$aiCoach.silentPreHint;
   let confirmedIrreversible=false;
-  busy=true;error='';
+  busy=true;sendingCommand=true;error='';
   try{
    if(command.kind!=='confirmTurn'&&command.kind!=='undo'){
     const preview=await api('/api/rooms/'+code+'/command-preview',{expected,command});
@@ -518,13 +553,19 @@
    }
    if(!live||live.code!==code||live.seq!==expected||live.you!==seat||replaying){error='局面已更新，请重新选择操作';return false;}
    const nextRoom:Env=await api('/api/rooms/'+code+'/commands',{expected,id:crypto.randomUUID(),command});
+   // Re-read preHint AFTER command-preview & commands finish: serialized py_room_worker often
+   // completes an already-in-flight silent pre-hint right before POST /commands resolves!
+   const preHint=getCachedPreHint(code,seat,expected)??initialPreHint;
+   const preRoot=preHint?extractRootWinrate(preHint):null;
+   const prevWinrate=(initialSilent?.seq===expected?initialSilent.winrate:null)??preRoot?.winrate??null;
+   const prevRank=preRoot?.expectedRank??null;
    if(command.kind==='undo'){
     stepEvalAbortCtrl?.abort();stepEvalAbortCtrl=null;stepEvalReqCounter+=1;
     setSequenceSettling(settlePendingCount>0);setLastCoachFeedback(null);
     if(command.mode==='turn'||command.mode==='venom-restart'||!nextRoom.undo?.canUndo){
      const undoneSeqs=[...($aiCoach.activeSequence?.steps.map(st=>st.seqAfter)??[]),preLive.seq];
      abortSettlementsForSeqs(undoneSeqs);
-     for(const sq of undoneSeqs)seqPostWinrateCache.delete(sq);
+     for(const sq of undoneSeqs){seqPostWinrateCache.delete(sq);stepEvalContextMap.delete(sq);}
      rollbackUndoableWinrateEntries(undoneSeqs);
      // Preserve the turn's anchorWinrate / anchorExpectedRank when resetting on undo!
      resetActiveSequence(nextRoom.seq);
@@ -532,7 +573,7 @@
      const popped=$aiCoach.activeSequence?.steps.at(-1);
      const undoneSeqs=popped?[popped.seqAfter,preLive.seq]:[preLive.seq];
      abortSettlementsForSeqs(undoneSeqs);
-     for(const sq of undoneSeqs)seqPostWinrateCache.delete(sq);
+     for(const sq of undoneSeqs){seqPostWinrateCache.delete(sq);stepEvalContextMap.delete(sq);}
      rollbackUndoableWinrateEntries(undoneSeqs);
      popActiveSequenceStep(nextRoom.seq);
     }
@@ -550,12 +591,15 @@
      void runEvalOnlyAfterMove({room:nextRoom,code,seat,seqAfter:nextRoom.seq,crossedIrreversible:true,triggerReason,turnLabel,seqSnap,coachModeNow:modeNow});
     }
    }else if(match&&preLive.you>=0&&modeNow!=='exam'&&command.kind!=='confirmTurn'){
-    const evalRes=preHint?evaluatePlayerMove(command,preLive,preHint,nextRoom):null;
-    const summary=evalRes?.chosenSummary??shortCmdSummary(command);
+    const evalRes=preHint?evaluatePlayerMove(command,preLive,preHint,nextRoom,find):null;
+    const summary=evalRes?.chosenSummary??shortCmdSummary(command,preLive.state);
     if(!$aiCoach.activeSequence||($aiCoach.activeSequence.steps.length===0&&$aiCoach.activeSequence.anchorSeq!==expected)){
      startActiveSequence(expected,prevWinrate,prevRank,preRoot?.headSource??null);
     }
-    const stepRec=evaluateSequenceStep(command,preLive,preHint,nextRoom.seq,nextRoom);
+    const stepRec=evaluateSequenceStep(command,preLive,preHint,nextRoom.seq,nextRoom,find);
+    if(stepRec.matchedBy==='unmatched'||stepRec.grade==='unknown'){
+     stepEvalContextMap.set(nextRoom.seq,{command,preLive,nextRoom,coachModeNow:modeNow,budgetModeNow});
+    }
     appendSequenceStep(stepRec);
     // RT-78: Never finalize/reveal AI top-1 while the player can STILL undo (e.g. simultaneous objective pick)!
     const crossedIrreversible=nextRoom.state?.phase==='ended'||confirmedIrreversible||!nextRoom.undo?.canUndo;
@@ -576,7 +620,7 @@
     }
    }
    accept(nextRoom);return true;
-  }catch(e){error=String(e);if(match)await refresh();return false}finally{busy=false}
+  }catch(e){error=String(e);if(match)await refresh();return false}finally{sendingCommand=false;busy=false}
  }
  $: if(selected!==modifierCard){modifierCard=selected;animalExtraPayment=false;animalWaiverRequirement='';ignoredRequirement='';}
  function admit(){if(!housingValid||busy||replaying)return;send({kind:'choice',cards:[selected],useBonus,animalExtraPayment,...(animalWaiver?{animalWaiver:true,animalWaiverRequirement}:{}),...(camouflageSource?{camouflage:camouflageSource,ignoreRequirement:ignoredRequirement}:{}),...(housingMethod==='flock'?{mode:'flock'}:housingSpecial?{allocation:housingAllocation}:{enclosures:[Number(enclosure)]})});}
@@ -661,7 +705,7 @@
    {:else if pending?.kind==='associationNext'}<div class="association-dock"><div class="association-work">{#if r?.variant===2&&!r.upgraded&&!associationUnavailable('hire')}<button class="hire-worker-choice" disabled={associationUnavailable('hire')} on:click={()=>doAssociationTask('hire')}><GameIcon kind="worker" size={30}/>{t($locale,'雇用协会事务员','Hire Association Worker')}<small>{t($locale,'替代保护项目 · 新人留在任务格','Replaces Conservation Project')}</small></button>{/if}{#if r?.variant===2&&r.upgraded}<div class="association-extra-workers" role="group" aria-label={t($locale,'协会2额外派工','Assoc 2 Extra Workers')}><span><GameIcon kind="worker" size={24}/>{t($locale,'本项额外派工','Extra Workers')}</span>{#each [0,1,2,3].filter(n=>n<p.available) as n (n)}<button class:chosen={associationExtraWorkers===n} aria-pressed={associationExtraWorkers===n} aria-label={t($locale,'额外派出 '+n+' 名协会事务员',`Send ${n} extra worker(s)`)} disabled={busy||n>=p.available} on:click={()=>associationExtraWorkers=n}>{t($locale,`${n}人 · 需求−${n*2}`,`+${n} · -${n*2} Str`)}</button>{/each}<small>{t($locale,'每次任务独立选择；所需正常人数另计。','Chosen per task in addition to normal workers.')}</small></div>{/if}{#if r?.variant===1}<p class="supply-explanation">{t($locale,`协会1：合作动物园${r.upgraded?'和大学':''}任务从板外供应取得，可以重复；板上那一枚保留。免费奖励仍按普通规则。${r.upgraded?'动物类大学直接取具体板块，不消耗通用指示牌。':''}`,`Assoc 1: Partner Zoo${r.upgraded?' & University':''} tasks take from off-board supply and may repeat.`)}</p>{/if}
    <AssociationChoices bind:panel={associationPanel} projectAvailable={!associationUnavailable('project')&&(s.associationProjectOptions===undefined||Object.values(s.associationProjectOptions).some(tiers=>tiers.length))} disabled={busy||replaying} strengthReduction={r?.variant===2&&r.upgraded?2*associationExtraWorkers:0} partners={s.partnerOptions||[]} universities={s.universityOptions||[]} unavailable={taskUnavailable} ontask={doAssociationTask}/>
    {#if r?.variant===4&&!r.upgraded&&r.played===0&&r.power>=5}<div class="association-alternative"><p>{t($locale,'协会4 I：强度至少5时，可放弃本次全部派工，先滑动协会卡，再执行一次额外行动。此选择不需要空闲协会事务员。','Assoc 4 (I): at strength >=5, skip worker tasks to gain Determination (slide card then take an extra action).')}</p><button class="primary" disabled={busy||r.power<5} on:click={()=>send({kind:'choice',choice:'determination'})}><GameIcon kind="after_action" size={22}/>{t($locale,'改用果断 · 先滑动再行动','Use Determination')}</button>{#if p.multipliers?.association}<small>{t($locale,'双重各次独立选择；整组滑动后依次执行果断。','Chosen independently per multiplier copy.')}</small>{/if}</div>{/if}{#if associationPanel==='project'}<div class="association-project-options"><div class="project-buttons" aria-label={t($locale,'支持保护项目','Support Conservation Project')}>{#each hand.filter(c=>(c.kind==='project'||c.kind==='baseProject')&&projectAvailable(c.id)) as card}<ProjectStrip {card} visibleTiers={s.associationProjectOptions?.[card.id]??null} occupied={[-1,-1,-1]} unavailable={associationUnavailable('project')} onchoose={i=>supportProject(card.id,i)} onselect={()=>detail=card}/>{/each}{#each s.projects as q}{#if find(q.id)&&projectAvailable(q.id)}<ProjectStrip card={find(q.id)!} visibleTiers={s.associationProjectOptions?.[q.id]??null} occupied={q.occupied} unavailable={associationUnavailable('project')} onchoose={i=>supportProject(q.id,i)} onselect={()=>detail=find(q.id)||null}/>{/if}{/each}{#if r?.upgraded}{#each s.display as id,i}{#if find(id)?.kind==='project'&&projectAvailable(id)}<ProjectStrip card={find(id)!} sourceLabel={t($locale,`展示${i+1}槽 · 付${i+1}钱币`,`Slot ${i+1} · Pay ${i+1}`)} visibleTiers={s.associationProjectOptions?.[id]??null} occupied={[-1,-1,-1]} unavailable={associationUnavailable('project')||!inReputationRange(i)||p.money<i+1} onchoose={tier=>supportProject(id,tier)} onselect={()=>detail=find(id)||null}/>{/if}{/each}{/if}</div>{#if releaseCandidates.length}<div class="release-animals"><span>{t($locale,'放归项目：选择上方动物或下方园内卡牌','Release Project: choose an Animal below')}</span><CardChoices cards={releaseCandidates.map(card=>({card,caption:t($locale,'放归动物','Release'),disabled:busy}))} selected={releaseAnimal} title={t($locale,'选择放归动物','Select Animal to Release')} onselect={pickPlayed}/>{#if releaseCandidates.some(c=>c.id===releaseAnimal)}<AnimalSourceChoice animal={find(releaseAnimal)||null} player={p} board={s.board} map={currentMap} disabled={busy||replaying} bind:value={releaseSource}/>{/if}</div>{/if}{#each ['215','218'] as id}{#if baseProjectBonusAvailable&&(p.cardTokens?.[id]||0)>0&&p.played.includes(id)}<label class="token-check"><input type="checkbox" bind:group={spendCardTokens} value={id}/><span>{cardNameL(find(id),$locale)||id} · {t($locale,`花1枚标记（仅基础项目，剩 ${p.cardTokens?.[id]}）`,`Spend 1 Token (Base project only, ${p.cardTokens?.[id]} left)`)}</span></label>{/if}{/each}</div>{/if}</div><div class="association-finish">{#if (r?.played||0)>0}{#if r?.upgraded}<div class="association-terminal"><p>{t($locale,'完成全部任务后，选择最后一步；执行后不能返回本次派工。','Final step after tasks (cannot resume tasks afterward):')}</p><!-- Donate is a final action only when it can be paid. -->{#if p.donationCost>=0&&p.money>=p.donationCost}<button disabled={busy} on:click={()=>send({kind:'choice',choice:'donate'})}><GameIcon kind="conservation" size={22}/>{t($locale,`捐赠 ${p.donationCost} 钱 · 保护点数 +1`,`Donate ${p.donationCost} Money -> +1 CP`)}</button>{/if}{#if r.variant===4}<button class="primary" disabled={busy} on:click={()=>send({kind:'choice',choice:'takeCard'})}><GameIcon kind="cards" size={22}/>{t($locale,'免费取牌 · 代替捐赠','Free Card (Replaces Donate)')}</button>{/if}</div>{/if}<button disabled={busy} on:click={()=>send({kind:'choice',choice:'finish'})}>{t($locale,'结束协会行动','Finish Association')}</button>{/if}</div></div>
-   {:else if pending?.kind==='sponsorNext'}{#if r?.sponsorDiscountAvailable}<div class="sponsor-coupon"><button class:chosen={useSponsorDiscount} aria-pressed={useSponsorDiscount} disabled={busy||!selected} on:click={()=>useSponsorDiscount=!useSponsorDiscount}><GameIcon kind="sponsors" size={24}/>{useSponsorDiscount?t($locale,'本张使用等级−2','Applying Level -2'):t($locale,'本张使用等级−2（可选）','Apply Level -2 (Optional)')}</button><small>{selected&&useSponsorDiscount?t($locale,`本张等级 ${sponsorPrice(selected)} → ${Math.max(0,sponsorPrice(selected)-2)}`,`Level ${sponsorPrice(selected)} -> ${Math.max(0,sponsorPrice(selected)-2)}`):t($locale,'剩余 1 次','1 left')}</small></div>{/if}<p>{t($locale,'剩余等级 ','Remaining Level ')}{r?.remaining}</p><CardChoices cards={cardOptions('sponsor',s,r,busy)} {selected} disabled={busy} title={t($locale,'本次赞助商','Play Sponsor')} onselect={pickCard}/>{#if selected&&s.display.includes(selected)}<div class="animal-source-readout"><GameIcon kind="money" size={25}/><span>{t($locale,`先支付 ${s.display.indexOf(selected)+1} 钱币`,`Pay ${s.display.indexOf(selected)+1} Money slot cost`)}<small>{t($locale,`公共第${s.display.indexOf(selected)+1}槽 · 声望范围照常`,`Display Slot ${s.display.indexOf(selected)+1} · within Rep range`)}</small></span></div>{/if}{#if r?.variant===2}<div class="sponsor-bonus-status"><GameIcon kind="money" size={26}/><span>{t($locale,`赞助商2 · 首次实际收入 +${r.upgraded?5:3}`,`Sponsors 2 · First Money Gain +${r.upgraded?5:3}`)}<small>{r.sponsorMoneyBonusUsed?t($locale,'本次加成已领取，后续收入照常','Bonus already claimed this action'):t($locale,'当前加成尚未领取 · 0收入不触发','Ready · triggers on first positive gain')}</small></span></div>{/if}{#if (find(selected)?.facts as any)?.uniqueBuilding?.present}<p>{t($locale,`此牌必须放置独有建筑，已选 ${cells.length} 格。只可旋转，不能镜像。`,`Must place unique building (${cells.length} hex selected; rotate only, no flip).`)}</p>{#if exercise?.suggestedCells}<button disabled={busy} on:click={()=>cells=[...exercise!.suggestedCells!]}>{t($locale,'选择本题建筑位置','Use Suggested Space')}</button>{/if}{/if}<button class="primary" disabled={busy||!selected||!!sponsorBuilding?.present&&cells.length!==placement?.cells.length||(s.display.includes(selected)&&(!r?.upgraded||!inReputationRange(s.display.indexOf(selected))||p.money<s.display.indexOf(selected)+1))} on:click={()=>send({kind:'choice',cards:[selected],cells,...(useSponsorDiscount?{sponsorDiscount:true}:{})})}>{t($locale,'确认打出赞助商','Play Sponsor')}</button>{#if (r?.played||0)>0}<button disabled={busy} on:click={()=>send({kind:'choice',choice:'finish'})}>{t($locale,'结束赞助商行动','Finish Sponsors')}</button>{/if}
+   {:else if pending?.kind==='sponsorNext'}{#if r?.sponsorDiscountAvailable}<div class="sponsor-coupon"><button class:chosen={useSponsorDiscount} aria-pressed={useSponsorDiscount} disabled={busy} on:click={()=>useSponsorDiscount=!useSponsorDiscount}><GameIcon kind="sponsors" size={24}/>{useSponsorDiscount?t($locale,'本张使用等级−2','Applying Level -2'):t($locale,'本张使用等级−2（可选）','Apply Level -2 (Optional)')}</button><small>{selected&&useSponsorDiscount?t($locale,`本张等级 ${sponsorPrice(selected)} → ${Math.max(0,sponsorPrice(selected)-2)}`,`Level ${sponsorPrice(selected)} -> ${Math.max(0,sponsorPrice(selected)-2)}`):t($locale,'剩余 1 次','1 left')}</small></div>{/if}<p>{t($locale,'剩余等级 ','Remaining Level ')}{r?.remaining}</p><CardChoices cards={cardOptions('sponsor',s,r,busy)} {selected} disabled={busy} title={t($locale,'本次赞助商','Play Sponsor')} onselect={pickCard}/>{#if selected&&s.display.includes(selected)}<div class="animal-source-readout"><GameIcon kind="money" size={25}/><span>{t($locale,`先支付 ${s.display.indexOf(selected)+1} 钱币`,`Pay ${s.display.indexOf(selected)+1} Money slot cost`)}<small>{t($locale,`公共第${s.display.indexOf(selected)+1}槽 · 声望范围照常`,`Display Slot ${s.display.indexOf(selected)+1} · within Rep range`)}</small></span></div>{/if}{#if r?.variant===2}<div class="sponsor-bonus-status"><GameIcon kind="money" size={26}/><span>{t($locale,`赞助商2 · 首次实际收入 +${r.upgraded?5:3}`,`Sponsors 2 · First Money Gain +${r.upgraded?5:3}`)}<small>{r.sponsorMoneyBonusUsed?t($locale,'本次加成已领取，后续收入照常','Bonus already claimed this action'):t($locale,'当前加成尚未领取 · 0收入不触发','Ready · triggers on first positive gain')}</small></span></div>{/if}{#if (find(selected)?.facts as any)?.uniqueBuilding?.present}<p>{t($locale,`此牌必须放置独有建筑，已选 ${cells.length} 格。只可旋转，不能镜像。`,`Must place unique building (${cells.length} hex selected; rotate only, no flip).`)}</p>{#if exercise?.suggestedCells}<button disabled={busy} on:click={()=>cells=[...exercise!.suggestedCells!]}>{t($locale,'选择本题建筑位置','Use Suggested Space')}</button>{/if}{/if}<button class="primary" disabled={busy||!selected||!!sponsorBuilding?.present&&cells.length!==placement?.cells.length||(s.display.includes(selected)&&(!r?.upgraded||!inReputationRange(s.display.indexOf(selected))||p.money<s.display.indexOf(selected)+1))} on:click={()=>send({kind:'choice',cards:[selected],cells,...(useSponsorDiscount?{sponsorDiscount:true}:{})})}>{t($locale,'确认打出赞助商','Play Sponsor')}</button>{#if (r?.played||0)>0}<button disabled={busy} on:click={()=>send({kind:'choice',choice:'finish'})}>{t($locale,'结束赞助商行动','Finish Sponsors')}</button>{/if}
    {:else if pending?.kind==='animalNext'||r?.input?.kind==='wazaSmallAnimal'}{#if r?.input?.kind==='wazaSmallAnimal'}<p>{t($locale,'可追加手牌中的1只小型动物，费用、条件和住房照常检查。完成或跳过后，才选择公共小动物。','May play 1 extra Small Animal from hand before taking a display Small Animal.')}</p>{/if}<CardChoices cards={cardOptions('animal',s,r,busy)} {selected} disabled={busy} title={t($locale,'本次动物','Play Animal')} onselect={pickCard}/>
    {#if selected&&s.display.includes(selected)}{@const slotIdx=s.display.indexOf(selected)}{@const baseCost=find(selected)?.liveValues?.cost?.current??Number((find(selected)?.facts as any)?.cost??0)}<div class="animal-source-readout"><GameIcon kind="reputation" size={23}/><span>{t($locale,`公共第${slotIdx+1}槽`,`Display Slot ${slotIdx+1}`)}<small>{t($locale,`槽位费用 +${slotIdx+1}（入园共 ${baseCost+slotIdx+1} 钱）· 当前声望 ${p.reputation}`,`Slot cost +${slotIdx+1} (Total ${baseCost+slotIdx+1} Money) · Rep ${p.reputation}`)}</small></span>{#if s.displayMarks?.[selected]===s.you}<GameIcon kind="money" size={23}/><span>{t($locale,'自有标记','Your Mark')}<small>{t($locale,`付清后 +2钱${r?.variant===4&&r?.upgraded?' · 声望 +1':''}`,`+2 Money${r?.variant===4&&r?.upgraded?' · +1 Rep':''} after play`)}</small></span>{/if}</div>{/if}
    <AnimalModifiers player={p} resolution={r!} requirements={(find(selected)?.facts as any)?.requirements||[]} disabled={busy} bind:waiver={animalWaiver} bind:waiverRequirement={animalWaiverRequirement} bind:camouflage={camouflageSource} bind:camouflageRequirement={ignoredRequirement} bind:extraPayment={animalExtraPayment}/><div class="enclosure-choices" aria-label={t($locale,'安置位置','Select Enclosure')}>{#each housingCandidates as e (e.id)}<BuildingChoice kind={e.kind} cells={e.cells} caption={t($locale,`饲养区 ${e.id} · ${e.cells.length}格`,`#${e.id} · ${e.cells.length} hex`)} active={housingMethod==='enclosure'&&enclosure===e.id} disabled={busy} onclick={()=>chooseEnclosure(e.id)}/>{/each}<small>{housingCandidates.length?'':flockAvailable?t($locale,'当前没有合格的空住房，可使用群集动物。','No empty enclosure; Flock Animal available.'):t($locale,'当前没有满足尺寸、容量及水岩邻接的住房。','No eligible enclosure matches size, capacity & adjacency.')}</small></div>{#if flockAvailable}<button class:chosen={housingMethod==='flock'} aria-pressed={housingMethod==='flock'} disabled={busy} on:click={()=>housingMethod=housingMethod==='flock'?'enclosure':'flock'}>{t($locale,`使用${abilityNames.flock_animal||'群集动物'} · 不占新饲养区`,'Use Flock Animal · Share Enclosure')}</button>{/if}{#if housingMethod!=='flock'&&housingSpecial}<CapacityAllocation options={housingOptions} value={housingAllocation} required={Math.max(0,housingNeed)} disabled={busy||replaying} label={t($locale,'分配入住容量','Allocate Capacity')} onchange={next=>housingAllocation=next}/>{/if}<button class="primary" disabled={busy||!selected||!housingValid||(!!camouflageSource&&!ignoredRequirement)||(animalWaiver&&!animalWaiverRequirement)||(s.display.includes(selected)&&(!r?.upgraded||!inReputationRange(s.display.indexOf(selected))))} on:click={admit}>{t($locale,'确认安置','Play Animal')}</button>{#if r?.input?.kind==='wazaSmallAnimal'}<button disabled={busy} on:click={()=>send({kind:'choice',choice:'skip'})}>{t($locale,'跳过加打，继续公共取牌','Skip Extra Play')}</button>{:else if (r?.played||0)>0}<button disabled={busy} on:click={()=>send({kind:'choice',choice:'finish'})}>{t($locale,'结束出牌','Finish Animals')}</button>{/if}<small>{t($locale,`还可打出 ${r?.input?.kind==='wazaSmallAnimal'?1:r?.remaining} 张`,`${r?.input?.kind==='wazaSmallAnimal'?1:r?.remaining} remaining`)}</small>

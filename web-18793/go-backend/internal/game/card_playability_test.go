@@ -128,6 +128,10 @@ func TestCardPlayabilitySponsorOptionalDiscountAndPaidWindow(t *testing.T) {
 	}
 	s.Resolution.Variant = 3
 	s.Resolution.SponsorDiscountAvailable = true
+	s.Resolution.SponsorWindow = ""
+	if v := s.Project(0).CardPlayability["223"]; !v.Playable {
+		t.Fatal("optional sponsor discount with empty SponsorWindow disabled", v)
+	}
 	s.Resolution.SponsorWindow = "main"
 	if v := s.Project(0).CardPlayability["223"]; !v.Playable {
 		t.Fatal("optional sponsor discount disabled", v)

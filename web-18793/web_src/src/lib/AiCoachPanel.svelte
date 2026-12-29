@@ -24,6 +24,7 @@
   buildHintUrl,
   canAutoFetchCoachHint,
   extractRootWinrate,
+  getHintEvaluatedSeq,
   hasOwnSubmittedAction,
   matchCandidateMeta,
   parseRecommendationMeta,
@@ -581,6 +582,7 @@
  async function fetchHint(silent: boolean): Promise<void> {
   if (!room.code || !token || room.you < 0 || !canHint) return;
   const reqId = identity;
+  const reqSeq = room.seq;
   const reqMode = silent ? 'winrate' : aiCoachState.coachMode;
   const reqBudget = aiCoachState.coachBudgetMode;
   if (!silent) onHighlight(null);
@@ -593,12 +595,15 @@
     token,
     url,
     silent,
+    seq: reqSeq,
     isStillCurrent: () => reqId === identity,
    });
    if (!typed || reqId !== identity) return;
+   const resolvedSeq = getHintEvaluatedSeq(typed) ?? typed.seq;
+   if (silent && resolvedSeq !== room.seq) return;
    const root = extractRootWinrate(typed);
    setSilentPreHint({
-    seq: typed.seq,
+    seq: resolvedSeq,
     winrate: root.winrate,
     expectedRank: root.expectedRank,
     hint: typed,

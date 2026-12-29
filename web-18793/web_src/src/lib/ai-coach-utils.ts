@@ -643,7 +643,24 @@ export function extractCoachTop1(
   };
 }
 
-function summarizePlayerCommand(command: Record<string, unknown>, state?: State | null): string {
+function formatPickedCards(
+  cards: unknown[],
+  resolveCard?: (id: string) => ReferenceCard | undefined,
+): string {
+  const clean = cards.map((c) => String(c)).filter(Boolean);
+  if (clean.length === 0) return '';
+  const shown = clean.slice(0, 8).map((id) => {
+    const card = resolveCard?.(id);
+    return card?.name ? `「${card.name}」` : `#${id}`;
+  });
+  return clean.length > 8 ? `${shown.join('、')} 等 ${clean.length} 张` : shown.join('、');
+}
+
+export function summarizePlayerCommand(
+  command: Record<string, unknown>,
+  state?: State | null,
+  resolveCard?: (id: string) => ReferenceCard | undefined,
+): string {
   const kind = String(command.kind || '');
   if (kind === 'action') {
     const act = String(command.action || '');
@@ -698,7 +715,18 @@ function summarizePlayerCommand(command: Record<string, unknown>, state?: State 
       return `建造${label(String(b?.kind || 'enclosure'))}`;
     }
     if (Array.isArray(command.cards) && command.cards.length > 0) {
-      return `选择卡牌 ${command.cards.slice(0, 3).map((c) => `#${String(c)}`).join('、')}`;
+      const myPendingKind = state?.pending?.find((q) => q.player === state.you)?.kind || '';
+      const prefix =
+        state?.phase === 'setup'
+          ? '保留起手牌：'
+          : myPendingKind === 'keep'
+            ? '保留卡牌：'
+            : myPendingKind === 'discard'
+              ? '弃置卡牌：'
+              : myPendingKind === 'objective'
+                ? '弃置终局计分卡：'
+                : '选择卡牌 ';
+      return `${prefix}${formatPickedCards(command.cards, resolveCard)}`;
     }
     if (Array.isArray(command.slots) && command.slots.length > 0) {
       const idx = Number(command.slots[0]);
@@ -1637,6 +1665,18 @@ function matchCommandToGoRec(
 }
 
 /**
+ * Returns the exact board sequence number evaluated by `hint`, preferring
+ * `hintMeta.evaluatedSeq` (accurate for historical `atSeq=` backfills) over `hint.seq`.
+ */
+export function getHintEvaluatedSeq(hint: TrainingHint | null | undefined): number | null {
+  if (!hint) return null;
+  const evSeq = hint.hintMeta?.evaluatedSeq;
+  if (typeof evSeq === 'number' && Number.isFinite(evSeq)) return Math.trunc(evSeq);
+  if (typeof hint.seq === 'number' && Number.isFinite(hint.seq)) return Math.trunc(hint.seq);
+  return null;
+}
+
+/**
  * Locates the backend's authoritative executed action receipt for `(seqAfter, seat)`
  * from `Envelope.lastExecutedAction` or `Envelope.recentExecutedActions` ring buffer.
  * Safely ignores `RT-58` redacted/empty receipts without crashing or misgrading.
@@ -1645,24 +1685,34 @@ export function findExecutedActionForSeq(
   room: Pick<Envelope, 'lastExecutedAction' | 'recentExecutedActions'> | null | undefined,
   seqAfter: number,
   seat: number,
+  seqBefore?: number,
 ): ExecutedAction | null {
   if (!room || seat < 0) return null;
-  const isUsable = (item: ExecutedAction | null | undefined): item is ExecutedAction =>
+  const isBaseUsable = (item: ExecutedAction | null | undefined): item is ExecutedAction =>
     !!item &&
-    item.seq === seqAfter &&
     item.player === seat &&
     !item.redacted &&
     ((typeof item.pyKey === 'string' && item.pyKey.length > 0) ||
       (typeof item.optionIndex === 'number' && Number.isInteger(item.optionIndex) && item.optionIndex >= 0));
-  if (isUsable(room.lastExecutedAction)) {
+  const isExact = (item: ExecutedAction | null | undefined): item is ExecutedAction =>
+    isBaseUsable(item) && item.seq === seqAfter;
+  if (isExact(room.lastExecutedAction)) {
     return room.lastExecutedAction;
   }
   const recent = room.recentExecutedActions;
   if (Array.isArray(recent)) {
     for (let i = recent.length - 1; i >= 0; i -= 1) {
       const item = recent[i];
-      if (isUsable(item)) {
+      if (isExact(item)) {
         return item;
+      }
+    }
+    if (typeof seqBefore === 'number' && Number.isFinite(seqBefore)) {
+      for (let i = recent.length - 1; i >= 0; i -= 1) {
+        const item = recent[i];
+        if (isBaseUsable(item) && item.seq > seqBefore && item.seq <= seqAfter) {
+          return item;
+        }
       }
     }
   }
@@ -1839,10 +1889,46 @@ function computeAgreementFromCandidate(
   };
 }
 
+function matchSemanticFromAllCandidates(
+  command: Record<string, unknown>,
+  preLive: Envelope,
+  hint: TrainingHint,
+): AuthoritativeMatchResult | null {
+  const all = hint.hintMeta?.allCandidates;
+  if (!all?.length) return null;
+  const topK = hint.hintMeta?.candidates;
+  const top1Candidate =
+    all.find((c) => c.rank === 1) ??
+    topK?.find((c) => c.rank === 1) ??
+    all[0] ??
+    null;
+
+  // `allCandidates` is sorted by rank 1..N; pick the highest-ranked matching candidate
+  // (e.g., step 1 of `py_project_cube` where the player chose project+tier before cube removal).
+  for (let i = 0; i < all.length; i += 1) {
+    const cand = all[i];
+    const pyKey = safeParseJsonArray(cand.pyKey);
+    if (!pyKey) continue;
+    const verdict = matchCommandToPyKey(command, pyKey, preLive, cand.label || '');
+    if (verdict === true) {
+      const rank = Number.isInteger(cand.rank) && cand.rank >= 1 ? cand.rank : i + 1;
+      const inTopK = !topK?.length
+        ? rank <= Math.max(1, hint.recommendations?.length || 3)
+        : topK.some(
+            (c) =>
+              (cand.pyKey && c.pyKey === cand.pyKey) ||
+              (typeof cand.optionIndex === 'number' && c.optionIndex === cand.optionIndex),
+          );
+      return { candidate: cand, rank, inTopK, top1Candidate };
+    }
+  }
+  return null;
+}
+
 /**
  * Compares the player's submitted command against the cached `hint` for `preLive.seq`.
  * - Priority 1: Backend's authoritative `Envelope.lastExecutedAction` / `recentExecutedActions` + `hintMeta.allCandidates` / `candidates`.
- * - Priority 2: Fixed local semantic matcher (`matchCommandToPyKey` / `matchCommandToGoRec`) for legacy rooms.
+ * - Priority 2: Fixed local semantic matcher (`matchCommandToPyKey` / `matchCommandToGoRec`) over `allCandidates` & Top-K recs.
  * - Safety guarantee: if NO recommendation maps into a recognized comparable schema, returns `null` rather than emitting a false mismatch.
  */
 export function evaluatePlayerMove(
@@ -1850,16 +1936,17 @@ export function evaluatePlayerMove(
   preLive: Envelope | null | undefined,
   hint: TrainingHint | null | undefined,
   nextRoom?: Envelope | null,
+  resolveCard?: (id: string) => ReferenceCard | undefined,
 ): EvaluatedMoveFeedback | null {
   if (!preLive || !hint || !hint.recommendations?.length) return null;
-  if (hint.seq !== preLive.seq) return null;
+  if (getHintEvaluatedSeq(hint) !== preLive.seq) return null;
   const kind = String(command.kind || '');
   if (kind === 'undo' || kind === 'confirmTurn') return null;
 
   const recs = hint.recommendations;
   const top = recs[0];
   const topSummary = top.label || 'AI 首选建议';
-  const chosenSummary = summarizePlayerCommand(command, preLive.state);
+  const chosenSummary = summarizePlayerCommand(command, preLive.state, resolveCard);
   const searched = !!hint.hintMeta?.searched;
   const top1Meta = matchCandidateMeta(hint, top, 0);
   const top1SearchWinPct =
@@ -1870,7 +1957,7 @@ export function evaluatePlayerMove(
 
   // Priority 1: authoritative backend execution receipt
   if (nextRoom) {
-    const executed = findExecutedActionForSeq(nextRoom, nextRoom.seq, preLive.you);
+    const executed = findExecutedActionForSeq(nextRoom, nextRoom.seq, preLive.you, preLive.seq);
     if (executed) {
       const auth = matchAuthoritativeCandidate(hint, executed);
       if (auth) {
@@ -1899,6 +1986,26 @@ export function evaluatePlayerMove(
         };
       }
     }
+  }
+
+  // Priority 1.5: semantic match over full `allCandidates` when authoritative receipt is absent (e.g. `py_project_cube` step 1).
+  const semAll = matchSemanticFromAllCandidates(command, preLive, hint);
+  if (semAll) {
+    const res = computeAgreementFromCandidate(
+      searched,
+      semAll.candidate,
+      semAll.top1Candidate,
+      semAll.rank,
+      top1SearchWinPct,
+      top1SearchQ,
+      top1ProbPct,
+    );
+    return {
+      grade: res.grade,
+      chosenSummary,
+      topSummary,
+      scoreGap: res.scoreGap,
+    };
   }
 
   const playerChoice = typeof command.choice === 'string' ? command.choice : '';
@@ -2155,14 +2262,15 @@ export function evaluateSequenceStep(
   preHint: TrainingHint | null | undefined,
   seqAfter: number,
   nextRoom?: Envelope | null,
+  resolveCard?: (id: string) => ReferenceCard | undefined,
 ): SequenceStepRecord {
   const seqBefore = preLive?.seq ?? Math.max(0, seqAfter - 1);
-  const moveSummary = summarizePlayerCommand(command, preLive?.state);
+  const moveSummary = summarizePlayerCommand(command, preLive?.state, resolveCard);
   const hasValidHint =
     !!preLive &&
     !!preHint &&
     !!preHint.recommendations?.length &&
-    preHint.seq === preLive.seq;
+    getHintEvaluatedSeq(preHint) === preLive.seq;
   const preRoot = hasValidHint ? extractRootWinrate(preHint) : null;
   const preWinrate = preRoot?.winrate ?? null;
   const preHeadSource = preRoot?.headSource ?? null;
@@ -2196,7 +2304,7 @@ export function evaluateSequenceStep(
 
   // Priority 1: Authoritative O(1) lookup via backend `lastExecutedAction` / `recentExecutedActions`.
   if (nextRoom) {
-    const executed = findExecutedActionForSeq(nextRoom, seqAfter, preLive.you);
+    const executed = findExecutedActionForSeq(nextRoom, seqAfter, preLive.you, seqBefore);
     if (executed) {
       const auth = matchAuthoritativeCandidate(preHint, executed);
       if (auth) {
@@ -2256,6 +2364,41 @@ export function evaluateSequenceStep(
         };
       }
     }
+  }
+
+  // Priority 1.5: Semantic scan over full `allCandidates` when authoritative receipt is absent (e.g. `py_project_cube` step 1).
+  const semAll = matchSemanticFromAllCandidates(command, preLive, preHint);
+  if (semAll) {
+    const res = computeAgreementFromCandidate(
+      searched,
+      semAll.candidate,
+      semAll.top1Candidate,
+      semAll.rank,
+      top1SearchWinPct,
+      top1SearchQ,
+      top1ProbPct,
+    );
+    return {
+      seqBefore,
+      seqAfter,
+      moveSummary,
+      grade: res.grade,
+      agreementScore: res.agreementScore,
+      chosenProbPct: res.chosenProbPct,
+      top1ProbPct: candidateEvalProbPct(semAll.top1Candidate, searched) ?? top1ProbPct,
+      top1Label,
+      preWinrate,
+      postWinrate: null,
+      stepDelta: null,
+      matchedBy: 'fallback',
+      outsideTopK: !semAll.inTopK,
+      evalMode: searched ? 'search' : 'prior',
+      searchWinPct: res.searchWinPct,
+      searchTop1WinPct: top1SearchWinPct,
+      searchQGap: res.searchQGap,
+      preHeadSource,
+      postHeadSource: null,
+    };
   }
 
   // Priority 2: Fixed local semantic matcher fallback (for legacy Go rooms or pre-upgrade payloads).
@@ -2535,6 +2678,40 @@ export function buildHintUrl(
   }
   const qs = params.toString();
   return `/api/rooms/${encodeURIComponent(code)}/hint${qs ? `?${qs}` : ''}`;
+}
+
+/**
+ * Builds `GET /api/rooms/{code}/hint?atSeq=<seqBefore>&budget=...&compute=...` for retroactive
+ * candidate evaluation whenever the player acted faster than the pre-move hint returned.
+ * Caps heavy CPU backfills safely so multi-step settlements never stall while keeping zero `未比对`.
+ */
+export function buildRetroactiveHintUrl(
+  code: string,
+  atSeq: number,
+  room: Pick<Envelope, 'botBudget' | 'botCompute' | 'engine'> | null | undefined,
+  mode: CoachMode,
+  coachBudgetMode: CoachBudgetMode = 'room',
+  meta?: RuntimeHealthMetadata | null,
+  forceLow = false,
+): string {
+  const params = new URLSearchParams();
+  const compute = isGpuLocked(meta) || room?.botCompute === 'cpu' ? 'cpu' : 'gpu';
+  let budget: string;
+  if (forceLow) {
+    budget = 'low';
+  } else if (mode === 'winrate') {
+    budget = coachBudgetMode === 'room' ? 'low' : coachBudgetMode;
+  } else {
+    budget = coachBudgetMode === 'room' ? (room?.botBudget || 'low') : coachBudgetMode;
+  }
+  // On pure CPU, cap `max`/`ultra` retroactive backfills at `high` to avoid multi-second stalls.
+  if (compute === 'cpu' && (budget === 'max' || budget === 'ultra')) {
+    budget = 'high';
+  }
+  params.set('atSeq', String(Math.max(0, Math.trunc(atSeq))));
+  params.set('budget', budget);
+  params.set('compute', compute);
+  return `/api/rooms/${encodeURIComponent(code)}/hint?${params.toString()}`;
 }
 
 /**

@@ -1778,6 +1778,7 @@ func envelope(room *Room, you int) Envelope {
 				e.PyLegalOptions = opts
 				syncPythonAssociationProjectOptions(e.State, you, opts)
 				syncPythonAvailableBuilds(e.State, you, opts)
+				syncPythonCardPlayability(e.State, you, opts)
 			}
 		}
 	}
@@ -1984,6 +1985,66 @@ func syncPythonAssociationProjectOptions(v *game.View, you int, opts []PyLegalOp
 		}
 	}
 	v.AssociationProjectOptions = projOpts
+}
+
+func syncPythonCardPlayability(v *game.View, you int, opts []PyLegalOption) {
+	if v == nil || len(v.Pending) == 0 || v.Pending[0].Player != you {
+		return
+	}
+	pkind := v.Pending[0].Kind
+	if pkind != "sponsorNext" && pkind != "animalNext" {
+		return
+	}
+	ctx := "sponsors"
+	if pkind == "animalNext" {
+		ctx = "animals"
+	}
+	legalIDs := map[string]bool{}
+	for _, opt := range opts {
+		keySlice, ok := opt.Key.([]any)
+		if !ok || len(keySlice) < 2 {
+			continue
+		}
+		verb, _ := keySlice[0].(string)
+		switch verb {
+		case "play", "aquarium_play":
+			if cid, ok := keySlice[1].(string); ok && cid != "" {
+				legalIDs[cid] = true
+			}
+		case "play_display", "aquarium_play_display":
+			if idxF, ok := keySlice[1].(float64); ok {
+				idx := int(idxF)
+				if idx >= 0 && idx < len(v.Display) && v.Display[idx] != "" {
+					legalIDs[v.Display[idx]] = true
+				}
+			}
+		}
+	}
+	if len(legalIDs) == 0 {
+		return
+	}
+	if v.CardPlayability == nil {
+		v.CardPlayability = map[string]game.CardPlayability{}
+	}
+	for cid := range legalIDs {
+		cur, exists := v.CardPlayability[cid]
+		if !exists || !cur.Playable {
+			cCtx := cur.Context
+			if cCtx == "" {
+				cCtx = ctx
+			}
+			v.CardPlayability[cid] = game.CardPlayability{Playable: true, Reasons: nil, Context: cCtx}
+		}
+		if v.CardConditions != nil {
+			if cond, ok := v.CardConditions[cid]; ok && !cond.Playable {
+				cCtx := cond.Context
+				if cCtx == "" || cCtx == "root" {
+					cCtx = ctx
+				}
+				v.CardConditions[cid] = game.CardPlayability{Playable: true, Reasons: nil, Context: cCtx}
+			}
+		}
+	}
 }
 
 func (s *Server) save(room *Room) error {

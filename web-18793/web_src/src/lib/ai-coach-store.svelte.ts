@@ -634,6 +634,7 @@ export function rollbackUndoableWinrateEntries(undoneSeqs: number[]): void {
     aiCoachState.silentPreHint = null;
     changed = true;
   }
+  evictSilentHintsForSeqs(target);
   if (changed) {
     publish();
   }
@@ -716,6 +717,24 @@ export function updateSequenceStepPostWinrate(seqAfter: number, postWinrate: num
   });
   if (!changed) return;
   aiCoachState.activeSequence = { ...current, steps: nextSteps };
+  publish();
+}
+
+export function updateSequenceStepRecord(seqAfter: number, updated: SequenceStepRecord): void {
+  const current = aiCoachState.activeSequence;
+  if (!current) return;
+  let changed = false;
+  const nextSteps = current.steps.map((step) => {
+    if (step.seqAfter !== seqAfter) return step;
+    changed = true;
+    return updated;
+  });
+  if (!changed) return;
+  aiCoachState.activeSequence = {
+    ...current,
+    anchorWinrate: current.anchorWinrate ?? updated.preWinrate,
+    steps: nextSteps,
+  };
   publish();
 }
 
@@ -1075,15 +1094,104 @@ export function markExamCompromised(code: string, seat: number, reason = '对局
 // ---------------------------------------------------------------------------
 // Centralized single-flight `/hint` & `/analysis` controllers (`RT-42`)
 // Eliminates concurrent race between `AiCoachPanel` and `TrainingAssist`.
+// Also maintains a bounded per-seq silent pre-hint cache + non-aborting
+// in-flight registry so rapid clicks never discard already-computed CPU hints.
 // ---------------------------------------------------------------------------
 let interactiveHintAbort: AbortController | null = null;
 let interactiveHintReqSeq = 0;
 let silentHintAbort: AbortController | null = null;
 let silentHintReqSeq = 0;
 
+const MAX_SILENT_HINT_CACHE = 24;
+const MAX_SILENT_INFLIGHT = 3;
+const silentHintCache = new Map<string, TrainingHint>();
+const silentHintInFlight = new Map<string, { ac: AbortController; promise: Promise<TrainingHint | null> }>();
+
 let sharedAnalysisAbort: AbortController | null = null;
 let sharedAnalysisKey = '';
 let sharedAnalysisPromise: Promise<TrainingAnalysis | null> | null = null;
+
+function silentSeqKey(roomCode: string, seat: number, seq: number): string {
+  return `${String(roomCode || '').trim().toUpperCase()}:${seat}:${Math.trunc(seq)}`;
+}
+
+function hintResolvedSeq(hint: TrainingHint | null | undefined): number | null {
+  if (!hint) return null;
+  const evSeq = hint.hintMeta?.evaluatedSeq;
+  if (typeof evSeq === 'number' && Number.isFinite(evSeq)) return Math.trunc(evSeq);
+  if (typeof hint.seq === 'number' && Number.isFinite(hint.seq)) return Math.trunc(hint.seq);
+  return null;
+}
+
+export function cachePreHint(roomCode: string, seat: number, seq: number, hint: TrainingHint): void {
+  if (!roomCode || seat < 0 || !Number.isFinite(seq) || !hint) return;
+  const key = silentSeqKey(roomCode, seat, seq);
+  if (silentHintCache.has(key)) silentHintCache.delete(key);
+  silentHintCache.set(key, hint);
+  while (silentHintCache.size > MAX_SILENT_HINT_CACHE) {
+    const oldest = silentHintCache.keys().next().value;
+    if (oldest !== undefined) silentHintCache.delete(oldest);
+    else break;
+  }
+}
+
+export function getCachedPreHint(roomCode: string, seat: number, seq: number): TrainingHint | null {
+  if (!roomCode || seat < 0 || !Number.isFinite(seq)) return null;
+  const target = Math.trunc(seq);
+  if (aiCoachState.liveHint && aiCoachState.liveHint.player === seat && hintResolvedSeq(aiCoachState.liveHint) === target) {
+    return aiCoachState.liveHint;
+  }
+  if (aiCoachState.silentPreHint) {
+    const sp = aiCoachState.silentPreHint;
+    if (sp.seq === target || hintResolvedSeq(sp.hint) === target) {
+      return sp.hint;
+    }
+  }
+  return silentHintCache.get(silentSeqKey(roomCode, seat, target)) ?? null;
+}
+
+export async function awaitInFlightSilentHint(
+  roomCode: string,
+  seat: number,
+  seq: number,
+): Promise<TrainingHint | null> {
+  const cached = getCachedPreHint(roomCode, seat, seq);
+  if (cached) return cached;
+  const inflight = silentHintInFlight.get(silentSeqKey(roomCode, seat, seq));
+  if (!inflight) return null;
+  try {
+    const res = await inflight.promise;
+    if (res) return res;
+  } catch {
+    /* ignore */
+  }
+  return getCachedPreHint(roomCode, seat, seq);
+}
+
+function evictSilentHintsForSeqs(seqs: Set<number>): void {
+  if (seqs.size === 0) return;
+  for (const key of [...silentHintCache.keys()]) {
+    const parts = key.split(':');
+    const sq = Number(parts[parts.length - 1]);
+    if (seqs.has(sq)) silentHintCache.delete(key);
+  }
+  for (const [key, entry] of [...silentHintInFlight.entries()]) {
+    const parts = key.split(':');
+    const sq = Number(parts[parts.length - 1]);
+    if (seqs.has(sq)) {
+      entry.ac.abort();
+      silentHintInFlight.delete(key);
+    }
+  }
+}
+
+function clearSilentHintTracking(): void {
+  for (const entry of silentHintInFlight.values()) {
+    entry.ac.abort();
+  }
+  silentHintInFlight.clear();
+  silentHintCache.clear();
+}
 
 export function abortSharedHintRequests(): void {
   interactiveHintAbort?.abort();
@@ -1092,6 +1200,7 @@ export function abortSharedHintRequests(): void {
   silentHintAbort?.abort();
   silentHintAbort = null;
   silentHintReqSeq += 1;
+  clearSilentHintTracking();
   if (aiCoachState.hintLoading) {
     aiCoachState.hintLoading = false;
     publish();
@@ -1105,6 +1214,7 @@ export function abortSharedCoachRequests(): void {
   silentHintAbort?.abort();
   silentHintAbort = null;
   silentHintReqSeq += 1;
+  clearSilentHintTracking();
   sharedAnalysisAbort?.abort();
   sharedAnalysisAbort = null;
   sharedAnalysisKey = '';
@@ -1122,6 +1232,8 @@ export interface SharedHintRequestOptions {
   token: string;
   url: string;
   silent?: boolean;
+  /** Expected room sequence for per-seq silent caching & non-destructive handoff. */
+  seq?: number;
   /** Optional check to ensure room/seat identity hasn't changed while in flight. */
   isStillCurrent?: () => boolean;
 }
@@ -1129,11 +1241,12 @@ export interface SharedHintRequestOptions {
 /**
  * Unified single-flight `/hint` fetcher shared by `AiCoachPanel` and `TrainingAssist`.
  * - `silent=true`: uses an independent lane for `winrate` spoiler-free pre-sampling; NEVER writes `liveHint`.
+ *   Keeps previous seq's in-flight request alive into `silentHintCache` instead of aborting mid-CPU search.
  * - `silent=false`: aborts any previous interactive `/hint` across both UI components, blocks `exam`/`winrate`
  *   spoiler leaks, records `markExamAssisted`, and atomically updates shared `hintLoading`/`liveHint`/`silentPreHint`.
  */
 export async function requestSharedHint(opts: SharedHintRequestOptions): Promise<TrainingHint | null> {
-  const { roomCode, seat, token, url, silent = false, isStillCurrent } = opts;
+  const { roomCode, seat, token, url, silent = false, seq, isStillCurrent } = opts;
   if (!roomCode || !token || seat < 0) return null;
 
   // Hard spoiler & exam guard for interactive (non-silent) requests:
@@ -1167,6 +1280,8 @@ export async function requestSharedHint(opts: SharedHintRequestOptions): Promise
       if (aiCoachState.coachMode === 'exam' || aiCoachState.coachMode === 'winrate') {
         return null;
       }
+      const rSeq = hintResolvedSeq(typed);
+      if (rSeq !== null) cachePreHint(roomCode, seat, rSeq, typed);
       setLiveHint(typed);
       return typed;
     } catch (e) {
@@ -1183,25 +1298,64 @@ export async function requestSharedHint(opts: SharedHintRequestOptions): Promise
     }
   } else {
     // Silent pre-hint lane (`winrate` mode pre-move sampling) — never aborts or mutates interactive loading state.
-    silentHintAbort?.abort();
+    const hasSeq = typeof seq === 'number' && Number.isFinite(seq);
+    const trackKey = hasSeq ? silentSeqKey(roomCode, seat, seq) : '';
+    if (trackKey) {
+      const prevSame = silentHintInFlight.get(trackKey);
+      if (prevSame) {
+        prevSame.ac.abort();
+        silentHintInFlight.delete(trackKey);
+      }
+      while (silentHintInFlight.size >= MAX_SILENT_INFLIGHT) {
+        const oldestKey = silentHintInFlight.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldestEntry = silentHintInFlight.get(oldestKey);
+        oldestEntry?.ac.abort();
+        silentHintInFlight.delete(oldestKey);
+      }
+    } else {
+      silentHintAbort?.abort();
+    }
+
     const ac = new AbortController();
     silentHintAbort = ac;
     const myReq = ++silentHintReqSeq;
-    try {
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${token}` },
-        signal: ac.signal,
-      });
-      const data = await res.json();
-      if (ac.signal.aborted || myReq !== silentHintReqSeq || (isStillCurrent && !isStillCurrent())) {
+
+    const promise = (async (): Promise<TrainingHint | null> => {
+      try {
+        const res = await fetch(url, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          signal: ac.signal,
+        });
+        const data = await res.json();
+        if (ac.signal.aborted || (isStillCurrent && !isStillCurrent())) {
+          return null;
+        }
+        if (!res.ok) throw Error(data?.error || '获取胜率预估失败');
+        const typed = data as TrainingHint;
+        const rSeq = hintResolvedSeq(typed);
+        if (rSeq !== null) {
+          cachePreHint(roomCode, seat, rSeq, typed);
+        }
+        if (myReq !== silentHintReqSeq) {
+          // Newer silent request has started for a subsequent seq, so keep this result in cache only.
+          return null;
+        }
+        return typed;
+      } catch {
         return null;
+      } finally {
+        if (trackKey && silentHintInFlight.get(trackKey)?.ac === ac) {
+          silentHintInFlight.delete(trackKey);
+        }
       }
-      if (!res.ok) throw Error(data?.error || '获取胜率预估失败');
-      return data as TrainingHint;
-    } catch {
-      return null;
+    })();
+
+    if (trackKey) {
+      silentHintInFlight.set(trackKey, { ac, promise });
     }
+    return promise;
   }
 }
 

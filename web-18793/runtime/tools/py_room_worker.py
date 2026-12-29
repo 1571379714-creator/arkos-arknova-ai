@@ -1067,6 +1067,8 @@ def _pending_and_resolution(st: S.State) -> tuple[str, int, list[dict[str, Any]]
             "variant": variant,
             "remaining": int(top.data.get("budget", 0)),
             "played": int(top.data.get("played", 0)),
+            "sponsorWindow": "main",
+            "sponsorMode": str(top.data.get("mode") or ""),
             "sponsorDiscountAvailable": bool(top.data.get("coupon", False)),
             "sponsorMoneyBonusUsed": st.turn.get("sponsors_income_bonus") is None,
             "phase": "main",
