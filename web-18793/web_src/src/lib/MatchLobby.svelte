@@ -4,6 +4,7 @@
  import GameIcon from './GameIcon.svelte';
  import MatchMapPicker from './MatchMapPicker.svelte';
  import AiTrainingPresets, {type AiTrainingPreset} from './AiTrainingPresets.svelte';
+ import {aiCoach} from './ai-coach-store.svelte';
  import {locale,t,mapNameL,trServer} from './i18n';
  import {
   COMPUTE_MODE_OPTIONS,
@@ -22,7 +23,7 @@
  import type {MapDefinition,GameOptions} from './map-types';
  export let catalog:MapDefinition[]=[];
  export let room:Envelope|null=null;export let token='';export let onroom:(d:any)=>void=()=>{};export let onnewroom:()=>void=()=>{};
- let features:{hostKick?:boolean;timeoutAI?:boolean}={};let timeoutSeconds=0;let backendMeta:RuntimeHealthMetadata|null=null;let userPickedCompute=false;
+ let features:{hostKick?:boolean;timeoutAI?:boolean;forceUndo?:boolean}={};let timeoutSeconds=0;let backendMeta:RuntimeHealthMetadata|null=null;let userPickedCompute=false;
  type SaveItem={code:string;started:boolean;capacity:number;names:string[];engine:string;botPolicy:string;botBudget:string;botSeats?:number[];events:number;phase:string;turn:number;updatedAt:number;sizeBytes:number};
  let saves:SaveItem[]=[];let savesLoading=false;
  async function loadSaves(){savesLoading=true;try{const r=await fetch('/api/saves');if(r.ok){const d=await r.json();saves=d.saves||[]}}catch{}finally{savesLoading=false}}
@@ -59,9 +60,9 @@
  async function api(path:string,body?:unknown,method='POST'){const r=await fetch(path,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});const d=await r.json();if(!r.ok)throw Error(d.error||'连接失败');return d}
  async function run(action:()=>Promise<void>){busy=true;error='';notice='';try{await action()}catch(e){error=e instanceof Error?e.message:String(e)}finally{busy=false}}
  function receive(next:Envelope){room=next;onroom({token,room:next})}
- function create(){return run(async()=>{const d=await api('/api/rooms',{name,capacity,timeoutSeconds,engine,botPolicy,botBudget,botCompute:gpuLocked?'cpu':botCompute,local:mode==='local',role:mode==='online'&&asSpectator?'spectator':'player',...(seed?{seed:Number(seed)}:{}),options:gameOptions()});token=d.token;room=d.room;onroom(d);void loadSaves()})}
- async function launchPreset(preset:AiTrainingPreset){busyPresetId=preset.id;try{await run(async()=>{const safeCompute=gpuLocked?'cpu':preset.botCompute;const safeBudget=gpuLocked?'low':preset.botBudget;const d=await api('/api/rooms',{name:name.trim()||'园长',capacity:2,bots:1,timeoutSeconds:0,engine:'python',botPolicy:preset.botPolicy,botBudget:safeBudget,botCompute:safeCompute,aiAssist:false,local:false,role:'player',options:gameOptions(preset.options,2)});token=d.token;room=d.room;void loadSaves();try{const started=await api(`/api/rooms/${d.room.code}/start`,{});room=started;onroom({token:d.token,room:started,localTokens:d.localTokens})}catch(startErr){onroom(d);throw startErr}})}finally{busyPresetId=null}}
- function join(role:'player'|'spectator'){return run(async()=>{const d=await api(`/api/rooms/${code.trim().toUpperCase()}/join`,{name,role});token=d.token;room=d.room;onroom(d);void loadSaves()})}
+ function create(){return run(async()=>{const isSpec=mode==='online'&&asSpectator;const d=await api('/api/rooms',{name,capacity,timeoutSeconds,engine,botPolicy,botBudget,botCompute:gpuLocked?'cpu':botCompute,local:mode==='local',role:isSpec?'spectator':'player',...(features.forceUndo&&!isSpec?{examMode:$aiCoach.coachMode==='exam'}:{}),...(seed?{seed:Number(seed)}:{}),options:gameOptions()});token=d.token;room=d.room;onroom(d);void loadSaves()})}
+ async function launchPreset(preset:AiTrainingPreset){busyPresetId=preset.id;try{await run(async()=>{const safeCompute=gpuLocked?'cpu':preset.botCompute;const safeBudget=gpuLocked?'low':preset.botBudget;const d=await api('/api/rooms',{name:name.trim()||'园长',capacity:2,bots:1,timeoutSeconds:0,engine:'python',botPolicy:preset.botPolicy,botBudget:safeBudget,botCompute:safeCompute,aiAssist:false,...(features.forceUndo?{examMode:$aiCoach.coachMode==='exam'}:{}),local:false,role:'player',options:gameOptions(preset.options,2)});token=d.token;room=d.room;void loadSaves();try{const started=await api(`/api/rooms/${d.room.code}/start`,{});room=started;onroom({token:d.token,room:started,localTokens:d.localTokens})}catch(startErr){onroom(d);throw startErr}})}finally{busyPresetId=null}}
+ function join(role:'player'|'spectator'){return run(async()=>{const d=await api(`/api/rooms/${code.trim().toUpperCase()}/join`,{name,role,...(features.forceUndo&&role!=='spectator'?{examMode:$aiCoach.coachMode==='exam'}:{})});token=d.token;room=d.room;onroom(d);void loadSaves()})}
  function sit(seat:number|null){return run(async()=>{if(room)receive(await api(`/api/rooms/${room.code}/seat`,{expected:room.configRevision,seat}))})}
  function bot(seat:number,action:'add'|'remove'){return run(async()=>{if(room)receive(await api(`/api/rooms/${room.code}/bots`,{expected:room.configRevision,seat,action}))})}
  function kick(seat:number,playerName:string){if(!confirm(`将 ${playerName} 移出准备中的房间？`))return;return run(async()=>{if(room)receive(await api(`/api/rooms/${room.code}/kick`,{expected:room.configRevision,seat}))})}

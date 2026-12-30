@@ -45,6 +45,8 @@ type Record struct {
 	BotCompute          string           `json:"botCompute,omitempty"`
 	AiAssist            map[int]bool     `json:"aiAssist,omitempty"`
 	AiAssistMuted       map[int]string   `json:"aiAssistMuted,omitempty"`
+	ExamSeats           map[int]bool     `json:"examSeats,omitempty"`
+	ForceUndoUsed       map[int]bool     `json:"forceUndoUsed,omitempty"`
 	InitialReputation   *int             `json:"initialReputation,omitempty"`
 	UpgradeRulesFromSeq *int             `json:"upgradeRulesFromSeq,omitempty"`
 	UpgradeRepairs      []UpgradeRepair  `json:"upgradeRepairs,omitempty"`
@@ -94,6 +96,8 @@ type Room struct {
 	legalOptsCache        map[int][]PyLegalOption
 	undoCacheSeq          int
 	undoCache             map[int]UndoStatus
+	forceUndoReq          *ForceUndoRequest
+	forceUndoNotice       *ForceUndoNotice
 	lastAccessUnix        atomic.Int64
 }
 
@@ -314,6 +318,9 @@ type Envelope struct {
 	AiAssistEnabled       bool                `json:"aiAssistEnabled"`
 	AiAssistMuted         bool                `json:"aiAssistMuted,omitempty"`
 	AiAssistVisual        *AiAssistVisual     `json:"aiAssistVisual,omitempty"`
+	ExamMode              bool                `json:"examMode,omitempty"`
+	ForceUndoUsed         bool                `json:"forceUndoUsed,omitempty"`
+	ForceUndo             *ForceUndoView      `json:"forceUndo,omitempty"`
 	TimeoutSeconds        int                 `json:"timeoutSeconds"`
 	IsHost         bool                `json:"isHost"`
 	Role           string              `json:"role"`
@@ -909,6 +916,14 @@ func (w *PyWorker) UndoStatus(code string, viewer int) (UndoStatus, error) {
 }
 
 func (w *PyWorker) UndoCommand(code string, player int, c game.Command, expectedSeq int) (*game.State, int, bool, error) {
+	return w.undoCommandWithFlag(code, player, c, expectedSeq, false)
+}
+
+func (w *PyWorker) ForceUndoCommand(code string, player int, c game.Command, expectedSeq int) (*game.State, int, bool, error) {
+	return w.undoCommandWithFlag(code, player, c, expectedSeq, true)
+}
+
+func (w *PyWorker) undoCommandWithFlag(code string, player int, c game.Command, expectedSeq int, allowForce bool) (*game.State, int, bool, error) {
 	var resp struct {
 		State         *game.State `json:"state"`
 		UndoTo        int         `json:"undoTo"`
@@ -919,6 +934,9 @@ func (w *PyWorker) UndoCommand(code string, player int, c game.Command, expected
 		"code":    code,
 		"player":  player,
 		"command": c,
+	}
+	if allowForce {
+		payload["allow_force"] = true
 	}
 	if expectedSeq >= 0 {
 		payload["expected_seq"] = expectedSeq
@@ -1191,6 +1209,7 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 				"matchStatistics": true,
 				"pythonEngine":    ws.Ready,
 				"arkos20":         true,
+				"forceUndo":       true,
 				"learnedBelief":   false,
 				"hintBudgetLink":  true,
 			},
@@ -1341,6 +1360,9 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 	s.mux.HandleFunc("GET /api/rooms/{code}/maintenance-state", s.maintenanceState)
 	s.mux.HandleFunc("POST /api/rooms/{code}/commands", s.command)
 	s.mux.HandleFunc("POST /api/rooms/{code}/command-preview", s.commandPreview)
+	s.mux.HandleFunc("POST /api/rooms/{code}/exam-mode", s.setExamMode)
+	s.mux.HandleFunc("POST /api/rooms/{code}/force-undo", s.forceUndoHandler)
+	s.mux.HandleFunc("POST /api/rooms/{code}/force-undo/respond", s.respondForceUndoHandler)
 	s.mux.HandleFunc("POST /api/rooms/{code}/bots", s.addBots)
 	s.mux.HandleFunc("POST /api/rooms/{code}/bot-budget", s.setBotBudget)
 	s.mux.HandleFunc("POST /api/rooms/{code}/bot-compute", s.setBotBudget)
@@ -1740,10 +1762,17 @@ func envelope(room *Room, you int) Envelope {
 			e.RecentExecutedActions = filtered
 		}
 	}
+	if you >= 0 && room.ExamSeats != nil && room.ExamSeats[you] {
+		e.ExamMode = true
+	}
+	if you >= 0 && room.ForceUndoUsed != nil && room.ForceUndoUsed[you] {
+		e.ForceUndoUsed = true
+	}
 	if room.State != nil {
 		v := projectedStateView(room.State, you)
 		e.State = &v
 		e.Undo = room.undoStatus(you)
+		e.ForceUndo = room.forceUndoView(you, e.Undo)
 		e.Journal = room.journal()
 		// RT-33/RT-35: Only fetch Python legal options when `you` can actually decide, and cache per (seq, gen, you)
 		// to eliminate redundant serial IPC calls while holding `room.Lock()`.
@@ -2142,7 +2171,11 @@ func rebuildHistory(rec Record, at int) ([]*game.State, error) {
 			prefix.Events = rec.Events[:i]
 			room := &Room{Record: prefix, State: st, History: history}
 			var expected game.Event
-			st, expected, err = room.undo(ev.Command)
+			if isForceUndoMode(ev.Command.Mode) {
+				st, expected, err = room.forceUndo(ev.Command)
+			} else {
+				st, expected, err = room.undo(ev.Command)
+			}
 			if err == nil && (ev.UndoTo == nil || expected.UndoTo == nil || *ev.UndoTo != *expected.UndoTo || ev.ObjectiveOnly != expected.ObjectiveOnly) {
 				err = fmt.Errorf("撤回目标不符合当时的合法范围")
 			}
@@ -2299,6 +2332,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		BotBudget      string           `json:"botBudget"`
 		BotCompute     string           `json:"botCompute"`
 		AiAssist       *bool            `json:"aiAssist,omitempty"`
+		ExamMode       *bool            `json:"examMode,omitempty"`
 		Options        game.GameOptions `json:"options"`
 	}
 	if !read(w, r, &in) {
@@ -2398,6 +2432,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		if in.AiAssist != nil && *in.AiAssist {
 			room.AiAssist = map[int]bool{0: true}
 		}
+		if in.ExamMode != nil && *in.ExamMode {
+			room.ExamSeats = map[int]bool{0: true}
+		}
 	}
 	room.TimeoutSeconds = in.TimeoutSeconds
 	room.Options = options
@@ -2428,6 +2465,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		Role     string `json:"role"`
 		Seat     *int   `json:"seat"`
 		AiAssist *bool  `json:"aiAssist,omitempty"`
+		ExamMode *bool  `json:"examMode,omitempty"`
 	}
 	if !read(w, r, &in) {
 		return
@@ -2476,6 +2514,12 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 				room.AiAssist = map[int]bool{}
 			}
 			room.AiAssist[index] = true
+		}
+		if in.ExamMode != nil && *in.ExamMode {
+			if room.ExamSeats == nil {
+				room.ExamSeats = map[int]bool{}
+			}
+			room.ExamSeats[index] = true
 		}
 	}
 	room.ConfigRevision++
@@ -2626,6 +2670,10 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Command.Player = you
+	if in.Command.Kind == "undo" && isForceUndoMode(in.Command.Mode) {
+		sendError(w, 403, errors.New("强制撤回必须通过专用强制撤回流程执行"))
+		return
+	}
 	eng := normalizedRoomEngine(room.Engine)
 	var next *game.State
 	event := game.Event{Seq: len(room.Events) + 1, Command: in.Command}
@@ -2767,6 +2815,8 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request) {
 		sendError(w, 500, e)
 		return
 	}
+	room.forceUndoReq = nil
+	room.forceUndoNotice = nil
 	notify(room)
 	s.scheduleBotLocked(room)
 	if eng == "python" && in.Command.Kind != "undo" {
@@ -2784,6 +2834,9 @@ func aiAssistSeriesKey(st *game.State, seat int) string {
 
 func canAiAssistNowLocked(room *Room) (int, bool) {
 	if room == nil || room.pyWorker == nil || normalizedRoomEngine(room.Engine) != "python" {
+		return -1, false
+	}
+	if room.forceUndoReq != nil {
 		return -1, false
 	}
 	if room.State == nil || room.State.Phase == "ended" {

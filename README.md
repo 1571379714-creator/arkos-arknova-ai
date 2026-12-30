@@ -5,7 +5,8 @@
 <p align="center">
   <strong><a href="#zh">简体中文</a></strong> ·
   <strong><a href="#en">English</a></strong> ·
-  <a href="https://1571379714-creator.github.io/arkos-arknova-ai/">在线试玩 / Live Demo (WASM)</a> ·
+  <strong><a href="https://arknova.141777.xyz">在线试玩 / Online Play (arknova.141777.xyz)</a></strong> ·
+  <a href="https://1571379714-creator.github.io/arkos-arknova-ai/">离线试玩 / Offline WASM Demo</a> ·
   <a href="https://github.com/1571379714-creator/arkos-arknova-ai/releases">模型权重 / Releases</a> ·
   <a href="arkos_bot_api/PROTOCOL.md">对战协议 / Bot API</a> ·
   <a href="README_ZH.md">中文完整介绍与发展历程</a>
@@ -15,9 +16,13 @@
 
 **Arkos** is an open-source AI research and engineering project for **Ark Nova** (Base + Marine Worlds, **2P–4P**, **all 25 zoo maps**). It combines a bit-exact Rust rules engine (`arknova-rs`), large-scale self-play reinforcement learning models (**`Arkos 2.0`** & **`Arkos 1.9 Universal`**), zero-leak public-information search (**`MacroSearch`** + **`Learned BeliefNet`**), a local-only Web UI, and a language-agnostic external bot protocol (`arkos_bot_api`).
 
-> **在线试玩 / Live Playable Demo（纯静态 GitHub Pages · 离线 WASM / Pure-Static Offline WASM）**：https://1571379714-creator.github.io/arkos-arknova-ai/  
-> - **中文**：免部署、免下载权重、已移除远程联机模块——全 25 图基础/海洋规则与内置 Go WASM 启发式 AI 直接在浏览器本地运行；如需游玩满血本地 **`Arkos 2.0`** & **`Arkos 1.9 Universal`** 神经网络界面，见下方本地启动指南与 [`web-18793/`](web-18793/)。  
-> - **English**: Zero backend, zero weight download, remote multiplayer removed — full 25-map Base + Marine Worlds rules and a built-in Go WASM heuristic AI run entirely in your browser. For the full local **`Arkos 2.0`** & **`Arkos 1.9 Universal`** neural Web UI, see [`web-18793/`](web-18793/) and [`scripts/play_local.py`](scripts/play_local.py).
+> **在线试玩（推荐 · 完整神经网络对弈与复盘）/ Live Online Play (Recommended · Full Neural AI & Coach)**：**https://arknova.141777.xyz**  
+> - **中文**：直接浏览器打开 [arknova.141777.xyz](https://arknova.141777.xyz) 即可免部署体验完整版《方舟动物园》Web UI、神经网络 AI 对弈、实时 AI 教练、跨节点强制撤回与 12 档赛后复盘（服务即将接入上线；若接入维护期间暂时无法访问，可先使用下方纯静态离线 WASM 演示或本地一键启动）。  
+> - **English**: Visit [arknova.141777.xyz](https://arknova.141777.xyz) directly in your browser for zero-setup access to the full Ark Nova Web UI, neural AI opponents, live AI coach, force undo, and 12-tier post-game review (going live shortly; if temporarily unavailable during setup, try the pure-static offline WASM demo below or run locally).
+
+> **纯静态离线试玩 / Pure-Static Offline Demo（GitHub Pages · Go WASM）**：https://1571379714-creator.github.io/arkos-arknova-ai/  
+> - **中文**：免部署、免下载权重、纯前端离线运行——全 25 图基础/海洋规则与内置 Go WASM 启发式 AI 直接在浏览器本地执行；如需在自己电脑上运行满血本地 **`Arkos 2.0`** & **`Arkos 1.9 Universal`** 神经网络界面，见下方本地启动指南与 [`web-18793/`](web-18793/)。  
+> - **English**: Zero backend, zero weight download, runs 100% offline in your browser with full 25-map Base + Marine Worlds rules and a built-in Go WASM heuristic AI. For the full local **`Arkos 2.0`** & **`Arkos 1.9 Universal`** neural Web UI on your own machine, see [`web-18793/`](web-18793/) and [`scripts/play_local.py`](scripts/play_local.py).
 
 > **预训练模型权重 / Model Checkpoints (`.pt`)**：所有正式权重均托管于 **[GitHub Releases](https://github.com/1571379714-creator/arkos-arknova-ai/releases)**，评测详情与模型卡请参阅 [`docs/models/arkos-2.0/MODEL_CARD.md`](docs/models/arkos-2.0/MODEL_CARD.md) 与 [`benchmarks/arkos-2.0/`](benchmarks/arkos-2.0/)。
 
@@ -52,7 +57,9 @@ Arkos 并非一蹴而就，而是从零散的规则验证逐步演进为完整�
 - **全游戏规则与数据权威核查（Base + Marine Worlds + Promo）**：对照实体印刷卡面、Feuerland 官方规则书/术语表与 BGA 官方裁定，完成 Python、Rust 2P (`arknova-rs`)、Rust 4P (`macro-search/v43-mp` & `arknova-rs-u19`)、Go 与前端五端一致性收口——包含修复 Issue #2（`129` 地质学中档岩石 `4→3`、`279` 海底隧道 `wave=true`、`482` 绿森蚺 `water=1`、`Map 2a` `(4,2)` 水格）、Issue #3（基础大学声望与地图格奖励可自由排序）、爬行馆容量 `7→5`、推广卡 `#282` 宣传团队、海底隧道水域计数、合作动物园/建筑放置/保护项目同时奖励排序，以及基础版 16 张赞助商即时效果与地图奖励块对齐。
 - **双语 AI 原生 Web UI + 可选完整卡面图片模式**：
   - **中英文实时切换（`zh-CN` / `en-US`）**：覆盖大厅、对局桌面、AI 教练胜率曲线、赛后 K 线复盘、牌库与教学提示；
-  - **三套卡面视觉样式自由切换**：新增完整双语 **「新版图片 / Card Art」** 模式（内置 707 张本地 WebP：全部 299 张中英文整卡含补齐的海洋保护项目 `133–139`、水豚 `561` 与海洋覆盖卡面 + 50×2 张行动卡），并保留 **「原版样式 / Classic」** 与 **「自绘 / Vector」** 可选切换（图片缺失自动回退）。
+  - **三套卡面视觉样式自由切换**：新增完整双语 **「新版图片 / Card Art」** 模式（内置 707 张本地 WebP：全部 299 张中英文整卡含补齐的海洋保护项目 `133–139`、水豚 `561` 与海洋覆盖卡面 + 50×2 张行动卡），并保留 **「原版样式 / Classic」** 与 **「自绘 / Vector」** 可选切换（图片缺失自动回退）；
+  - **跨不可撤回节点强制撤回（Force Undo）**：全 AI 非实战考核模式下可跨翻牌/随机节点一键强制撤回或回放定点回退；考核模式严格锁定防作弊；含真人对手时自动走全体真人对手一致同意审批流；
+  - **12 档四维去噪赛后评价（`S+ / S / S- / A+ / A / A- / B+ / B / B- / C / D / F`）**：按实战成果（40%）+ 战略决策（28%）+ 失误控制（17%）+ 局势掌控（15%）连续计分，过滤摸牌运气、`V_obs` 抖动与高分支选格误判，并展示四维拆解条。
 - **位级一致的 Rust 规则引擎与零泄漏搜索**：`arknova-rs` 与 Python 规则基准严格 0-diff 对齐；采用公共信息事件追踪、合法重采样决定化、独立校准公共价值头 `V_obs` 与 CUDA / ROCm HIP Graph 加速。
 - **开放的跨引擎对战协议**：任意语言编写的第三方《方舟动物园》Bot 均可通过 HTTP 或 `--stdio` 与 Arkos 进行公平的配对镜像赛。
 
@@ -156,6 +163,8 @@ Arkos evolved iteratively from an early Python rules prototype into a full Rust 
 - **Bilingual AI-Native Web UI + Full-Card Artwork Mode**:
   - **Live `zh-CN` / `en-US` Language Switch**: Covers lobby, live table, real-time AI coach & winrate curve, post-game K-line analysis, card library, and rules drills.
   - **3-Way Visual Card Style Toggle**: New localized **Card Art (`新版图片`)** mode bundling 707 local WebP images (all 299 cards in both Chinese & English including Marine projects `133–139`, Capybara `561`, Marine edition overrides, plus `50×2` localized action cards), alongside selectable **Classic (`原版样式`)** and **Vector (`自绘`)** styles with automatic fallback.
+  - **Force Undo Across Irreversible Checkpoints**: In all-AI non-Exam rooms, roll back across irreversible card-reveal checkpoints or jump back to any valid replay node (strictly blocked in Exam mode; requires unanimous approval from all human opponents when human opponents are seated).
+  - **12-Tier 4-Pillar De-Noised Post-Game Rating (`S+ / S / S- / A+ / A / A- / B+ / B / B- / C / D / F`)**: Continuous 0–100 rating combining Result (40%), Strategy (28%), Mistake Discipline (17%), and Game Control (15%), filtering draw RNG, `V_obs` jitter, and high-branching hex noise with a visual 4-pillar breakdown.
 - **Bit-Exact Rust Rules Engine & Zero-Leak Search**: `arknova-rs` maintains bit-exact 0-diff parity with the Python oracle, combining public-event tracking, legal determinization, calibrated `V_obs`, and CUDA / ROCm HIP Graph acceleration.
 - **Open Cross-Engine Arena**: Plug any external Ark Nova bot (Python, Rust, Go, C++, Node) into paired mirror matches via HTTP or `--stdio`.
 

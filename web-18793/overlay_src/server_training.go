@@ -163,7 +163,7 @@ func (s *Server) scheduleBotLocked(r *Room) {
 		return
 	}
 	s.scheduleTimeoutLocked(r)
-	if r.botStop || r.botRunning || r.botError != "" || r.State == nil || r.State.Phase == "ended" || !slices.Contains(r.BotSeats, game.DecisionPlayer(r.State)) {
+	if r.botStop || r.botRunning || r.botError != "" || r.forceUndoReq != nil || r.State == nil || r.State.Phase == "ended" || !slices.Contains(r.BotSeats, game.DecisionPlayer(r.State)) {
 		return
 	}
 	r.botRunning = true
@@ -178,10 +178,11 @@ func (s *Server) runBots(r *Room) {
 	for {
 		time.Sleep(s.botDelay)
 		r.Lock()
-		if r.botStop || r.State == nil || r.State.Phase == "ended" || !slices.Contains(r.BotSeats, game.DecisionPlayer(r.State)) {
+		r.syncForceUndoReqLocked()
+		if r.botStop || r.forceUndoReq != nil || r.State == nil || r.State.Phase == "ended" || !slices.Contains(r.BotSeats, game.DecisionPlayer(r.State)) {
 			r.botRunning = false
 			r.botStartedAt = 0
-			if !r.botStop && normalizedRoomEngine(r.Engine) == "python" {
+			if !r.botStop && r.forceUndoReq == nil && normalizedRoomEngine(r.Engine) == "python" {
 				s.scheduleAiAssistLocked(r)
 			}
 			notify(r)
@@ -271,7 +272,8 @@ func (s *Server) runBots(r *Room) {
 					}
 				}
 				r.Lock()
-				if r.botStop {
+				r.syncForceUndoReqLocked()
+				if r.botStop || r.forceUndoReq != nil {
 					r.botRunning = false
 					r.botStartedAt = 0
 					r.Unlock()
@@ -350,8 +352,10 @@ func (s *Server) runBots(r *Room) {
 					}
 				}
 				r.Lock()
-				if r.botStop {
+				r.syncForceUndoReqLocked()
+				if r.botStop || r.forceUndoReq != nil {
 					r.botRunning = false
+					r.botStartedAt = 0
 					r.Unlock()
 					return
 				}
@@ -430,8 +434,10 @@ func (s *Server) runBots(r *Room) {
 		}
 
 		r.Lock()
-		if r.botStop {
+		r.syncForceUndoReqLocked()
+		if r.botStop || r.forceUndoReq != nil {
 			r.botRunning = false
+			r.botStartedAt = 0
 			r.Unlock()
 			return
 		}

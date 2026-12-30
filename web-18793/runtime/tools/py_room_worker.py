@@ -5265,10 +5265,41 @@ def _undo_targets(states: list[S.State], events: list[dict[str, Any]], who: int)
     return step_target, restart_target, False, reason
 
 
-def _apply_undo_to_room(states: list[S.State], turns: list[int], events: list[dict[str, Any]], seat: int, cmd: dict[str, Any]) -> tuple[S.State, int, int, bool]:
+def _valid_force_undo_targets(events: list[dict[str, Any]]) -> set[int]:
+    targets: set[int] = set()
+    h = _effective_head(events, len(events))
+    while h > 0:
+        prev = _effective_head(events, h - 1)
+        targets.add(h - 1)
+        targets.add(prev)
+        h = prev
+    return targets
+
+
+def _apply_undo_to_room(
+    states: list[S.State],
+    turns: list[int],
+    events: list[dict[str, Any]],
+    seat: int,
+    cmd: dict[str, Any],
+    *,
+    allow_force: bool = False,
+) -> tuple[S.State, int, int, bool]:
     mode = str(cmd.get("mode") or "")
     if mode == "venom-restart":
         raise ValueError("Python 引擎已前置校验毒液费用，无需修订回合")
+    if mode in ("force-step", "force-to"):
+        if not allow_force:
+            raise ValueError("强制撤回必须通过专用强制撤回流程执行")
+        raw_target = str(cmd.get("target") or "").strip()
+        try:
+            target = int(raw_target)
+        except Exception:
+            raise ValueError("强制撤回缺少有效的目标序号") from None
+        valid_targets = _valid_force_undo_targets(events)
+        if target < 0 or target >= len(states) or target not in valid_targets:
+            raise ValueError(f"强制撤回目标 {target} 不在当前有效对局路径上")
+        return S.clone(states[target]), turns[target], target, False
     step_target, restart_target, objective_only, reason = _undo_targets(states, events, seat)
     if mode == "step":
         target = step_target
@@ -5449,7 +5480,9 @@ def _handle_rebuild_room_impl(
         seat = int(cmd.get("player", ev.get("player", 0)))
         cmd["player"] = seat
         if cmd.get("kind") == "undo":
-            nxt, t_cur, target, obj_only = _apply_undo_to_room(states, turns, recorded_events, seat, cmd)
+            nxt, t_cur, target, obj_only = _apply_undo_to_room(
+                states, turns, recorded_events, seat, cmd, allow_force=True
+            )
             if ev.get("undoTo") is not None and int(ev["undoTo"]) != target:
                 raise ValueError(f"撤回目标不符合当时的合法范围：{ev['undoTo']} != {target}")
             r_cur = rounds[target] if 0 <= target < len(rounds) else rounds[-1]
@@ -5621,14 +5654,17 @@ def _handle_undo_status(req: dict[str, Any]) -> dict[str, Any]:
     if room is None:
         return {"ok": True, "undo": {"canUndo": False, "canRestart": False, "reason": "当前没有可撤回的操作"}}
     step_target, restart_target, obj_only, reason = _undo_targets(room["states"], room["events"], viewer)
+    undo_payload: dict[str, Any] = {
+        "canUndo": step_target >= 0,
+        "canRestart": restart_target >= 0,
+        "objectiveOnly": obj_only,
+        "reason": reason,
+    }
+    if restart_target >= 0:
+        undo_payload["restartTarget"] = restart_target
     return {
         "ok": True,
-        "undo": {
-            "canUndo": step_target >= 0,
-            "canRestart": restart_target >= 0,
-            "objectiveOnly": obj_only,
-            "reason": reason,
-        },
+        "undo": undo_payload,
     }
 
 
@@ -5643,8 +5679,11 @@ def _handle_undo_command(req: dict[str, Any]) -> dict[str, Any]:
     cmd = dict(req["command"])
     seat = int(req.get("player", cmd.get("player", 0)))
     cmd["player"] = seat
+    allow_force = bool(req.get("allow_force", False))
     try:
-        nxt, t_next, target, obj_only = _apply_undo_to_room(room["states"], room["turns"], room["events"], seat, cmd)
+        nxt, t_next, target, obj_only = _apply_undo_to_room(
+            room["states"], room["turns"], room["events"], seat, cmd, allow_force=allow_force
+        )
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     rounds_list = room.setdefault("rounds", [1] * len(room["states"]))

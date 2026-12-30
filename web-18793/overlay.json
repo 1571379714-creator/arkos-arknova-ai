@@ -5,6 +5,7 @@
     "go-backend/internal/server/server.go": "overlay_src/server_server.go",
     "go-backend/internal/server/options.go": "overlay_src/server_options.go",
     "go-backend/internal/server/command_preview.go": "overlay_src/server_command_preview.go",
+    "go-backend/internal/server/journal.go": "overlay_src/server_journal.go",
     "go-backend/internal/server/undo.go": "overlay_src/server_undo.go",
     "go-backend/internal/server/training.go": "overlay_src/server_training.go",
     "go-backend/internal/server/match_statistics.go": "overlay_src/server_match_statistics.go",

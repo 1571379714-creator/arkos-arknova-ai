@@ -4,8 +4,11 @@
 
 **Arkos** 是一套面向桌游《方舟动物园》（**Ark Nova**，涵盖基础版 Base 与海洋世界扩展 Marine Worlds、**2–4 人全人数**、**全部 25 张地图**）的开源 AI 系统，包含位级一致的 Rust 规则引擎（`arknova-rs`）、自博弈强化学习双旗舰模型（**`Arkos 2.0`** 与 **`Arkos 1.9 Universal`**）、零信息泄漏搜索器（**`MacroSearch`** + **`Learned BeliefNet`**）、去联机本地 Web UI，以及面向第三方 Bot 的跨引擎对战协议（`arkos_bot_api`）。
 
-> **在线试玩（纯静态 GitHub Pages · 离线 WASM 版）**：https://1571379714-creator.github.io/arkos-arknova-ai/  
-> *(纯静态离线 WebAssembly 网页版，免部署、免下载权重、无远程联机，内置 Go WASM 启发式 AI；如需本地满血运行 `Arkos 2.0` 与 `Arkos 1.9 Universal` 神经网络界面，见下方本地启动说明与 [`web-18793/`](web-18793/)。)*
+> **在线试玩（推荐 · 完整神经网络对弈与复盘）**：**https://arknova.141777.xyz**  
+> *(浏览器直接打开 [arknova.141777.xyz](https://arknova.141777.xyz) 即可免部署体验完整版《方舟动物园》Web UI、神经网络 AI 对弈、实时教练、强制撤回与 12 档赛后复盘；即将接入上线，如接入维护期间暂时无法访问，可先使用下方纯静态离线 WASM 版或按本地指南运行。)*
+
+> **纯静态离线试玩（GitHub Pages · 离线 WASM 版）**：https://1571379714-creator.github.io/arkos-arknova-ai/  
+> *(纯静态离线 WebAssembly 网页版，免部署、免下载权重、无远程联机，内置 Go WASM 启发式 AI；如需在本机满血运行 `Arkos 2.0` 与 `Arkos 1.9 Universal` 神经网络界面，见下方本地启动说明与 [`web-18793/`](web-18793/)。)*
 
 > **模型权重与评测归档**：所有正式权重均托管在 [GitHub Releases](https://github.com/1571379714-creator/arkos-arknova-ai/releases)；如需查阅详细模型卡、实验报告与留出集原始 JSON，请参阅 [`docs/models/arkos-2.0/MODEL_CARD.md`](docs/models/arkos-2.0/MODEL_CARD.md)、[`docs/`](docs/) 与 [`benchmarks/arkos-2.0/`](benchmarks/arkos-2.0/)。
 
@@ -41,7 +44,7 @@
 我们希望 Arkos 既是一份可复现的研究记录，也是一个普通玩家和 AI 爱好者拿来就能玩的工具：
 - **本地安全与跨平台**：本地 Web UI 已彻底移除远程联机与换设备转移逻辑，仅在 `127.0.0.1` 运行（经反代/Host 伪造与 CORS 安全加固），原生支持 Linux / macOS / Windows（GPU 与纯 CPU 均可）；
 - **全游戏规则与数据权威审计**：对照实体卡面、官方规则书/术语表与 BGA 裁定，跨 Python / Rust 2P / Rust 4P / Go / Web 五端同步修复 Issue #2（`129`、`279`、`482`、`Map 2a`）、Issue #3（基础大学声望与地图格奖励同时排序）、爬行馆容量 `7→5`、推广卡 `#282`、海底隧道水域地形、同时奖励排序与基础版 16 张赞助商即时效果，并锁定经实证验证的 `C*_Uniform` 搜索默认配置（`Learned BeliefNet V1` 保留为可选研究头）；
-- **双语 AI 原生 Web UI 与完整卡面图片模式**：支持顶栏 `zh-CN` / `en-US` 实时切换，内置实时 AI 教练、胜率曲线与赛后 K 线复盘，并接入完整双语 **「新版图片 / Card Art」** 卡面模式（707 张 WebP 覆盖全部 299 张中英文卡含海洋项目 `133–139`、水豚 `561` 及行动卡），同时保留 **「原版样式 / Classic」** 与 **「自绘 / Vector」** 可选；
+- **双语 AI 原生 Web UI 与完整卡面图片模式**：支持顶栏 `zh-CN` / `en-US` 实时切换，内置实时 AI 教练、胜率曲线、跨不可撤回节点强制撤回（全 AI 非考核直撤 / 真人对手一致同意审批）与 **12 档四维去噪赛后 K 线复盘（`S+` 至 `F`）**，并接入完整双语 **「新版图片 / Card Art」** 卡面模式（707 张 WebP 覆盖全部 299 张中英文卡含海洋项目 `133–139`、水豚 `561` 及行动卡），同时保留 **「原版样式 / Classic」** 与 **「自绘 / Vector」** 可选；
 - 同步开放了语言无关的 **`arkos_bot_api`**，方便其他《方舟动物园》AI 开发者直接与 Arkos 进行公平的配对镜像赛。
 
 ---

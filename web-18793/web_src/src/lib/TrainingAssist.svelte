@@ -159,6 +159,7 @@
  function closePanel(){panel=null;hoveredIdx=null;onhighlight(null)}
  const number=(value:number)=>Number.isFinite(value)?value.toFixed(2):'—';
  const signedPct=(value:number)=>`${value>=0?'+':''}${value.toFixed(1)}%`;
+ const gradeClass=(g:string)=>String(g||'b').toLowerCase().replace(/\+$/,'-plus').replace(/-$/,'-minus');
 
  // SVG K-Line geometry constants
  const SVG_W=760,SVG_H=248,PAD_L=42,PAD_R=16,PAD_T=20,PAD_B=30;
@@ -261,13 +262,24 @@
     {#if overview}
      <section class="review-overview">
       <div class="verdict-row">
-       <div class="grade-badge grade-{overview.grade.toLowerCase()}" title={t($locale,'基于首选一致率、平均分歧与关键失误综合评定','Overall grade from Top-1 match, gap, and mistakes')}>{overview.grade}</div>
+       <div class="grade-badge grade-{gradeClass(overview.grade)}" title={t($locale,'十二档四维综合评级（S+/S/S-/A+/A/A-/B+/B/B-/C/D/F）：实战成果 40% + 战略决策 28% + 失误控制 17% + 局势掌控 15%','12-tier 4-pillar rating (S+ to F): Result 40% + Strategy 28% + Discipline 17% + Control 15%')}>{overview.grade}</div>
        <div class="verdict-copy">
         <div class="verdict-headline">
          <strong>{t($locale,`第 ${overview.rank} / ${overview.totalPlayers} 名 · ${overview.score} 分`,`Rank #${overview.rank} / ${overview.totalPlayers} · ${overview.score} pts`)}</strong>
+         {#if overview.ratingScore!==undefined}<span class="rating-score-pill" data-testid="review-rating-score">{t($locale,'综合评分 ','Rating ')}{overview.ratingScore.toFixed(1)}{overview.gradeLabel?` · ${trServer(overview.gradeLabel,$locale)}`:''}</span>{/if}
          {#if overview.rank>1}<span class="score-gap">{t($locale,`落后第一名 ${Math.abs(overview.scoreDiffToWinner)} 分`,`-${Math.abs(overview.scoreDiffToWinner)} vs 1st`)}</span>{:else}<span class="score-win">{t($locale,'本局夺冠','Winner')}</span>{/if}
         </div>
         <p>{trServer(overview.verdict,$locale)}</p>
+        {#if overview.ratingBreakdown}
+         {@const rb=overview.ratingBreakdown}
+         <div class="rating-pillars" data-testid="review-rating-pillars" aria-label={t($locale,'四维评分拆解','4-pillar rating breakdown')}>
+          <span>{t($locale,'实战成果','Result')} <b>{rb.result.toFixed(0)}</b></span>
+          <span>{t($locale,'战略决策','Strategy')} <b>{rb.strategy.toFixed(0)}</b></span>
+          <span>{t($locale,'失误控制','Discipline')} <b>{rb.discipline.toFixed(0)}</b></span>
+          <span>{t($locale,'局势掌控','Control')} <b>{rb.trajectory.toFixed(0)}</b></span>
+          {#if overview.gradeCapNote}<em class="rating-cap-note">({trServer(overview.gradeCapNote,$locale)})</em>{/if}
+         </div>
+        {/if}
        </div>
       </div>
       <div class="kpi-grid kpi-go">
@@ -575,11 +587,24 @@
  /* Overview & KPIs */
  .review-overview{background:#f3f7ec;border:1px solid #c6d5be;border-radius:8px;padding:12px;margin-bottom:14px}
  .verdict-row{display:flex;gap:12px;align-items:flex-start}
- .grade-badge{flex:none;width:44px;height:44px;border-radius:10px;display:grid;place-items:center;font-size:22px;font-weight:800;color:#fff;box-shadow:0 3px 10px #18302426}
- .grade-s{background:linear-gradient(135deg,#1d7a52,#2fa06c)}
- .grade-a{background:linear-gradient(135deg,#2e6f8e,#458eb0)}
- .grade-b{background:linear-gradient(135deg,#b57a28,#d1963c)}
- .grade-c{background:linear-gradient(135deg,#a84434,#c95a48)}
+ .grade-badge{flex:none;width:48px;height:48px;border-radius:10px;display:grid;place-items:center;font-size:20px;font-weight:800;letter-spacing:-.5px;color:#fff;box-shadow:0 3px 10px #18302426}
+ .grade-s-plus{background:linear-gradient(135deg,#0c5e3e,#d89d24);box-shadow:0 3px 12px #b6841c44}
+ .grade-s{background:linear-gradient(135deg,#15734b,#2ba06b)}
+ .grade-s-minus{background:linear-gradient(135deg,#25825d,#43ad7e)}
+ .grade-a-plus{background:linear-gradient(135deg,#176570,#2a939e)}
+ .grade-a{background:linear-gradient(135deg,#286888,#3f8bb0)}
+ .grade-a-minus{background:linear-gradient(135deg,#417693,#6298b5)}
+ .grade-b-plus{background:linear-gradient(135deg,#617b32,#87a246)}
+ .grade-b{background:linear-gradient(135deg,#aa7526,#ca933b)}
+ .grade-b-minus{background:linear-gradient(135deg,#b56b2e,#d18845)}
+ .grade-c{background:linear-gradient(135deg,#b45032,#d16e4b)}
+ .grade-d{background:linear-gradient(135deg,#8d2f2e,#b34643)}
+ .grade-f{background:linear-gradient(135deg,#4a2024,#6e2e34)}
+ .rating-score-pill{font-size:11px;padding:1px 8px;border-radius:999px;background:#e4efe6;border:1px solid #9dbba5;color:#1f4f3c;font-weight:700;font-variant-numeric:tabular-nums}
+ .rating-pillars{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;margin-top:6px;font-size:11px;color:#4a5e52;font-variant-numeric:tabular-nums}
+ .rating-pillars span{padding:1px 7px;border-radius:4px;background:#fffef8;border:1px solid #d5e0cd}
+ .rating-pillars b{color:#1d3f31;font-weight:700}
+ .rating-cap-note{font-style:normal;font-size:10.5px;color:#8c4a27}
  .verdict-copy{min-width:0;flex:1}
  .verdict-headline{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:4px}
  .verdict-headline strong{font-size:15px;color:#1d3b2f}

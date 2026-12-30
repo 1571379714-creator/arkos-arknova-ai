@@ -15,6 +15,7 @@ Provides:
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import math
 from typing import Any, Callable
 
 from arknova import cards as an_cards
@@ -22,6 +23,186 @@ from arknova import effects as E
 from arknova import engine as an_engine
 from arknova import state as S
 from arknova.actions import animals as an_animals
+
+_MICRO_ORDER_FRAMES = frozenset({
+    "marine_reef_order",
+    "marine_project_reward_order",
+})
+_CORE_STRAT_FRAMES = frozenset({
+    "turn",
+    "extra_action",
+    "setup_keep",
+    "action_draft",
+    "discard_final",
+    "upgrade",
+    "upgrade_or_worker",
+})
+_GRADE_LABELS: dict[str, str] = {
+    "S+": "宗师统治",
+    "S": "大师发挥",
+    "S-": "准大师级",
+    "A+": "卓越表现",
+    "A": "优秀上乘",
+    "A-": "良好偏上",
+    "B+": "稳中有亮",
+    "B": "中规中矩",
+    "B-": "略有起伏",
+    "C": "发挥偏低",
+    "D": "严重失准",
+    "F": "彻底失控",
+}
+
+
+def _lerp_piecewise(x: float, pts: list[tuple[float, float]]) -> float:
+    if x <= pts[0][0]:
+        return pts[0][1]
+    if x >= pts[-1][0]:
+        return pts[-1][1]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if x0 <= x <= x1:
+            t = (x - x0) / max(1e-9, x1 - x0)
+            return y0 + t * (y1 - y0)
+    return pts[-1][1]
+
+
+def _win_pct_to_logit(pct: float) -> float:
+    p = min(0.995, max(0.005, pct / 100.0))
+    return math.log(p / (1.0 - p))
+
+
+def _compute_grade_and_breakdown(
+    *,
+    my_rank: int,
+    n_players: int,
+    my_score: int,
+    rel_diff: float,
+    ppt: float,
+    ai_match_score: float,
+    main_top1_rate: float,
+    top3_rate: float,
+    main_cnt: int,
+    blunders: int,
+    mistakes: int,
+    eff_avg_wl: float,
+    avg_logit_loss: float,
+    severe_pol_miss_rate: float,
+    mean_win: float,
+    peak_win: float,
+    frac_hopeless: float,
+) -> tuple[str, str, float, dict[str, float], str]:
+    base_win = 100.0 / max(2, n_players)
+
+    # Pillar 1: Actual match outcome, relative score margin & scoring efficiency (40%)
+    rel_score = _lerp_piecewise(
+        rel_diff,
+        [(-85, 0), (-70, 4), (-50, 18), (-30, 40), (-15, 62), (-8, 73), (-3, 80), (0, 84), (10, 92), (25, 99), (45, 100)],
+    )
+    if my_rank == 1:
+        rel_score = min(100.0, rel_score + 4.0)
+    elif n_players >= 3 and my_rank == 2:
+        rel_score = min(100.0, rel_score + 2.0)
+    abs_score = _lerp_piecewise(
+        float(my_score),
+        [(30, 0), (50, 10), (65, 26), (85, 52), (100, 72), (112, 84), (122, 92), (132, 99), (145, 100)],
+    )
+    ppt_score = _lerp_piecewise(
+        ppt,
+        [(1.0, 0), (1.5, 12), (2.2, 34), (2.8, 56), (3.4, 74), (4.0, 88), (4.6, 98), (5.2, 100)],
+    )
+    result_score = 0.55 * rel_score + 0.25 * abs_score + 0.20 * ppt_score
+
+    # Pillar 2: Core strategic decision quality (28%)
+    match_sub = _lerp_piecewise(
+        ai_match_score,
+        [(35, 0), (55, 20), (65, 45), (75, 66), (82, 80), (88, 90), (94, 97), (98, 100)],
+    )
+    main_t1_sub = _lerp_piecewise(
+        main_top1_rate,
+        [(15, 0), (30, 20), (45, 48), (58, 68), (68, 82), (78, 91), (88, 97), (95, 100)],
+    )
+    top3_sub = _lerp_piecewise(
+        top3_rate,
+        [(30, 0), (55, 25), (70, 52), (80, 72), (88, 85), (94, 94), (98, 100)],
+    )
+    strategy_score = 0.45 * match_sub + 0.35 * main_t1_sub + 0.20 * top3_sub
+
+    # Pillar 3: Mistake discipline (17%), de-noised and corrected for sigmoid saturation
+    denom_turns = max(12, main_cnt)
+    blunder_rate = blunders / denom_turns
+    mistake_rate = mistakes / denom_turns
+    discipline_raw = (
+        100.0
+        - 95.0 * blunder_rate
+        - 34.0 * mistake_rate
+        - 13.0 * eff_avg_wl
+        - 160.0 * max(0.0, avg_logit_loss - 0.015)
+        - 28.0 * max(0.0, severe_pol_miss_rate - 0.15)
+    )
+    # Discount apparent "low win-loss" when most of the match was spent in a hopeless saturated zone
+    hopeless_scale = 1.0 - 0.35 * max(0.0, frac_hopeless - 0.40)
+    discipline_score = max(0.0, min(100.0, discipline_raw * hopeless_scale))
+
+    # Pillar 4: Game-arc trajectory & competitive control (15%)
+    win_ratio = mean_win / max(1.0, base_win)
+    traj_base = _lerp_piecewise(
+        win_ratio,
+        [(0.0, 0), (0.10, 10), (0.30, 30), (0.55, 54), (0.80, 72), (1.00, 82), (1.30, 92), (1.60, 99)],
+    )
+    traj_pen = 26.0 * max(0.0, frac_hopeless - 0.30)
+    if my_rank > 1 and peak_win >= base_win + 20.0:
+        traj_pen += min(22.0, 0.60 * (peak_win - (base_win + 10.0)))
+    trajectory_score = max(0.0, min(100.0, traj_base - traj_pen))
+    if my_rank == 1:
+        trajectory_score = max(trajectory_score, 76.0)
+
+    composite = round(
+        0.40 * result_score + 0.28 * strategy_score + 0.17 * discipline_score + 0.15 * trajectory_score,
+        1,
+    )
+
+    # 12-tier scale: S+ / S / S- / A+ / A / A- / B+ / B / B- / C / D / F
+    tiers: tuple[tuple[str, float, bool], ...] = (
+        ("S+", 92.0, my_rank == 1 and blunders == 0),
+        ("S",  87.0, my_rank == 1 or rel_diff >= -2.0),
+        ("S-", 82.0, my_rank == 1 or rel_diff >= -6.0),
+        ("A+", 77.0, my_rank == 1 or rel_diff >= -12.0),
+        ("A",  72.0, my_rank == 1 or rel_diff >= -18.0),
+        ("A-", 67.0, my_rank == 1 or rel_diff >= -24.0),
+        ("B+", 62.0, my_rank == 1 or rel_diff >= -32.0),
+        ("B",  56.0, my_rank == 1 or rel_diff >= -40.0),
+        ("B-", 50.0, my_rank == 1 or rel_diff >= -48.0),
+        ("C",  42.0, my_rank == 1 or (rel_diff > -58.0 and my_score >= 55)),
+        ("D",  32.0, my_rank == 1 or (rel_diff > -80.0 and my_score >= 40)),
+        ("F",  -1.0, True),
+    )
+
+    raw_tier = "F"
+    for g, thr, _ in tiers:
+        if composite >= thr:
+            raw_tier = g
+            break
+
+    grade = "F"
+    for g, thr, eligible in tiers:
+        if composite >= thr and eligible:
+            grade = g
+            break
+
+    cap_note = ""
+    if grade != raw_tier:
+        if raw_tier == "S+" and grade == "S":
+            cap_note = "S+ 需本局夺冠且 0 恶手"
+        else:
+            cap_note = f"受终局实绩限制（相对均分 {rel_diff:+.0f} / 总分 {my_score}），评级上限为 {grade}"
+
+    breakdown = {
+        "result": round(result_score, 1),
+        "strategy": round(strategy_score, 1),
+        "discipline": round(discipline_score, 1),
+        "trajectory": round(trajectory_score, 1),
+    }
+    return grade, _GRADE_LABELS[grade], composite, breakdown, cap_note
+
 
 ENCLOSURE_BUILDING_KINDS = frozenset({
     "enclosure",
@@ -765,7 +946,7 @@ def build_strategic_postgame_analysis(
         if not trough_c["tag"] and trough_c["low"] <= max(5.0, base_win_pct - 12.0):
             trough_c["tag"] = "trough"
 
-    # Compute Go-style move quality classification & overview metrics (一选率/前三选率/AI吻合度/均损/五级招法)
+    # Compute de-noised Go-style move quality classification & importance-weighted overview metrics
     n_dec = len(enriched)
     move_quality = {"best": 0, "good": 0, "inaccuracy": 0, "mistake": 0, "blunder": 0}
     quality_labels = {
@@ -775,59 +956,112 @@ def build_strategic_postgame_analysis(
         "mistake": "疑问手",
         "blunder": "恶手",
     }
-    acc_scores: list[float] = []
-    win_losses: list[float] = []
+    w_sum = 0.0
+    acc_w_sum = 0.0
+    eff_win_losses: list[float] = []
+    logit_loss_w_sum = 0.0
     top1_cnt = 0
     top2_cnt = 0
     top3_cnt = 0
     main_cnt = 0
     main_top1_cnt = 0
+    severe_pol_miss_cnt = 0
 
     for x in enriched:
+        fk = str(x.get("frame_kind") or "")
         c_rank = int(x.get("choice_rank") or (1 if x["actual_idx"] == x["best_idx"] else 2))
+        num_opts = int(x.get("num_opts") or 2)
         x["choice_rank"] = c_rank
-        x["num_opts"] = int(x.get("num_opts") or 2)
+        x["num_opts"] = num_opts
+        ap = float(x.get("actual_p") or 0.0)
+        bp = float(x.get("best_p") or 0.0)
+        pgap = float(x.get("prob_gap") or 0.0)
+        ratio = (ap / bp) if bp > 1e-6 else 1.0
+        wb = float(x["win_pct"])
+        wa = float(x["win_after"])
         w_loss = max(0.0, -float(x["win_delta"]))
         x["win_loss"] = round(w_loss, 2)
-        win_losses.append(w_loss)
+
+        s_idx = int(x.get("state_idx", -1))
+        is_term_step = 0 <= s_idx + 1 < len(states) and bool(states[s_idx + 1].over)
+        is_micro = fk in _MICRO_ORDER_FRAMES
+        high_branch = num_opts >= 25
+        term_protected = is_term_step and (wb < 40.0 or pgap < 40.0 or ratio >= 0.35)
+
         if c_rank == 1:
             top1_cnt += 1
         if c_rank <= 2:
             top2_cnt += 1
         if c_rank <= 3:
             top3_cnt += 1
-        if x["frame_kind"] in ("turn", "extra_action"):
+        if fk in ("turn", "extra_action"):
             main_cnt += 1
             if c_rank == 1:
                 main_top1_cnt += 1
 
-        # Classify into 5 Go-style tiers
+        if is_micro:
+            w = 0.25
+        elif fk in _CORE_STRAT_FRAMES:
+            w = 1.8
+        elif high_branch:
+            w = 0.65
+        else:
+            w = 1.0
+
+        # Attribute win-rate loss only when move actually diverged from AI policy
+        # (filters RNG draw luck, 4-world MC V_obs jitter, and terminal-step 0%/100% snaps).
+        if c_rank == 1 or term_protected or (pgap < 15.0 and ratio >= 0.55):
+            eff_wl = 0.0
+            eff_logit = 0.0
+        else:
+            div_conf = min(1.0, max(0.25, (pgap - 8.0) / 37.0, (0.65 - ratio) / 0.45))
+            eff_wl = w_loss * div_conf
+            eff_logit = max(0.0, _win_pct_to_logit(wb) - _win_pct_to_logit(wa)) * div_conf
+
+        x["eff_win_loss"] = round(eff_wl, 2)
+        x["is_micro_order"] = is_micro
+        x["term_protected"] = term_protected
+        eff_win_losses.append(eff_wl)
+        logit_loss_w_sum += w * eff_logit
+
+        if (not is_micro) and (not high_branch) and c_rank > 1 and bp >= 70.0 and ap <= 6.0:
+            severe_pol_miss_cnt += 1
+
+        # Classify into 5 de-noised Go-style tiers
         if c_rank == 1:
             q_tier = "best"
             acc_i = 1.0
-        elif w_loss >= 10.0 or (x["prob_gap"] >= 75.0 and w_loss >= 6.0):
+        elif (not is_micro) and (not term_protected) and (
+            eff_wl >= 10.0 or ((not high_branch) and eff_wl >= 6.5 and pgap >= 70.0 and ratio < 0.12)
+        ):
             q_tier = "blunder"
-            acc_i = max(0.0, 1.0 - 0.05 * w_loss - 0.005 * x["prob_gap"])
-        elif w_loss >= 5.0 or (x["prob_gap"] >= 55.0 and w_loss >= 2.0):
+            acc_i = max(0.0, 0.85 - 0.045 * eff_wl - 0.004 * pgap)
+        elif (not is_micro) and (not term_protected) and (
+            eff_wl >= 4.5 or ((not high_branch) and eff_wl >= 2.5 and pgap >= 55.0 and ratio < 0.20)
+        ):
             q_tier = "mistake"
-            acc_i = max(0.0, 1.0 - 0.045 * w_loss - 0.0045 * x["prob_gap"])
-        elif c_rank <= 3 and w_loss < 2.0 and x["prob_gap"] < 28.0:
+            acc_i = max(0.10, 0.90 - 0.04 * eff_wl - 0.0035 * pgap)
+        elif (c_rank <= 3 and eff_wl < 2.5 and (pgap < 30.0 or ratio >= 0.40)) or (pgap < 15.0 and ratio >= 0.55):
             q_tier = "good"
-            acc_i = max(0.72, 1.0 - 0.03 * w_loss - 0.003 * x["prob_gap"])
+            acc_i = max(0.76, 1.0 - 0.025 * eff_wl - 0.0025 * pgap)
         else:
             q_tier = "inaccuracy"
-            acc_i = max(0.15, 1.0 - 0.04 * w_loss - 0.004 * x["prob_gap"])
+            gap_pen = 0.0025 * pgap if high_branch else 0.0038 * pgap
+            acc_i = max(0.28 if high_branch else 0.18, 0.92 - 0.035 * eff_wl - gap_pen)
         x["quality_tier"] = q_tier
         x["quality_label"] = "妙手" if (q_tier == "best" and x["win_delta"] >= 6.0) else quality_labels[q_tier]
         move_quality[q_tier] += 1
-        acc_scores.append(acc_i)
+        w_sum += w
+        acc_w_sum += w * acc_i
 
     top1_rate = round(100.0 * top1_cnt / n_dec, 1) if n_dec else 100.0
     top2_rate = round(100.0 * top2_cnt / n_dec, 1) if n_dec else 100.0
     top3_rate = round(100.0 * top3_cnt / n_dec, 1) if n_dec else 100.0
     main_top1_rate = round(100.0 * main_top1_cnt / main_cnt, 1) if main_cnt else top1_rate
-    ai_match_score = round(100.0 * sum(acc_scores) / n_dec, 1) if n_dec else 100.0
-    avg_win_loss = round(sum(win_losses) / n_dec, 2) if n_dec else 0.0
+    ai_match_score = round(100.0 * acc_w_sum / w_sum, 1) if w_sum > 0 else 100.0
+    avg_win_loss = round(sum(eff_win_losses) / n_dec, 2) if n_dec else 0.0
+    avg_logit_loss = (logit_loss_w_sum / w_sum) if w_sum > 0 else 0.0
+    severe_pol_miss_rate = (severe_pol_miss_cnt / n_dec) if n_dec else 0.0
     agreement_rate = top1_rate
     avg_prob_gap = round(sum(x["prob_gap"] for x in enriched) / n_dec, 1) if n_dec else 0.0
     big_mistakes = move_quality["blunder"] + move_quality["mistake"]
@@ -845,15 +1079,47 @@ def build_strategic_postgame_analysis(
         max_drawdown = max(max_drawdown, running_max - c["low"])
     max_drawdown = round(max_drawdown, 1)
 
-    # Overall coaching grade (S / A / B / C), calibrated with Go-style AI match score & blunder count
-    if ai_match_score >= 86.0 and top1_rate >= 65.0 and move_quality["blunder"] == 0 and (my_rank == 1 or max_drawdown < 35.0):
-        grade = "S"
-    elif ai_match_score >= 76.0 and top1_rate >= 52.0 and move_quality["blunder"] <= 2 and (my_rank == 1 or score_diff > -35):
-        grade = "A"
-    elif ai_match_score >= 62.0 and top1_rate >= 38.0:
-        grade = "B"
+    my_stat = all_player_stats[seat] if 0 <= seat < len(all_player_stats) else None
+    win_stat = all_player_stats[winner_idx] if 0 <= winner_idx < len(all_player_stats) else None
+    opp_stats = [s for idx_s, s in enumerate(all_player_stats) if idx_s != seat]
+    avg_opp_score = (
+        sum(int(o["Score"]) for o in opp_stats) / len(opp_stats)
+        if opp_stats
+        else float(my_score)
+    )
+    rel_diff = float(my_score) - avg_opp_score
+    my_ppt = float(my_stat.get("points_per_turn", 0.0)) if my_stat else 0.0
+    wbs = [float(x["win_pct"]) for x in enriched]
+    mean_win_pct = (sum(wbs) / len(wbs)) if wbs else base_win_pct
+    frac_hopeless = (
+        sum(1 for w_val in wbs if w_val < base_win_pct * 0.2) / len(wbs)
+        if wbs
+        else 0.0
+    )
+
+    if n_dec > 0:
+        grade, grade_label, rating_score, rating_breakdown, grade_cap_note = _compute_grade_and_breakdown(
+            my_rank=my_rank,
+            n_players=n,
+            my_score=my_score,
+            rel_diff=rel_diff,
+            ppt=my_ppt,
+            ai_match_score=ai_match_score,
+            main_top1_rate=main_top1_rate,
+            top3_rate=top3_rate,
+            main_cnt=main_cnt,
+            blunders=move_quality["blunder"],
+            mistakes=move_quality["mistake"],
+            eff_avg_wl=avg_win_loss,
+            avg_logit_loss=avg_logit_loss,
+            severe_pol_miss_rate=severe_pol_miss_rate,
+            mean_win=mean_win_pct,
+            peak_win=peak_win,
+            frac_hopeless=frac_hopeless,
+        )
     else:
-        grade = "C"
+        grade, grade_label, rating_score, grade_cap_note = "B", _GRADE_LABELS["B"], 60.0, ""
+        rating_breakdown = {"result": 60.0, "strategy": 60.0, "discipline": 60.0, "trajectory": 60.0}
 
     # Phase-by-phase breakdown (split K-line cleanly into 3 or 4 narrative arcs)
     phases: list[dict[str, Any]] = []
@@ -944,9 +1210,6 @@ def build_strategic_postgame_analysis(
     # Cross-player stat-backed Strengths & Improvements (using our exact 65 Ark Nova Stat metrics!)
     strengths: list[dict[str, str]] = []
     improvements: list[dict[str, str]] = []
-    my_stat = all_player_stats[seat] if 0 <= seat < len(all_player_stats) else None
-    win_stat = all_player_stats[winner_idx] if 0 <= winner_idx < len(all_player_stats) else None
-    opp_stats = [s for idx_s, s in enumerate(all_player_stats) if idx_s != seat]
 
     if my_stat and opp_stats:
         avg_opp_ppt = sum(o["points_per_turn"] for o in opp_stats) / len(opp_stats)
@@ -1086,13 +1349,14 @@ def build_strategic_postgame_analysis(
                     return "终局收官"
         return "对局中"
 
-    # Best turning-down candidates (combine win_delta drop + model probability gap)
+    # Best turning-down candidates (combine attributed win_loss + model probability gap; skip micro-order / terminal-snap noise)
     best_per_turn_bad: dict[int, dict[str, Any]] = {}
     for x in enriched:
-        if x["actual_idx"] == x["best_idx"] and x["win_delta"] > -8.0:
+        if x["actual_idx"] == x["best_idx"] or x.get("is_micro_order") or x.get("term_protected"):
             continue
-        severity = max(0.0, -x["win_delta"]) * 2.2 + x["prob_gap"] * 0.45
-        if severity < 12.0:
+        eff_wl = float(x.get("eff_win_loss", max(0.0, -x["win_delta"])))
+        severity = eff_wl * 2.4 + x["prob_gap"] * 0.35
+        if severity < 15.0:
             continue
         t = x["turn"]
         if t not in best_per_turn_bad or severity > best_per_turn_bad[t]["_sev"]:
@@ -1175,13 +1439,13 @@ def build_strategic_postgame_analysis(
     if my_rank == 1:
         if max_drawdown <= 15.0:
             verdict = (
-                f"整局发挥稳健夺冠（{my_score} 分，AI 吻合度 {ai_match_score:.1f} / 评级 {grade}），一选率 {top1_rate:.1f}%（前三选率 {top3_rate:.1f}%），"
-                f"平均单步胜率损失仅 {avg_win_loss:.2f}%，节奏控制出色。"
+                f"整局发挥稳健夺冠（{my_score} 分 · 综合评分 {rating_score:.1f} / 评级 {grade}「{grade_label}」），"
+                f"主行动一选率 {main_top1_rate:.1f}%（AI 吻合度 {ai_match_score:.1f}），单步有效胜率损失仅 {avg_win_loss:.2f}%。"
             )
         else:
             verdict = (
-                f"逆境翻盘夺冠（{my_score} 分，AI 吻合度 {ai_match_score:.1f} / 评级 {grade}，一选率 {top1_rate:.1f}%）：盘中一度回撤至 {trough_win:.1f}%（第 {trough_turn} 回合），"
-                f"凭借「{best_phase['name'] if best_phase else '中后期'}」的关键发力成功锁定胜局。"
+                f"逆境翻盘夺冠（{my_score} 分 · 综合评分 {rating_score:.1f} / 评级 {grade}「{grade_label}」，主行动一选率 {main_top1_rate:.1f}%）："
+                f"盘中一度回撤至 {trough_win:.1f}%（第 {trough_turn} 回合），凭借「{best_phase['name'] if best_phase else '中后期'}」的关键发力成功锁定胜局。"
             )
     else:
         lead_note = (
@@ -1195,8 +1459,8 @@ def build_strategic_postgame_analysis(
             else "全盘节奏略逊于胜者"
         )
         verdict = (
-            f"最终位列第 {my_rank}/{n} 名（{my_score} 分，落后 {winner_name} {abs(score_diff)} 分，AI 吻合度 {ai_match_score:.1f} / 一选率 {top1_rate:.1f}%）。"
-            f"{lead_note}{drop_note}；全盘共出现 {move_quality['blunder']} 处恶手、{move_quality['mistake']} 处疑问手。"
+            f"最终位列第 {my_rank}/{n} 名（{my_score} 分，落后 {winner_name} {abs(score_diff)} 分 · 综合评分 {rating_score:.1f} / 评级 {grade}「{grade_label}」）。"
+            f"{lead_note}{drop_note}；全盘共出现 {move_quality['blunder']} 处恶手、{move_quality['mistake']} 处疑问手（主行动一选率 {main_top1_rate:.1f}%）。"
         )
 
     # Legacy-compatible full decision entries (rendered inside collapsible drawer)
@@ -1235,6 +1499,10 @@ def build_strategic_postgame_analysis(
         "scoreDiffToWinner": score_diff,
         "winnerName": winner_name,
         "grade": grade,
+        "gradeLabel": grade_label,
+        "ratingScore": rating_score,
+        "ratingBreakdown": rating_breakdown,
+        "gradeCapNote": grade_cap_note or None,
         "aiMatchScore": ai_match_score,
         "top1Rate": top1_rate,
         "top2Rate": top2_rate,

@@ -74,6 +74,7 @@ def _build_go_backend(web18793: Path) -> Path:
         str((go_dir / "internal" / "server" / "server.go").resolve()): str((ov_dir / "server_server.go").resolve()),
         str((go_dir / "internal" / "server" / "options.go").resolve()): str((ov_dir / "server_options.go").resolve()),
         str((go_dir / "internal" / "server" / "command_preview.go").resolve()): str((ov_dir / "server_command_preview.go").resolve()),
+        str((go_dir / "internal" / "server" / "journal.go").resolve()): str((ov_dir / "server_journal.go").resolve()),
         str((go_dir / "internal" / "server" / "undo.go").resolve()): str((ov_dir / "server_undo.go").resolve()),
         str((go_dir / "internal" / "server" / "training.go").resolve()): str((ov_dir / "server_training.go").resolve()),
         str((go_dir / "internal" / "server" / "match_statistics.go").resolve()): str((ov_dir / "server_match_statistics.go").resolve()),

@@ -832,6 +832,39 @@ export function clearSequenceState(): void {
   publish();
 }
 
+/**
+ * Resets transient coach/eval state and prunes any winrateHistory checkpoints strictly
+ * after `targetSeq` following a Force Undo (either local or approved remotely).
+ */
+export function pruneCoachHistoryAfterForceUndo(
+  targetSeq: number,
+  code?: string,
+  seat = -1,
+): void {
+  abortSharedHintRequests();
+  const safeTarget = Number.isFinite(targetSeq) ? Math.max(0, Math.trunc(targetSeq)) : 0;
+  aiCoachState.winrateHistory = aiCoachState.winrateHistory.filter((item) => item.seq <= safeTarget);
+  if (aiCoachState.selectedHistorySeq !== null && aiCoachState.selectedHistorySeq > safeTarget) {
+    aiCoachState.selectedHistorySeq = null;
+  }
+  aiCoachState.liveHint = null;
+  aiCoachState.silentPreHint = null;
+  aiCoachState.lastWinrateDelta = null;
+  aiCoachState.lastCoachFeedback = null;
+  aiCoachState.activeSequence = null;
+  aiCoachState.sequenceSettling = false;
+  aiCoachState.postGameAnalysis = null;
+  aiCoachState.activeReviewSeq = null;
+  const latestRemaining = [...aiCoachState.winrateHistory]
+    .reverse()
+    .find((item) => item.sequenceEval)?.sequenceEval;
+  aiCoachState.lastSequenceEval = latestRemaining ? { ...latestRemaining, showDetails: false } : null;
+  publish();
+  if (code && seat >= 0) {
+    persistRoomCoachHistory(code, seat);
+  }
+}
+
 export function setPostGameAnalysis(analysis: TrainingAnalysis | null): void {
   aiCoachState.postGameAnalysis = analysis;
   publish();

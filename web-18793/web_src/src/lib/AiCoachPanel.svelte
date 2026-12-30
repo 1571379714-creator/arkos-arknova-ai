@@ -455,7 +455,9 @@
 
  function formatShortModel(meta: HintMeta): string {
   const raw = `${meta.model || ''} ${meta.modelLabel || ''}`;
-  if (/4\.5\s*b|arkos-?2\.0-?4\.5b/i.test(raw)) return 'Arkos 2.0 4.5B';
+  if (/arkos[-_\s]*2\.?2|1\.80\s*b|v21fp/i.test(raw)) return 'Arkos 2.2 1.80B';
+  if (/5\.?5\s*b|arkos-?2\.0-?5\.5b/i.test(raw)) return 'Arkos 2.0 5.5B';
+  if (/4\.?5\s*b|arkos-?2\.0-?4\.5b/i.test(raw)) return 'Arkos 2.0 4.5B';
   const verMatch = raw.match(/arkos[-_\s]*2\.?0[^\d]*(\d+(?:\.\d+)?)\s*b/i);
   if (verMatch) return `Arkos 2.0 ${verMatch[1]}B`;
   if (/arkos\s*2\.?0/i.test(raw)) return 'Arkos 2.0';
@@ -466,6 +468,10 @@
 
  function formatShortBudgetTag(meta: HintMeta): string {
   const lbl = meta.budgetLabel || '';
+  if (/v10[-_\s]*apex/i.test(lbl)) return 'v10-Apex';
+  if (/v10[-_\s]*pro/i.test(lbl)) return 'v10-Pro';
+  if (/v10[-_\s]*fast/i.test(lbl)) return 'v10-Fast';
+  if (/v10[-_\s]*light/i.test(lbl)) return 'v10-Light';
   if (/v4\.3[-_\s]*titan/i.test(lbl)) return 'v4.3-Titan';
   if (/v4\.3[-_\s]*pro/i.test(lbl)) return 'v4.3-Pro';
   if (/v4\.3[-_\s]*fast/i.test(lbl)) return 'v4.3-Fast';
@@ -1026,10 +1032,10 @@
      {:else if examAnalysis?.overview}
       {@const ov = examAnalysis.overview}
       <div class="exam-kpis">
-       <span>{t($locale, '评级', 'Grade')} <b>{ov.grade}</b></span>
+       <span>{t($locale, '评级', 'Grade')} <b>{ov.grade}{#if ov.ratingScore !== undefined} ({ov.ratingScore.toFixed(0)}){/if}</b></span>
        <span>{t($locale, '吻合', 'Match')} <b>{(ov.aiMatchScore ?? ov.agreementRate).toFixed(1)}</b></span>
-       <span>{t($locale, '一选', 'Top-1')} <b>{(ov.top1Rate ?? ov.agreementRate).toFixed(1)}%</b></span>
-       <span>{t($locale, '大失误', 'Blunders')} <b>{ov.bigMistakes}</b></span>
+       <span>{t($locale, '主选', 'Main #1')} <b>{(ov.mainTop1Rate ?? ov.top1Rate ?? ov.agreementRate).toFixed(1)}%</b></span>
+       <span>{t($locale, '恶手/疑问', 'Blund/Mist')} <b>{ov.moveQuality ? `${ov.moveQuality.blunder}/${ov.moveQuality.mistake}` : ov.bigMistakes}</b></span>
       </div>
       <p class="exam-verdict">{trServer(ov.verdict, $locale)}</p>
       <small class="exam-tip">{t($locale, '点击顶栏「赛后评价」可查看完整胜率 K 线与关键转折逐题回放。', 'Open Post-Game Review in the top bar for the full winrate chart and turning points.')}</small>
