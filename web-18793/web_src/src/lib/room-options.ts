@@ -468,8 +468,8 @@ export function budgetOptionsForMode(
 export function normalizeBudgetForMode(raw:string|undefined,_gen4Eligible=true):string {
  const v=String(raw||'').trim().toLowerCase();
  if(v==='low'||v==='fast'||v==='none'||v==='greedy')return 'low';
- if(v==='medium'||v==='light'||v==='macrofast')return 'medium';
- if(v==='high'||v==='standard'||v==='macropro'||v==='v43_fast')return 'high';
- if(v==='max'||v==='studentt_v64'||v==='v43_pro')return 'max';
+ if(v==='medium'||v==='light'||v==='macrofast'||v==='v10_light')return 'medium';
+ if(v==='high'||v==='standard'||v==='macropro'||v==='v43_fast'||v==='v10_fast')return 'high';
+ if(v==='max'||v==='studentt_v64'||v==='v43_pro'||v==='v10_pro')return 'max';
  return 'ultra';
 }

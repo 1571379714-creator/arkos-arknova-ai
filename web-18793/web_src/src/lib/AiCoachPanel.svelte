@@ -507,6 +507,7 @@
    return detail ? `🔍 搜索 ${detail}` : '🔍 MacroSearch 已搜索';
   }
   if (meta.smartSkipped) return '⚡ 高置信快跳';
+  if (meta.vObs?.source === 'v_obs_endgame_rollout') return '🎯 终局零泄密推演 V_obs';
   if (meta.vObs) return '⚡ 0-sim V_obs';
   return '⚡ 0-sim 策略/价值直出';
  }
