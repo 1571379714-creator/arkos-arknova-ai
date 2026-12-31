@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -165,7 +166,7 @@ func (s *Server) runBots(r *Room) {
 			r.Unlock()
 			return
 		}
-		state, seq := r.State, len(r.Events)
+		state, seq, roomPreset := r.State, len(r.Events), r.BotPreset
 		var context BotContext
 		if s.contextBotAdvice != nil {
 			if len(r.History) == 0 {
@@ -199,7 +200,7 @@ func (s *Server) runBots(r *Room) {
 		} else if recovery {
 			advice, err = game.StrategyRepairAdvice(state, who)
 		} else {
-			advice, err = s.advise(state, who, 12)
+			advice, err = s.advisePreset(ctxBackground(), roomPreset, state, who, 12, "zh")
 		}
 		r.Lock()
 		if r.botStop {
@@ -312,15 +313,29 @@ func (s *Server) hint(w http.ResponseWriter, req *http.Request) {
 		sendError(w, 401, errors.New("提示需要此席位身份"))
 		return
 	}
-	state, seq := r.State, len(r.Events)
+	state, seq, roomPreset := r.State, len(r.Events), r.BotPreset
 	if state == nil || state.Phase == "ended" || game.DecisionPlayer(state) != who {
 		r.Unlock()
 		sendError(w, 409, errors.New("请在轮到自己选择时查看提示"))
 		return
 	}
 	r.Unlock()
-	advice, err := s.advise(state, who, 3)
+	lang := normalizeLang(req.URL.Query().Get("lang"))
+	preset := roomPreset
+	if qPreset := req.URL.Query().Get("preset"); qPreset != "" {
+		validPreset, pErr := s.validateBotPreset(qPreset)
+		if pErr != nil {
+			sendError(w, 400, pErr)
+			return
+		}
+		preset = validPreset
+	}
+	advice, err := s.advisePreset(req.Context(), preset, state, who, 3, lang)
 	if err != nil {
+		if req.Context().Err() != nil {
+			sendError(w, 408, req.Context().Err())
+			return
+		}
 		sendError(w, 422, errors.New("当前选择暂未形成可靠建议，请按规则自行决定"))
 		return
 	}
@@ -367,7 +382,10 @@ func (s *Server) analysis(w http.ResponseWriter, req *http.Request) {
 		sendError(w, 409, errors.New("对局结束后可查看赛后评价"))
 		return
 	}
-	if cached, ok := r.reviewCache[who]; ok {
+	lang := normalizeLang(req.URL.Query().Get("lang"))
+	preset := s.effectiveAnalysisPreset(req.URL.Query().Get("preset"), r.BotPreset)
+	cacheKey := fmt.Sprintf("%d:%s:%s", who, lang, preset)
+	if cached, ok := r.reviewCache[cacheKey]; ok {
 		r.Unlock()
 		send(w, 200, cached)
 		return
@@ -384,16 +402,16 @@ func (s *Server) analysis(w http.ResponseWriter, req *http.Request) {
 	events := append([]game.Event{}, r.Events...)
 	name := r.Seats[who].Name
 	r.Unlock()
-	report, err := analyzeTraining(req, history, events, who, name)
+	report, err := s.analyzeTraining(req, history, events, who, name, preset, lang)
 	if err != nil {
 		sendError(w, 408, err)
 		return
 	}
 	r.Lock()
 	if r.reviewCache == nil {
-		r.reviewCache = map[int]TrainingAnalysis{}
+		r.reviewCache = map[string]TrainingAnalysis{}
 	}
-	r.reviewCache[who] = report
+	r.reviewCache[cacheKey] = report
 	r.Unlock()
 	send(w, 200, report)
 }
@@ -421,9 +439,16 @@ func trainingUndone(events []game.Event) map[int]bool {
 	return removed
 }
 
-func analyzeTraining(req *http.Request, history []*game.State, events []game.Event, who int, name string) (TrainingAnalysis, error) {
-	report := TrainingAnalysis{Player: who, Name: name, Method: "本地启发式评估：比较当时可见信息下的有限候选；估值差距不是实际失分，也不是最优解证明。", Entries: []TrainingEntry{}}
+func ctxBackground() context.Context { return context.Background() }
+
+func (s *Server) analyzeTraining(req *http.Request, history []*game.State, events []game.Event, who int, name, preset, lang string) (TrainingAnalysis, error) {
+	defaultMethod := "本地启发式评估：比较当时可见信息下的有限候选；估值差距不是实际失分，也不是最优解证明。"
+	if lang == "en" {
+		defaultMethod = "Local visible-information evaluation comparing legal candidates; score gaps are relative estimates, not exact VP loss."
+	}
+	report := TrainingAnalysis{Player: who, Name: name, Method: defaultMethod, Entries: []TrainingEntry{}}
 	removed := trainingUndone(events)
+	regBot, _, hasReg := s.lookupBotPreset(preset)
 	for i, e := range events {
 		if err := req.Context().Err(); err != nil {
 			return report, err
@@ -431,31 +456,62 @@ func analyzeTraining(req *http.Request, history []*game.State, events []game.Eve
 		if e.Command.Player != who || removed[e.Seq] || e.Command.Kind == "undo" || e.Command.Kind == "confirmTurn" {
 			continue
 		}
+		s.yield()
+		if err := req.Context().Err(); err != nil {
+			return report, err
+		}
 		before := history[i]
 		// Focus on actual decisions; confirmation/automatic settlement is not a
 		// strategic mistake. Every evaluation sees the pre-move information only.
-		advice, err := game.StrategyAdvice(before, who, 1)
-		if err != nil || len(advice.Recommendations) == 0 {
-			report.Unrated++
-			continue
+		var best, actual game.StrategyRecommendation
+		if hasReg && regBot.Analyze != nil {
+			stepRes, err := regBot.Analyze(req.Context(), before, who, e.Command, lang)
+			if err != nil {
+				if req.Context().Err() != nil {
+					return report, req.Context().Err()
+				}
+				report.Unrated++
+				continue
+			}
+			best, actual = stepRes.Best, stepRes.Actual
+			if stepRes.Method != "" {
+				report.Method = stepRes.Method
+			}
+		} else {
+			advice, err := game.StrategyAdvice(before, who, 1)
+			if err != nil || len(advice.Recommendations) == 0 {
+				report.Unrated++
+				continue
+			}
+			act, err := game.EvaluateStrategyCommand(before, who, e.Command)
+			if err != nil {
+				report.Unrated++
+				continue
+			}
+			best, actual = advice.Recommendations[0], act
 		}
-		actual, err := game.EvaluateStrategyCommand(before, who, e.Command)
-		if err != nil {
-			report.Unrated++
-			continue
-		}
-		best := advice.Recommendations[0]
 		gap := math.Max(0, best.Score-actual.Score)
 		rating := "接近策略建议"
-		if actual.Score > best.Score+.5 {
-			rating = "已选方案估值更高"
-		} else if gap >= 4 {
-			rating = "值得重点复盘"
-		} else if gap >= 1 {
-			rating = "可比较其他方案"
+		if lang == "en" {
+			rating = "Close to top recommendation"
+			if actual.Score > best.Score+.5 {
+				rating = "Higher estimated value than top suggestion"
+			} else if gap >= 4 {
+				rating = "Key moment to review"
+			} else if gap >= 1.5 {
+				rating = "Worth comparing alternatives"
+			}
+		} else {
+			if actual.Score > best.Score+.5 {
+				rating = "已选方案估值更高"
+			} else if gap >= 4 {
+				rating = "值得重点复盘"
+			} else if gap >= 1.5 {
+				rating = "可比较其他方案"
+			}
 		}
 		reasons := append([]string{}, actual.Reasons...)
-		if gap >= 1 {
+		if gap >= 1.5 {
 			reasons = append(reasons, best.Reasons...)
 		}
 		report.Entries = append(report.Entries, TrainingEntry{Seq: e.Seq, Turn: before.Turn, Chosen: actual.Label, Suggested: best.Label, Gap: math.Round(gap*10) / 10, Rating: rating, Reasons: reasons})
@@ -467,6 +523,10 @@ func analyzeTraining(req *http.Request, history []*game.State, events []game.Eve
 			important++
 		}
 	}
-	report.Summary = fmt.Sprintf("已评价 %d 个决策，其中 %d 个值得重点复盘。已排除撤回分支；%d 个步骤未评价。", report.Decisions, important, report.Unrated)
+	if lang == "en" {
+		report.Summary = fmt.Sprintf("Evaluated %d decisions (%d key review moments). Undone branches excluded; %d steps unrated.", report.Decisions, important, report.Unrated)
+	} else {
+		report.Summary = fmt.Sprintf("已评价 %d 个决策，其中 %d 个值得重点复盘。已排除撤回分支；%d 个步骤未评价。", report.Decisions, important, report.Unrated)
+	}
 	return report, nil
 }

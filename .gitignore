@@ -17,10 +17,19 @@ target/
 *.onnx
 *.safetensors
 *.bin
+# Keep embedded Arkos-H2 Phase B Go //go:embed assets (~40 KB total)
+!web-18793/go-backend/pkg/heuristicv2/assets/weights_22.bin
+!web-18793/go-backend/pkg/heuristicv2/assets/priors_22.bin
 *.npy
 *.npz
 *.tar.gz
 *.zip
+
+# Offline H2 distillation output dumps & static WASM build outputs (deployed to gh-pages)
+scripts/distill_h2/out_*/
+web-wasm/.svelte-kit/
+web-wasm/build/
+web-wasm/static/arknova.wasm
 
 # Training outputs & temporary logs
 runs/

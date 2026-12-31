@@ -41,6 +41,7 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 		Expected       int              `json:"expected"`
 		Options        game.GameOptions `json:"options"`
 		Capacity       *int             `json:"capacity"`
+		BotPreset      *string          `json:"botPreset,omitempty"`
 	}
 	if !read(w, r, &in) {
 		return
@@ -87,8 +88,19 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 		sendError(w, 400, errors.New("操作超时须为0（关闭）或30–3600秒"))
 		return
 	}
+	botPreset := room.BotPreset
+	if in.BotPreset != nil {
+		var presetErr error
+		botPreset, presetErr = s.validateBotPreset(*in.BotPreset)
+		if presetErr != nil {
+			sendError(w, 400, presetErr)
+			return
+		}
+	}
 	oldTimeout := room.TimeoutSeconds
+	oldBotPreset := room.BotPreset
 	room.TimeoutSeconds = timeout
+	room.BotPreset = botPreset
 	old := room.Options
 	oldCapacity, oldSeats := room.Capacity, slices.Clone(room.Seats)
 	room.Options = o
@@ -101,6 +113,7 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	room.ConfigRevision++
 	if err = s.save(room); err != nil {
 		room.TimeoutSeconds = oldTimeout
+		room.BotPreset = oldBotPreset
 		room.Options = old
 		room.Capacity, room.Seats = oldCapacity, oldSeats
 		room.ConfigRevision--

@@ -6,7 +6,8 @@
  let associationPanel='partner';
  import TurnAttention from './TurnAttention.svelte';import PublicCardHistory from './PublicCardHistory.svelte';import MatchStatistics from './MatchStatistics.svelte';
  import FullCoverageReward from './FullCoverageReward.svelte';
- import VisualStyleSwitch from './VisualStyleSwitch.svelte';import TrainingAssist from './TrainingAssist.svelte';
+ import VisualStyleSwitch from './VisualStyleSwitch.svelte';import LocaleSwitch from './LocaleSwitch.svelte';import TrainingAssist from './TrainingAssist.svelte';
+ import {locale,t,trServer,initializeLocale} from './i18n';
  import PlayerPanels from './PlayerPanels.svelte';import TurnTimer from './TurnTimer.svelte';import IrreversibleConfirm from './IrreversibleConfirm.svelte';import AppealIncome from './AppealIncome.svelte';import {appealIncomeHint} from './appeal-income';
  import {boardMotion} from './board-motion';import Journal from './Journal.svelte';
  import RevealedChoice from './RevealedChoice.svelte';
@@ -20,10 +21,26 @@
  import {peacefulCard, effectiveAbilities} from '$lib/peaceful';
  import TableCard from '$lib/TableCard.svelte';import GameIcon from '$lib/GameIcon.svelte';import LiveZoo from '$lib/LiveZoo.svelte';
  import type {ReferenceCard,ReferenceDeck} from '$lib/reference-types';
- import type {Envelope,ExerciseState,RuntimeEffect,Hex} from '$lib/types';import {label} from '$lib/types';
+ import type {Envelope,ExerciseState,RuntimeEffect,Hex,HealthMeta} from '$lib/types';import {label} from '$lib/types';
  export let match=false;
  let runtimeBot:{name:string;warning?:string}|null=null;
- onMount(()=>{void fetch('/api/health').then(r=>r.json()).then(h=>{runtimeBot=h.bot||null}).catch(()=>{});});
+ let healthMeta:HealthMeta|null=null;
+ let storageWarning='';
+ onMount(()=>{
+  initializeLocale();
+  storageWarning=(window as any).__arknovaStorageWarning||'';
+  const onStorageWarn=(ev:Event)=>{
+   const detail=(ev as CustomEvent<{message?:string}>).detail;
+   storageWarning=detail?.message||'';
+   ev.preventDefault();
+  };
+  window.addEventListener('arknova:storage-warning',onStorageWarn);
+  void fetch('/api/health').then(r=>r.json()).then((h:HealthMeta)=>{
+   healthMeta=h;
+   runtimeBot=h.bot&&h.bot.name?{name:h.bot.name,warning:h.bot.warning}:null;
+  }).catch(()=>{});
+  return ()=>{window.removeEventListener('arknova:storage-warning',onStorageWarn)};
+ });
  let capacityAllocating=false;
  function watchCapacityAllocation(node:HTMLElement){
   const sync=()=>{const active=!!node.querySelector('.capacity-allocation');if(capacityAllocating&&!active&&s?.phase!=='ended'&&s?.phase!=='actionDraft')controlsExpanded=false;capacityAllocating=active;};
@@ -49,7 +66,7 @@
  function connect(){if(!match||!live||deviceRevoked)return;clearTimeout(reconnect);if(socket){socket.onclose=null;socket.close()}const code=live.code;connection='连接中';const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/rooms/'+code+'/ws');socket=ws;ws.onopen=()=>{connection='已连接';ws.send(JSON.stringify({token}))};ws.onmessage=e=>{if(socket!==ws)return;try{const next:Env=JSON.parse(e.data);if(next.code!==code||next.seq<(live?.seq??-1)||sameRoomRevision(next))return;if(updateBotState(next))return;if(replaying)live=next;else accept(next)}catch{connection='同步异常'}};ws.onerror=()=>{connection='重连中'};ws.onclose=()=>{if(destroyed||socket!==ws)return;connection='重连中';void checkDeviceIdentity();if(!deviceRevoked)reconnect=setTimeout(connect,1200)}}
  function acceptRoom(d:any){deviceRevoked=false;const same=live?.code===d.room.code;token=d.token;if(d.localTokens)localTokens=d.localTokens;else if(!same)localTokens=[];accept(d.room);remember();lobbyOpen=!d.room.started;connect()}
  async function refresh(){if(!live)return;try{const next=await api('/api/rooms/'+live.code);if(sameRoomRevision(next)||updateBotState(next))return;if(replaying)live=next;else accept(next)}catch(e){error=String(e)}}
- function roomMetadata(e:Env){return JSON.stringify([e.code,e.seq,e.started,e.configRevision,e.capacity,e.you,e.isHost,e.role,e.names,e.seats,e.spectators,e.options,e.botSeats])}
+ function roomMetadata(e:Env){return JSON.stringify([e.code,e.seq,e.started,e.configRevision,e.botPreset,e.capacity,e.you,e.isHost,e.role,e.names,e.seats,e.spectators,e.options,e.botSeats])}
  function sameRoomRevision(next:Env){return !!live&&roomMetadata(next)===roomMetadata(live)&&JSON.stringify(next.botStatus)===JSON.stringify(live.botStatus)}
  function updateBotState(next:Env){if(!live||roomMetadata(next)!==roomMetadata(live))return false;live={...live,botStatus:next.botStatus};if(!replaying&&view)view={...view,botStatus:next.botStatus};return true}
  type Exercise={id:string;title:string;set:string;description:string;goal:string;action?:string;suggestedCells?:Hex[];suggestedExtraCells?:Hex[];mode?:string;suggestedSlots?:number[]};
@@ -226,19 +243,34 @@
  async function changeSeat(seat:number){if(!live||!localTokens[seat]||busy)return;const previous=token;busy=true;error='';try{token=localTokens[seat];accept(await api('/api/rooms/'+live.code));remember();connect();}catch(e){token=previous;error=String(e)}finally{busy=false}}
  async function replay(at:number){if(!live)return;busy=true;error='';try{view=await api(`/api/rooms/${live.code}/replay?at=${at}`);replaying=at!==live.seq}catch(e){error=String(e)}finally{busy=false}}
  onMount(()=>{if(match){incomingTransfer=new URLSearchParams(location.hash.slice(1)).get('transfer')||'';incomingRoom=new URLSearchParams(location.search).get('room')||'';}if(match&&/^[A-Fa-f0-9]{8}$/.test(new URLSearchParams(location.search).get('room')||''))lobbyOpen=true;(async()=>{try{[library,exercises,buildShapes,maps]=await Promise.all([api('/api/reference'),api('/api/exercises'),api('/api/building-shapes'),api('/api/maps')]);if(incomingTransfer)return;const restored=await restoreRoomSession<Env>(localStorage.getItem(sessionKey),match?localStorage.getItem('arknova-room-history'):null,match?new URLSearchParams(location.search).get('room'):null,async session=>{token=session.token;return await api(`/api/rooms/${session.code}`)});if(restored){token=restored.session.token;localTokens=restored.session.localTokens;accept(restored.room);remember();connect()}else token='';}catch(e){error=String(e)}})();const onVisible=()=>{if(match&&document.visibilityState==='visible')refresh()};document.addEventListener('visibilitychange',onVisible);return()=>{answerConfirmation(false);destroyed=true;clearTimeout(reconnect);if(socket){socket.onclose=null;socket.close()}document.removeEventListener('visibilitychange',onVisible)}});
+ $: activePresetId=live?.botPreset||healthMeta?.defaultBotPreset||'';
+ $: activeModeBadge=(()=>{
+  if(!activePresetId.startsWith('h2-')||healthMeta?.h2ModeMask===undefined||!s)return '';
+  const n=s.players.length;
+  const isBase=s.ruleset==='base';
+  const isDraft=s.options?.actionCards==='draft';
+  const bit=n===2?(isBase?(1<<2):(isDraft?(1<<0):(1<<1))):n===3?(isBase?(1<<5):(isDraft?(1<<3):(1<<4))):(!isBase&&isDraft?(1<<6):(1<<7));
+  const req=peaceful?(bit|(1<<8)):bit;
+  const covered=n>=2&&healthMeta.h2ModeMask>0&&(healthMeta.h2ModeMask&req)===req;
+  if(covered){
+   return (healthMeta.h2ModeMask&0x1FF)===0x1FF?'Arkos 2.2 Universal Residual + Search':'Arkos 2.2 (1.80B) Residual + Search';
+  }
+  return 'H2-Mech + Search';
+ })();
 </script>
 <TurnAttention active={!!(match&&s&&!replaying&&!spectating&&!live?.botSeats?.includes(s.you)&&!['ended','exerciseComplete'].includes(s.phase)&&(pending?.player===s.you||!s.pending.length&&s.active===s.you))} turnKey={`${live?.code}:${s?.turn}:${s?.you}:${s?.phase}`}/>
 <svelte:head><title>{match?'离线对局 (WASM)':'真实结算练习'} · 方舟动物园</title></svelte:head>
 <div class="exercise-shell bga-layout" class:room-screen={match&&(!live?.started||lobbyOpen)} use:boardMotion={{scope:[live?.code,s?.you,zooPlayer?.id,trayTab,handOpen,replaying].join(':')}}>
- <header class="table-header"><a class="brand" href={`${base}/play`}><b>AN</b> 方舟动物园</a>
- {#if match&&runtimeBot}<span class="runtime-bot-label" title={runtimeBot.warning||''}>机器人：{runtimeBot.name}</span>{/if}
- {#if match}<span class="match-summary">{s?.players.length||'2–4'} 人 · {s?.ruleset==='marine'?'海洋世界':'基础版'}{s?' · '+(peaceful?'和平':'标准'):''}</span><span class="connection-status">{live?'离线 WASM · 本地已存':'离线桌面'}</span>{/if}
- {#if s&&localTokens.length>1}<div class="seat-switch" aria-label="本机练习视角">{#each s.players as seat}<button class:active={s.you===seat.id} aria-label={'切换第'+(seat.id+1)+'席视角'} disabled={busy||replaying} on:click={()=>changeSeat(seat.id)}>第{seat.id+1}席</button>{/each}</div>{/if}
-  <VisualStyleSwitch/><details class="table-menu"><summary>菜单</summary><nav><a href={`${base}/play`}>离线对局</a><a href={`${base}/setup`}>地图与开局</a><a href={`${base}/table`}>比赛布局</a><a href={`${base}/cards`}>完整对应牌库</a><a href={`${base}/exercises`}>结算练习</a></nav></details>
- {#if match&&live?.started}<button class="room-toggle" on:click={()=>lobbyOpen=!lobbyOpen}>{lobbyOpen?'回到对局':'大厅/新局'}</button>{:else if !match}<button class="room-toggle" on:click={()=>pickerOpen=true}>切换练习</button>{/if}</header>
+ <header class="table-header"><a class="brand" href={`${base}/play`}><b>AN</b> {t($locale,'方舟动物园','Ark Nova')}</a>
+ {#if match&&(live?.botPreset||runtimeBot)}<span class="runtime-bot-label" data-testid="table-ai-badge" title={runtimeBot?.warning||''}>{t($locale,'AI：','AI: ')}{live?.botPreset||runtimeBot?.name}{#if activeModeBadge} · {activeModeBadge}{/if}</span>{/if}
+ {#if match}<span class="match-summary">{s?.players.length||'2–4'} {t($locale,'人','P')} · {s?.ruleset==='marine'?t($locale,'海洋世界','Marine'):t($locale,'基础版','Base')}{s?' · '+(peaceful?t($locale,'和平','Peaceful'):t($locale,'标准','Standard')):''}</span><span class="connection-status">{live?t($locale,'离线 WASM · 本地已存','Offline WASM · Saved'):t($locale,'离线桌面','Offline Table')}</span>{/if}
+ {#if s&&localTokens.length>1}<div class="seat-switch" aria-label={t($locale,'本机练习视角','Local Seat Switch')}>{#each s.players as seat}<button class:active={s.you===seat.id} aria-label={t($locale,'切换第'+(seat.id+1)+'席视角','Switch to Seat '+(seat.id+1))} disabled={busy||replaying} on:click={()=>changeSeat(seat.id)}>{t($locale,`第${seat.id+1}席`,`P${seat.id+1}`)}</button>{/each}</div>{/if}
+  <LocaleSwitch/><VisualStyleSwitch/><details class="table-menu"><summary>{t($locale,'菜单','Menu')}</summary><nav><a href={`${base}/play`}>{t($locale,'离线对局','Play Offline')}</a><a href={`${base}/setup`}>{t($locale,'地图与开局','Maps & Setup')}</a><a href={`${base}/table`}>{t($locale,'比赛布局','Table Preview')}</a><a href={`${base}/cards`}>{t($locale,'完整对应牌库','Card Library')}</a><a href={`${base}/exercises`}>{t($locale,'结算练习','Rules Drills')}</a></nav></details>
+ {#if match&&live?.started}<button class="room-toggle" on:click={()=>lobbyOpen=!lobbyOpen}>{lobbyOpen?t($locale,'回到对局','Back to Table'):t($locale,'大厅/新局','Lobby / New')}</button>{:else if !match}<button class="room-toggle" on:click={()=>pickerOpen=true}>{t($locale,'切换练习','Switch Drill')}</button>{/if}</header>
+ {#if storageWarning}<div class="storage-warning" role="status" data-testid="storage-warning"><span>⚠ {trServer(storageWarning,$locale)}</span><button type="button" on:click={()=>{storageWarning='';(window as any).__arknovaClearStorageWarning?.()}}>{t($locale,'知道了','Dismiss')}</button></div>{/if}
  {#if match&&incomingTransfer}<section class="device-transfer-panel"><strong>接回原玩家座位</strong><p>房间 {incomingRoom}。确认后，新设备将接回原手牌与局面，原设备不能继续操作。</p><button class="primary" disabled={busy} on:click={claimTransfer}>确认在此设备接管</button></section>{/if}
  {#if match&&live?.started&&live.you>=0&&live.state?.phase!=='ended'&&live.botSeats?.includes(live.you)}<div class="takeover-notice" role="status"><span>AI正在代你操作</span><button class="primary" disabled={busy} on:click={reclaimControl}>结束接管</button><span>点击后恢复真人操作</span></div>{/if}
- {#if match&&(!live?.started||lobbyOpen)}<MatchLobby catalog={maps} room={live} {token} onroom={acceptRoom} onnewroom={newRoom}/>{/if}
+ {#if match&&(!live?.started||lobbyOpen)}<MatchLobby catalog={maps} room={live} {token} health={healthMeta} onroom={acceptRoom} onnewroom={newRoom}/>{/if}
  {#if error}<p class="error" role="alert">{error}</p>{/if}
  {#if s&&p&&zooPlayer&&(!match||!lobbyOpen)}
  <div class="turn-bar" class:hand-selection={pending?.kind==='keep'||pending?.kind==='discard'}><span class="dot"></span><strong>{s.phase==='ended'?'对局结束，可以回放整局':s.phase==='exerciseComplete'?'本题结算完成':replaying?'正在回看历史局面':spectating?'观战模式 · '+(s.pending.length?'等待玩家完成选择':'等待 '+s.players[s.active].name+' 行动'):s.awaitingConfirmation?'行动完成，请确认结束回合':pendingReason||(match?(s.pending.length?'等待其他玩家完成选择':s.active===s.you?'你的回合 · 选择行动卡或手牌':'等待 '+s.players[s.active].name+' 行动'):`点击开始${label(exercise?.action||'animals')}行动`)}</strong>{#if !spectating&&r?.input?.kind!=='venomRepair'}<UndoControls status={live?.undo} disabled={busy||replaying} bind:confirmTurn onundo={mode=>send({kind:'undo',mode})}/>{/if}{#if match&&live?.started}<TrainingAssist room={live} {token} {busy} {replaying} onreplay={replay} onroom={next=>{if(live?.code===next.code&&!updateBotState(next))accept(next)}}/>{/if}<small>事件 {view?.seq} / {live?.seq}</small></div>
@@ -388,6 +420,7 @@
  .hand-card{position:relative}
  .blocked-hand :global(button.table-card:disabled){pointer-events:none}
  .takeover-notice{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;padding:12px 18px;margin:8px 0;background:#fff1cb;border:1px solid #c79437;border-radius:8px;color:#503b15}.takeover-notice button{min-width:110px}
+ .storage-warning{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 14px;margin:6px 12px 0;background:#fff4d6;border:1px solid #d4a64a;border-radius:7px;color:#5a4114;font-size:12px;line-height:1.45}.storage-warning button{flex:none;min-height:26px;padding:2px 10px;border:1px solid #c69a3d;border-radius:5px;background:#fffaf0;color:#5a4114;font:inherit;cursor:pointer}
  .migration-housing{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;width:100%;align-items:start}.migration-destination{border-top:1px solid #b6b693;margin-top:10px;padding-top:7px;min-width:0}
 
 .continent-choices{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}.continent-choice{box-sizing:border-box;width:88px;height:66px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border:1px solid #8d9879;border-radius:5px;background:#f0e7be;color:#405c4b}.continent-choice b{font:12px/16px Arial,'Microsoft YaHei',sans-serif}.continent-choice.chosen,.continent-marker-button.chosen{outline:2px solid #b98223;outline-offset:-2px}.continent-marker-button{width:100%;height:100%;border:0;padding:5px;background:transparent;color:inherit;font:inherit;display:flex;flex-direction:column;align-items:center;justify-content:center}.continent-marker-button:disabled{opacity:1;cursor:default}.continent-marker-button:not(:disabled){cursor:pointer}.continent-marker-button small{display:block}

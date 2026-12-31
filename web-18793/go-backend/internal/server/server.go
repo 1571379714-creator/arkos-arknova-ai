@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +40,7 @@ type Record struct {
 	HostHash            string           `json:"hostHash,omitempty"`
 	Spectators          []Seat           `json:"spectators,omitempty"`
 	BotSeats            []int            `json:"botSeats,omitempty"`
+	BotPreset           string           `json:"botPreset,omitempty"`
 	TurnClock           *TurnClock       `json:"turnClock,omitempty"`
 	Options             game.GameOptions `json:"options"`
 	ConfigRevision      int              `json:"configRevision"`
@@ -62,24 +65,31 @@ type Room struct {
 	botRunning    bool
 	botError      string
 	botStop       bool
-	reviewCache   map[int]TrainingAnalysis
+	reviewCache   map[string]TrainingAnalysis
 	deviceTickets map[int]deviceTicket
 }
 type Server struct {
 	sync.Mutex
-	maintenance      atomic.Bool
-	rooms            map[string]*Room
-	saves            string
-	saveHook         func(code string, data []byte) error
-	loadHook         func() (map[string][]byte, error)
-	offlineOnly      bool
-	mux              *http.ServeMux
-	loadErrors       []string
-	botDelay         time.Duration
-	botAdvice        BotAdvisor
-	contextBotAdvice ContextBotAdvisor
-	botInfo          BotInfo
-	selfplay         *SelfPlay
+	maintenance           atomic.Bool
+	rooms                 map[string]*Room
+	saves                 string
+	saveHook              func(code string, data []byte) error
+	loadHook              func() (map[string][]byte, error)
+	offlineOnly           bool
+	mux                   *http.ServeMux
+	loadErrors            []string
+	botDelay              time.Duration
+	botAdvice             BotAdvisor
+	contextBotAdvice      ContextBotAdvisor
+	botInfo               BotInfo
+	botRegistry           map[string]RegisteredBot
+	botPresetOrder        []string
+	defaultBotPreset      string
+	analysisDefaultPreset string
+	h2ModeMask            uint32
+	weightsSha256         string
+	yieldHook             func()
+	selfplay              *SelfPlay
 	// Only transport tests in this package may bypass the unfinished rules gate.
 	allowUnverifiedFixture bool
 }
@@ -90,6 +100,7 @@ type Envelope struct {
 	Seats          []SeatView          `json:"seats"`
 	Spectators     []SpectatorView     `json:"spectators"`
 	BotSeats       []int               `json:"botSeats"`
+	BotPreset      string              `json:"botPreset,omitempty"`
 	BotStatus      *BotStatus          `json:"botStatus,omitempty"`
 	TurnClock      *TurnClock          `json:"turnClock,omitempty"`
 	Journal        []game.JournalEntry `json:"journal"`
@@ -147,7 +158,30 @@ func newServer(saves, web, assets string, advisor BotAdvisor, info BotInfo, resu
 		return nil, err
 	}
 	s.mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		send(w, 200, map[string]any{"ok": true, "offlineStatic": s.offlineOnly, "initialReputation": game.InitialReputation, "reputationRuleId": game.ReputationRuleID, "rulesVersion": game.RulesVersion, "contentHash": game.ContentHash(), "restoreWarnings": s.loadErrors, "competitiveReady": game.CompetitiveReady(), "bot": s.botInfo, "features": map[string]bool{"timeoutAI": !s.offlineOnly, "hostKick": !s.offlineOnly, "matchStatistics": true, "offlineWasm": s.offlineOnly}})
+		presets := s.botPresetsInfo()
+		s.Lock()
+		defaultPreset := s.defaultBotPreset
+		modeMask := s.h2ModeMask
+		weightsSHA := s.weightsSha256
+		s.Unlock()
+		send(w, 200, map[string]any{
+			"ok":                true,
+			"offlineStatic":     s.offlineOnly,
+			"initialReputation": game.InitialReputation,
+			"reputationRuleId":  game.ReputationRuleID,
+			"rulesVersion":      game.RulesVersion,
+			"contentHash":       game.ContentHash(),
+			"restoreWarnings":   s.loadErrors,
+			"competitiveReady":  game.CompetitiveReady(),
+			"bot":               s.botInfo,
+			"buildTags":         game.BuildTags(),
+			"fastClone":         game.FastCloneEnabled(),
+			"botPresets":        presets,
+			"defaultBotPreset":  defaultPreset,
+			"h2ModeMask":        modeMask,
+			"weightsSha256":     weightsSHA,
+			"features":          map[string]bool{"timeoutAI": !s.offlineOnly, "hostKick": !s.offlineOnly, "matchStatistics": true, "offlineWasm": s.offlineOnly},
+		})
 	})
 	s.mux.HandleFunc("GET /api/reference", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("download") == "1" {
@@ -340,8 +374,9 @@ func envelope(room *Room, you int) Envelope {
 	e.Options = room.Options
 	e.ConfigRevision = room.ConfigRevision
 	e.BotSeats = append([]int{}, room.BotSeats...)
+	e.BotPreset = room.BotPreset
 	if len(room.BotSeats) > 0 && room.State != nil {
-		e.BotStatus = &BotStatus{Player: game.DecisionPlayer(room.State), Running: room.botRunning, Error: room.botError}
+		e.BotStatus = &BotStatus{Player: game.DecisionPlayer(room.State), Running: room.botRunning, Error: room.botError, Model: room.BotPreset}
 	}
 	decorateEnvelope(room, &e, "")
 	if room.State != nil {
@@ -625,9 +660,15 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		Seed           uint64           `json:"seed"`
 		Local          bool             `json:"local"`
 		Bots           int              `json:"bots"`
+		BotPreset      string           `json:"botPreset,omitempty"`
 		Options        game.GameOptions `json:"options"`
 	}
 	if !read(w, r, &in) {
+		return
+	}
+	botPreset, presetErr := s.validateBotPreset(in.BotPreset)
+	if presetErr != nil {
+		sendError(w, 400, presetErr)
 		return
 	}
 	if !validTimeout(in.TimeoutSeconds) {
@@ -671,6 +712,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		room.Seats[0] = Seat{in.Name, hash(t)}
 	}
 	room.TimeoutSeconds = in.TimeoutSeconds
+	room.BotPreset = botPreset
 	room.Options = options
 	for i := 0; i < in.Bots; i++ {
 		room.appendBot()
@@ -1008,4 +1050,187 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// BotPresetInfo describes a selectable bot difficulty/strategy preset exposed via /api/health.
+type BotPresetInfo struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	NameEn      string `json:"nameEn,omitempty"`
+	Description string `json:"description,omitempty"`
+	DescEn      string `json:"descEn,omitempty"`
+	Default     bool   `json:"default,omitempty"`
+	ModeMask    uint32 `json:"modeMask,omitempty"`
+	WeightsSHA  string `json:"weightsSha256,omitempty"`
+}
+
+// ContextPresetAdvisor evaluates a state with cancellation context and locale ("zh" or "en").
+type ContextPresetAdvisor func(ctx context.Context, st *game.State, viewer, limit int, lang string) (game.Advice, error)
+
+// StepAnalysisResult captures unified single-pipeline evaluation of best vs actual command.
+type StepAnalysisResult struct {
+	Best   game.StrategyRecommendation
+	Actual game.StrategyRecommendation
+	Method string
+}
+
+// StepAnalyzer evaluates both the best alternative and actual command in one horizon-aligned pass.
+type StepAnalyzer func(ctx context.Context, st *game.State, viewer int, actual game.Command, lang string) (StepAnalysisResult, error)
+
+// RegisteredBot binds a preset ID to its metadata, advisor, and optional unified step analyzer.
+type RegisteredBot struct {
+	Info    BotPresetInfo
+	Advise  ContextPresetAdvisor
+	Analyze StepAnalyzer
+}
+
+// RegisterBotPreset registers or replaces a named bot preset (e.g. legacy-full, h2-fast, h2-balanced, h2-strong).
+func (s *Server) RegisterBotPreset(bot RegisteredBot) {
+	if bot.Info.ID == "" {
+		return
+	}
+	s.Lock()
+	defer s.Unlock()
+	if s.botRegistry == nil {
+		s.botRegistry = map[string]RegisteredBot{}
+	}
+	if _, exists := s.botRegistry[bot.Info.ID]; !exists {
+		s.botPresetOrder = append(s.botPresetOrder, bot.Info.ID)
+	}
+	s.botRegistry[bot.Info.ID] = bot
+	if bot.Info.Default || s.defaultBotPreset == "" {
+		s.defaultBotPreset = bot.Info.ID
+	}
+}
+
+// SetDefaultBotPreset sets the default preset ID used for new rooms and legacy saves without botPreset.
+func (s *Server) SetDefaultBotPreset(id string) {
+	s.Lock()
+	defer s.Unlock()
+	s.defaultBotPreset = id
+}
+
+// SetAnalysisDefaultPreset sets the default preset ID used for post-game /analysis when no query preset is given.
+func (s *Server) SetAnalysisDefaultPreset(id string) {
+	s.Lock()
+	defer s.Unlock()
+	s.analysisDefaultPreset = id
+}
+
+// SetH2HealthMeta sets Arkos-H2 ModeMask and embedded weights SHA256 reported by /api/health.
+func (s *Server) SetH2HealthMeta(modeMask uint32, weightsSHA string) {
+	s.Lock()
+	defer s.Unlock()
+	s.h2ModeMask = modeMask
+	s.weightsSha256 = weightsSHA
+}
+
+// SetYieldHook installs a cooperative yield callback (used in single-threaded js/wasm loops).
+func (s *Server) SetYieldHook(fn func()) {
+	s.Lock()
+	defer s.Unlock()
+	s.yieldHook = fn
+}
+
+func (s *Server) yield() {
+	s.Lock()
+	fn := s.yieldHook
+	s.Unlock()
+	if fn != nil {
+		fn()
+		return
+	}
+	if runtime.GOOS == "js" && runtime.GOARCH == "wasm" {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (s *Server) botPresetsInfo() []BotPresetInfo {
+	s.Lock()
+	defer s.Unlock()
+	out := make([]BotPresetInfo, 0, len(s.botPresetOrder))
+	for _, id := range s.botPresetOrder {
+		info := s.botRegistry[id].Info
+		info.Default = (id == s.defaultBotPreset)
+		out = append(out, info)
+	}
+	return out
+}
+
+func (s *Server) validateBotPreset(id string) (string, error) {
+	id = strings.TrimSpace(id)
+	s.Lock()
+	defer s.Unlock()
+	if id == "" {
+		return s.defaultBotPreset, nil
+	}
+	if len(s.botRegistry) == 0 {
+		return "", fmt.Errorf("未启用可选 AI 预设：%s", id)
+	}
+	if _, ok := s.botRegistry[id]; !ok {
+		return "", fmt.Errorf("未知的 AI 难度预设：%s", id)
+	}
+	return id, nil
+}
+
+func (s *Server) lookupBotPreset(id string) (RegisteredBot, string, bool) {
+	s.Lock()
+	defer s.Unlock()
+	if len(s.botRegistry) == 0 {
+		return RegisteredBot{}, "", false
+	}
+	if id != "" {
+		if b, ok := s.botRegistry[id]; ok {
+			return b, id, true
+		}
+	}
+	if s.defaultBotPreset != "" {
+		if b, ok := s.botRegistry[s.defaultBotPreset]; ok {
+			return b, s.defaultBotPreset, true
+		}
+	}
+	return RegisteredBot{}, "", false
+}
+
+func (s *Server) effectiveAnalysisPreset(queryPreset, roomPreset string) string {
+	queryPreset = strings.TrimSpace(queryPreset)
+	s.Lock()
+	defer s.Unlock()
+	if queryPreset != "" {
+		if _, ok := s.botRegistry[queryPreset]; ok {
+			return queryPreset
+		}
+	}
+	if s.analysisDefaultPreset != "" {
+		if _, ok := s.botRegistry[s.analysisDefaultPreset]; ok {
+			return s.analysisDefaultPreset
+		}
+	}
+	if roomPreset != "" {
+		if _, ok := s.botRegistry[roomPreset]; ok {
+			return roomPreset
+		}
+	}
+	return s.defaultBotPreset
+}
+
+func (s *Server) advisePreset(ctx context.Context, preset string, st *game.State, who, limit int, lang string) (game.Advice, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return game.Advice{}, err
+	}
+	if b, _, ok := s.lookupBotPreset(preset); ok && b.Advise != nil {
+		return b.Advise(ctx, st, who, limit, normalizeLang(lang))
+	}
+	return s.advise(st, who, limit)
+}
+
+func normalizeLang(lang string) string {
+	l := strings.ToLower(strings.TrimSpace(lang))
+	if l == "en" || strings.HasPrefix(l, "en-") || strings.HasPrefix(l, "en_") {
+		return "en"
+	}
+	return "zh"
 }
