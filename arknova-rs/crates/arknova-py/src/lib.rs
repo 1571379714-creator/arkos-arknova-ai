@@ -1,5 +1,7 @@
 mod ppo_bindings;
 mod search_bindings;
+mod v21_bindings;
+mod v8_search_bindings;
 
 use arknova_core::data::game_data;
 use arknova_core::determinize;
@@ -1149,5 +1151,7 @@ fn arknova_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compute_opp_next_turn_targets, m)?)?;
     m.add_function(wrap_pyfunction!(encode_v17_batch, m)?)?;
     m.add_function(wrap_pyfunction!(search_bindings::encode_root_determinizations, m)?)?;
+    v21_bindings::register(m)?;
+    v8_search_bindings::register_v8_module(m)?;
     Ok(())
 }

@@ -801,6 +801,7 @@ pub fn hunter_proof_apply(state: &mut GameState, option: &ActionKey, data: &Game
                 }
             }
         }
+        crate::public_events::mark_hidden_reveal(state);
         crate::public_events::emit_if(state.probing_venom, || {
             crate::public_events::PublicEvent::RevealAllHand {
                 player: p,

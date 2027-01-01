@@ -53,7 +53,7 @@ div.exercise-shell.bga-layout .zoo-switcher button{width:18px;align-self:center}
 div.exercise-shell.bga-layout .live-zoo-notepad .notepad-name{height:auto;min-height:124px;gap:4px}
 
 /* Printed zoo cards use the reference artwork's 375 × 522 proportions. */
-div.bga-layout .table-card:not(.expanded){--card-width:160px;--card-height:auto;height:auto;min-height:0;max-height:none;aspect-ratio:375 / 522}
+div.bga-layout .table-card:not(.expanded){--card-width:160px;--card-height:auto;height:auto;min-height:0;max-height:none;aspect-ratio:375 / 522;flex:0 0 auto}
 div.bga-layout .market .table-card:not(.expanded),div.bga-layout .market-cards .table-card:not(.expanded){--card-width:100%}
 div.bga-layout .display-slot{height:auto;aspect-ratio:375 / 522}
 div.arena-shell.bga-layout .market-cards,div.exercise-shell.bga-layout .market .card-row{height:auto;align-items:start}

@@ -24,7 +24,9 @@
 //!    and legacy `next_batch` parity
 
 use crate::buckets::{
+    act_build_bucket, append_rare_special_build_top1, is_rare_special_build_bucket,
     select_v5_build_candidates_k, stratified_build_candidates_prior_merged,
+    stratified_sub_candidates_prior_merged,
 };
 use crate::endgame::advance_forced;
 use crate::gumbel::{is_strategic_frame, GumbelConfig, GumbelSearch};
@@ -43,7 +45,7 @@ use std::time::Instant;
 
 /// Exact 2-player Ark Nova terminal `(outcomes, margins, ranks)` with tie-break awareness.
 #[inline]
-fn hybrid_rank_outcomes_and_margins(
+pub(crate) fn hybrid_rank_outcomes_and_margins(
     scores: &[i32],
     tiebreaks: &[u8],
 ) -> ([f32; N_PLAYERS], [f32; N_PLAYERS], [f32; N_PLAYERS]) {
@@ -59,6 +61,10 @@ fn hybrid_rank_outcomes_and_margins(
     let d0 = (scores[0] - scores[1]) as f32;
     ([o0, o1], [d0, -d0], [r0, r1])
 }
+use arknova_encode::v21::{
+    encode_batch_v21_slabs, encode_batch_v21_slabs_into, EncodedBatchV21Slabs,
+    PackedV21OptionBuffers, PackedV21StateBuffers,
+};
 use arknova_encode::v17::{
     count_present_set_slots, encode_batch_packed_into, encode_batch_packed_v20_into,
     encode_batch_v20, EncodeConfig, EncodedBatch, EncodedBatchV20, PackedOptionBuffers,
@@ -256,8 +262,78 @@ pub struct MacroConfig {
     pub v6_cond_deepen_me_sub_fork: bool,
     /// Opt-in `enc_v20` additive suffix encoder (`18/21/34` strides + `70d` `v20_global`).
     pub enc_v20: bool,
+    /// Opt-in Arkos 2.2 native `enc_v21` 3-slab encoder (`false` default -> `0.00e+00` legacy parity).
+    pub enc_v21: bool,
     /// Opt-in per-batch `128d` strictly-public opponent action history across ALL batch kinds.
     pub collect_history: bool,
+    // ---- MacroSearch v7 Turbo (all default OFF/0/-1 => exact 0.00e+00 v4.3 parity!) ----
+    /// Skip pure reward-order / trivial reputation frames (`MarineReefOrder`,
+    /// `MarineProjectRewardOrder`, `MarineAnimalsReputation`) deterministically (`opts[0]`)
+    /// inside rollout simulation ONLY (NEVER affects root decisions!).
+    pub rollout_skip_trivial_frames: bool,
+    /// Optional shorter rollout horizon (`> 0`) for midgame sub-action frames
+    /// (non-opening, non-endgame, non-Turn, non-Upgrade/UpgradeOrWorker, non-DiscardFinal).
+    pub sub_horizon_turns: i32,
+    /// Optional dedicated Stage-1 world count (`> 0`) for midgame sub-action frames.
+    pub sub_num_worlds: usize,
+    /// Optional opponent reply branching override (`>= 0`) for midgame sub-action frames (`-1` = inherit).
+    pub sub_opp_reply_cands: i32,
+    /// Optional opponent reply branching override (`>= 0`) for endgame frames (`-1` = inherit).
+    pub endgame_opp_reply_cands: i32,
+    /// Optional skip_p1 threshold (`> 0.0`) for midgame sub-action frames (non-Turn, non-DiscardHand).
+    pub sub_skip_p1_thresh: f32,
+    /// Optional dedicated skip_p1 threshold (`> 0.0`) for `Frame::DiscardHand` (non-endgame).
+    pub discard_skip_p1_thresh: f32,
+    /// Adaptive relative candidate pruning (`> 0.0`): 3rd+ candidates require `p_i >= cand_min_ratio * p1`
+    /// (always keeps at least top-2 candidates).
+    pub cand_min_ratio: f32,
+    /// Adaptive cumulative probability mass cutoff (`(0.0, 1.0]`): stop adding 3rd+ candidates once
+    /// cumulative prior mass reaches `cand_cum_prob` (always keeps at least top-2).
+    pub cand_cum_prob: f32,
+    /// Multi-Fidelity Stage-0 fast screening horizon (`> 0` and `< main_h`): screens all `macro_cands`
+    /// on `screen_worlds` at short horizon `screen_horizon_turns`, then either early-stops if
+    /// `paired_crn_t(best, runner) >= screen_t_stop` OR resets accumulators and promotes top-`screen_top_k`
+    /// distinct-root finalists to the full horizon `main_h` (NEVER mixes different-horizon scores!).
+    pub screen_horizon_turns: i32,
+    pub screen_worlds: usize,
+    pub screen_top_k: usize,
+    pub screen_t_stop: f32,
+    /// PAC-LUCB indifference tolerance (`V_leaf` units, default 0.0 = classic `t_stop`).
+    /// Stops racing pair `(best, rival)` whenever `((Q_best - Q_rival) + race_eps) / SE >= race_t_stop`,
+    /// avoiding wasted worlds on zero-regret near-ties while still racing high-variance decisions.
+    pub race_eps: f32,
+    // ---- Upgraded MacroSearch v8 (all default OFF/0/0.0 => exact 0.00e+00 legacy parity!) ----
+    /// Dimensionless Paired-CRN PAC early-stop threshold (`t_pure >= macro_pac_t_stop`; `0.0` = OFF).
+    /// Strictly scale-invariant under `Q -> c * Q` (ZERO `prior_diff`, ZERO `race_eps`).
+    pub macro_pac_t_stop: f32,
+    /// Hard minimum matched CRN worlds before PAC can early-stop (enforced `.max(8)` when PAC is ON).
+    pub macro_pac_min_worlds: usize,
+    /// Mini-batch chunk size (in CRN worlds) for Stage-1/2/3 PAC checking (`default 4`, `.max(1)`).
+    pub macro_pac_batch_worlds: usize,
+    /// Optional world budget trim ONLY for `ActionDraft` & `DiscardFinal` (`0` = OFF; clamped `.max(8)`,
+    /// disables Stage-3 on those two frames without truncating any legal options).
+    pub macro_low_roi_worlds: usize,
+    /// Per-player turn threshold (`players[actor].turns_taken >= min_turn`) for late-game world boost (`0` = OFF).
+    pub macro_late_boost_min_turn: i32,
+    /// Extra Stage-1 CRN worlds added on non-endgame high-leverage mid/late frames when `turn_pp >= min_turn` (`0` = OFF).
+    pub macro_late_boost_worlds: usize,
+    /// Dimensionless Selective 3-Ply actor follow-up candidates (`0` or `1` = OFF; `>= 2` enables).
+    /// Triggers after Stage-1 ONLY on 2P, `turn_pp >= min_turn`, `Turn | ActBuild | Endgame`, and
+    /// `|t_pure(best, runner)| < macro_selective_3ply_z`; strictly resets Stage-1 accumulators!
+    pub macro_selective_3ply_me_cands: usize,
+    /// Per-player turn threshold (`players[actor].turns_taken >= min_turn`) for Selective 3-Ply (`default 12`).
+    pub macro_selective_3ply_min_turn: i32,
+    /// Dimensionless closeness gate `|t_pure(best, runner)| < z` for Selective 3-Ply (`default 1.5`).
+    pub macro_selective_3ply_z: f32,
+    /// Stage-2 3-ply CRN world count on top-2 distinct finalists when Selective 3-Ply triggers (`default 10`).
+    pub macro_selective_3ply_worlds: usize,
+    /// Axis D-Semantic opt-in non-Build semantic candidate stratification (`default false` -> exact `0.00e+00`
+    /// backward parity on all legacy presets). When `true`:
+    /// - Root `ActAnimals | ActAssociation | FreeBuild`: prior-merged `per_group_k = 2` via `macro_sub_strat_key`;
+    /// - `Turn -> Act(Animals | Association | Sponsors | Cards)` sub-policy: prior-merged `per_group_k = 1`;
+    /// - Allows `Frame::ActCards` in deterministic `Turn` macro expansion (strictly zero-leak guarded by
+    ///   `probe.deck.len() == orig_deck_len` and rejecting Break / `variant=2` `MarineDigging`).
+    pub semantic_sub_strat: bool,
 }
 
 impl Default for MacroConfig {
@@ -383,7 +459,73 @@ impl Default for MacroConfig {
             v6_cond_deepen_me_next: 2,
             v6_cond_deepen_me_sub_fork: true,
             enc_v20: false,
+            enc_v21: false,
             collect_history: false,
+            rollout_skip_trivial_frames: false,
+            sub_horizon_turns: 0,
+            sub_num_worlds: 0,
+            sub_opp_reply_cands: -1,
+            endgame_opp_reply_cands: -1,
+            sub_skip_p1_thresh: 0.0,
+            discard_skip_p1_thresh: 0.0,
+            cand_min_ratio: 0.0,
+            cand_cum_prob: 0.0,
+            screen_horizon_turns: 0,
+            screen_worlds: 0,
+            screen_top_k: 2,
+            screen_t_stop: 0.0,
+            race_eps: 0.0,
+            macro_pac_t_stop: 0.0,
+            macro_pac_min_worlds: 8,
+            macro_pac_batch_worlds: 4,
+            macro_low_roi_worlds: 0,
+            macro_late_boost_min_turn: 0,
+            macro_late_boost_worlds: 0,
+            macro_selective_3ply_me_cands: 0,
+            macro_selective_3ply_min_turn: 12,
+            macro_selective_3ply_z: 1.5,
+            macro_selective_3ply_worlds: 10,
+            semantic_sub_strat: false,
+        }
+    }
+}
+
+impl MacroConfig {
+    /// Default Regime-A0 fast-PCR `MacroConfig` (v7_turbo-class speed, preserving encoding/v2 flags).
+    pub fn pcr_fast_from(base: MacroConfig) -> Self {
+        Self {
+            num_worlds: 4,
+            sub_num_worlds: 4,
+            opening_worlds: 6,
+            endgame_worlds: 6,
+            horizon_turns: 12,
+            opening_horizon_turns: 14,
+            sub_horizon_turns: 7,
+            endgame_vp_thresh: -16,
+            endgame_horizon_turns: 99,
+            max_rollout_steps: 200,
+            max_cands: 4,
+            opening_max_cands: 6,
+            traj_val_turn: 6,
+            traj_val_weight: 0.45,
+            traj_val_turn2: 0,
+            traj_val_weight2: 0.0,
+            halving_first_worlds: 0,
+            top_two_racing: true,
+            race_batch_worlds: 4,
+            race_t_stop: 1.65,
+            race_max_worlds: 8,
+            race_eps: 0.095,
+            cand_cum_prob: 0.955,
+            rollout_skip_trivial_frames: true,
+            v5_exact_post_crossing: true,
+            v5_post_crossing_worlds: 8,
+            v5_post_crossing_max_cands: 5,
+            v5_post_crossing_opp_replies: 2,
+            verify_extra_worlds: 0,
+            verify_stage3_worlds: 0,
+            v6_setup_funnel: false,
+            ..base
         }
     }
 }
@@ -397,12 +539,12 @@ pub enum MacroBatchKind {
 }
 
 #[inline]
-fn macro_total_turns(state: &GameState) -> i32 {
+pub(crate) fn macro_total_turns(state: &GameState) -> i32 {
     state.players.iter().map(|p| p.turns_taken as i32).sum()
 }
 
 #[inline]
-fn macro_break_left(state: &GameState) -> i32 {
+pub(crate) fn macro_break_left(state: &GameState) -> i32 {
     (T::BREAK_TRACK_2P - state.break_pos).max(0)
 }
 
@@ -429,7 +571,7 @@ fn should_extend_break_align(
 }
 
 #[inline]
-fn macro_is_endgame(state: &GameState, vp_thresh: i32) -> bool {
+pub(crate) fn macro_is_endgame(state: &GameState, vp_thresh: i32) -> bool {
     state.end_by.is_some()
         || state
             .players
@@ -438,7 +580,7 @@ fn macro_is_endgame(state: &GameState, vp_thresh: i32) -> bool {
 }
 
 #[inline]
-fn vp_lead_vs_best_opp(state: &GameState, actor: u8) -> f32 {
+pub(crate) fn vp_lead_vs_best_opp(state: &GameState, actor: u8) -> f32 {
     let n = state.n_players();
     let my_vp = state.players[actor as usize].victory_points();
     let best_opp = (0..n)
@@ -471,7 +613,7 @@ fn canonicalize_multiseat_leaf(state: &mut GameState, actor: u8) {
 }
 
 #[inline]
-fn is_opening_frame(frame: &Frame) -> bool {
+pub(crate) fn is_opening_frame(frame: &Frame) -> bool {
     matches!(frame, Frame::ActionDraft { .. } | Frame::SetupKeep { .. })
 }
 
@@ -535,6 +677,661 @@ impl Default for MacroExportConfig {
             vsearch_max_samples: 65536,
             vsearch_sample_stride: 1,
         }
+    }
+}
+
+/// Arkos 2.2 companion config for `UnifiedSearchSample` drain and Asymmetric PCR toggle
+/// on `MacroH2HRunner`. Isolated from `MacroExportConfig` to keep legacy `search_bindings.rs`
+/// 100% source-compatible with zero diff.
+#[derive(Copy, Clone, Debug)]
+pub struct MacroPcrExportConfig {
+    pub record_unified: bool,
+    /// Bitmask of `model_id`s to record (`bit0 = Seat A`, `bit1 = Seat B`, `3 = Both`).
+    pub unified_seat_mask: u8,
+    /// Hard resident cap for `UnifiedSearchSample` to bound host RAM (`<= 8 GiB` WSL2 safe).
+    pub unified_max_samples: usize,
+    /// KL-regularized Completed-Q sharpness `beta_imp` (`pi_imp ∝ pi_prior * exp(beta_imp * A_search)`).
+    pub unified_beta_imp: f32,
+    /// CRN SE damping floor (`>0` damps high-variance candidate jumps smoothly; `0` disables).
+    pub unified_se_floor: f32,
+    /// Asymmetric Playout-Cap Randomization (PCR) toggle for Regime A0 training data generation.
+    pub pcr_enabled: bool,
+    /// Full-search probability on high-leverage opening/upgrade frames (`ActionDraft/SetupKeep/DiscardFinal/Upgrade/UoW`).
+    pub pcr_p_full_opening: f32,
+    /// Full-search probability on routine midgame & sub-action frames (`frame_scope=2`).
+    pub pcr_p_full_mid: f32,
+    /// Fast-mode `MacroConfig` executed when PCR draws `fast` (`was_full_pcr == 0`).
+    pub pcr_fast_cfg: Option<MacroConfig>,
+}
+
+impl Default for MacroPcrExportConfig {
+    fn default() -> Self {
+        Self {
+            record_unified: false,
+            unified_seat_mask: 0b11,
+            unified_max_samples: 65536,
+            unified_beta_imp: 18.0,
+            unified_se_floor: 0.025,
+            pcr_enabled: false,
+            pcr_p_full_opening: 1.0,
+            pcr_p_full_mid: 0.30,
+            pcr_fast_cfg: None,
+        }
+    }
+}
+
+/// Canonical full-frame taxonomy for `UnifiedSearchSample.frame_kind` (`Arkos 2.2`):
+/// `0=Turn, 1=Upgrade, 2=UpgradeOrWorker, 3=SetupKeep, 4=ActionDraft, 5=ActBuild,
+///  6=DiscardHand, 7=DiscardFinal, 8=ActAnimals, 9=ActAssociation, 10=ActSponsors,
+///  11=ActCards, 12=Other`.
+#[inline]
+pub fn frame_kind_code(frame: &Frame) -> u8 {
+    match frame {
+        Frame::Turn { .. } => 0,
+        Frame::Upgrade { .. } => 1,
+        Frame::UpgradeOrWorker { .. } => 2,
+        Frame::SetupKeep { .. } => 3,
+        Frame::ActionDraft { .. } => 4,
+        Frame::ActBuild { .. } => 5,
+        Frame::DiscardHand { .. } => 6,
+        Frame::DiscardFinal { .. } => 7,
+        Frame::ActAnimals { .. } => 8,
+        Frame::ActAssociation { .. } => 9,
+        Frame::ActSponsors { .. } => 10,
+        Frame::ActCards { .. } => 11,
+        _ => 12,
+    }
+}
+
+/// High-leverage opening/upgrade frames always forced to `p_full_opening` (`1.0`) under asymmetric PCR.
+#[inline]
+pub fn is_pcr_opening_or_upgrade(frame: &Frame) -> bool {
+    matches!(
+        frame,
+        Frame::ActionDraft { .. }
+            | Frame::SetupKeep { .. }
+            | Frame::DiscardFinal { .. }
+            | Frame::Upgrade { .. }
+            | Frame::UpgradeOrWorker { .. }
+    )
+}
+
+/// Compute KL-regularized Completed-Q improved policy `pi_imp` and centered `q_root = Σ pi_imp * Q_comp`.
+/// Eliminates the `Plan 2a` prior-blind softmax entropy ratchet while preserving prior mass outside `C`.
+pub fn compute_completed_q_pi_imp(
+    prior: &[f32],
+    cand_q: &[f32],
+    cand_mask: &[u8],
+    cand_se: &[f32],
+    beta_imp: f32,
+    se_floor: f32,
+) -> (Vec<f32>, f32) {
+    let n = prior.len();
+    if n == 0 {
+        return (Vec::new(), 0.0);
+    }
+    let mut p_c = 0.0f32;
+    let mut pq_c = 0.0f32;
+    let mut n_c = 0usize;
+    let mut q_sum = 0.0f32;
+    for i in 0..n {
+        if cand_mask[i] != 0 && cand_q[i].is_finite() {
+            let p = prior[i].max(0.0);
+            p_c += p;
+            pq_c += p * cand_q[i];
+            q_sum += cand_q[i];
+            n_c += 1;
+        }
+    }
+    if n_c == 0 {
+        let p_tot: f32 = prior.iter().copied().map(|x| x.max(0.0)).sum();
+        let pi = if p_tot > 1e-12 {
+            prior.iter().map(|&x| x.max(0.0) / p_tot).collect()
+        } else {
+            vec![1.0 / (n as f32); n]
+        };
+        return (pi, 0.0);
+    }
+    let v_mix = if p_c > 1e-8 {
+        pq_c / p_c
+    } else {
+        q_sum / (n_c as f32)
+    };
+    let mut q_comp = vec![v_mix; n];
+    let mut q_base = 0.0f32;
+    for i in 0..n {
+        if cand_mask[i] != 0 && cand_q[i].is_finite() {
+            q_comp[i] = cand_q[i];
+        }
+        q_base += prior[i].max(0.0) * q_comp[i];
+    }
+    let beta = beta_imp.max(0.0);
+    let mut scores = vec![0.0f32; n];
+    for i in 0..n {
+        let lp = prior[i].max(1e-12).ln();
+        let bonus = if cand_mask[i] != 0 && cand_q[i].is_finite() {
+            let mut adv = q_comp[i] - q_base;
+            if se_floor > 0.0 && cand_se[i].is_finite() && cand_se[i] > se_floor {
+                adv *= se_floor / cand_se[i];
+            }
+            (beta * adv).clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
+        scores[i] = lp + bonus;
+    }
+    let (_, pi_imp) = log_softmax_and_probs(&scores);
+    let mut q_root = 0.0f32;
+    for i in 0..n {
+        q_root += pi_imp[i] * q_comp[i];
+    }
+    (pi_imp, q_root)
+}
+
+/// Realized break-income tracker per game slot for exact Canonical 12-Target `inc_aux_12` backfill.
+#[derive(Clone, Debug, Default)]
+pub struct BreakIncomeTracker {
+    in_break_money_start: Option<[i32; N_PLAYERS]>,
+    /// Completed breaks: `(decision_seq_at_end, [inc_seat0, inc_seat1])`.
+    pub records: Vec<(u32, [f32; N_PLAYERS])>,
+}
+
+impl BreakIncomeTracker {
+    pub fn observe_events(&mut self, decision_seq: u32, evs: &[public_events::PublicEvent]) {
+        for ev in evs {
+            match *ev {
+                public_events::PublicEvent::BreakIncomeBegin { money, .. } => {
+                    self.in_break_money_start = Some(money);
+                }
+                public_events::PublicEvent::BreakIncomeEnd { money, .. } => {
+                    if let Some(start_m) = self.in_break_money_start.take() {
+                        let mut inc = [0.0f32; N_PLAYERS];
+                        for s in 0..N_PLAYERS {
+                            inc[s] = (money[s] - start_m[s]).max(0) as f32;
+                        }
+                        self.records.push((decision_seq, inc));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Unified high-SNR search sample shared across Regime A0 (`MacroH2HRunner`) and Regime A1 (`V8H2HRunner`).
+#[derive(Clone)]
+pub struct UnifiedSearchSample {
+    pub state: GameState,
+    pub pub_history: [f32; PUB_HISTORY_DIM],
+    pub history_tracker: Option<PublicHistoryTracker>,
+    pub options: Vec<ActionKey>,
+    pub pi_prior: Vec<f32>,
+    pub pi_imp: Vec<f32>,
+    pub cand_q: Vec<f32>,
+    pub cand_se_crn: Vec<f32>,
+    pub cand_mask: Vec<u8>,
+    pub q_root: f32,
+    pub chosen_idx: i32,
+    pub greedy_idx: i32,
+    pub was_searched: u8,
+    pub was_override: u8,
+    pub was_full_pcr: u8,
+    pub frame_kind: u8,
+    pub turn_pp: u16,
+    pub turn_idx: u16,
+    pub seat: u8,
+    pub map_id: u8,
+    pub model_id: u8,
+    pub game_id: i32,
+    pub deal_seed: u64,
+    pub decision_seq: u32,
+    pub cur_appeal: [i16; N_PLAYERS],
+    pub cur_cons: [i16; N_PLAYERS],
+    pub cur_vp: [i16; N_PLAYERS],
+    pub z_win_search: f32,
+    pub z_mgn_search: f32,
+    pub inc_aux_12: [f32; 12],
+    pub inc_aux_valid: u8,
+}
+
+/// Packed Arkos 2.2 `UnifiedSearchSample` drain batch with segregated `obs_priv` (`v_obs_priv_leak == 0.0`).
+pub struct UnifiedSearchDrainBatch {
+    pub batch_size: usize,
+    pub total_options: usize,
+    pub total_cands: usize,
+    pub pack_len: usize,
+    pub enc_cfg: EncodeConfig,
+    pub enc_v20: bool,
+    pub enc_v21: bool,
+    pub v21_slabs: Option<EncodedBatchV21Slabs>,
+    // Public state tensors (zero private info!)
+    pub scalars: Vec<f32>,
+    pub context: Vec<i16>,
+    pub packed_card_ids: Vec<i16>,
+    pub packed_set_extras: Vec<f32>,
+    pub packed_slot_kind: Vec<u8>,
+    pub maps_dyn: Vec<u8>,
+    pub maps_bid: Vec<i16>,
+    pub v20_global: Vec<f32>,
+    pub pub_history: Vec<f32>,
+    // Segregated privileged state tensors (for V_search training ONLY!)
+    pub priv_sets: Vec<i16>,
+    pub priv_positions: Vec<f32>,
+    pub priv_scalars: Vec<f32>,
+    // Ragged options `[M]`
+    pub option_words: Vec<i16>,
+    pub option_cards: Vec<i16>,
+    pub option_numbers: Vec<f32>,
+    pub option_cell_ids: Vec<u8>,
+    pub option_packed_slots: Vec<i16>,
+    pub option_build_cat: Vec<u8>,
+    pub counts: Vec<i32>,
+    pub owner: Vec<i32>,
+    // Per-option & candidate search supervision
+    pub pi_prior: Vec<f32>,
+    pub pi_imp: Vec<f32>,
+    pub cand_q: Vec<f32>,
+    pub cand_se_crn: Vec<f32>,
+    pub cand_mask: Vec<u8>,
+    pub cand_indices: Vec<i32>,
+    pub cand_counts: Vec<i32>,
+    // Per-sample metadata & realized search-play outcomes
+    pub q_root: Vec<f32>,
+    pub chosen_idx: Vec<i32>,
+    pub greedy_idx: Vec<i32>,
+    pub was_searched: Vec<u8>,
+    pub was_override: Vec<u8>,
+    pub was_full_pcr: Vec<u8>,
+    pub frame_kind: Vec<u8>,
+    pub turn_pp: Vec<u16>,
+    pub turn_idx: Vec<u16>,
+    pub seat: Vec<u8>,
+    pub map_id: Vec<u8>,
+    pub model_id: Vec<u8>,
+    pub game_id: Vec<i32>,
+    pub deal_seed: Vec<u64>,
+    pub z_win_search: Vec<f32>,
+    pub z_mgn_search: Vec<f32>,
+    pub inc_aux_12: Vec<f32>,
+    pub inc_aux_valid: Vec<u8>,
+}
+
+/// Backfill exact terminal search outcomes `(z_win_search, z_mgn_search)` and Canonical 12-Target
+/// `inc_aux_12` (bit-aligned with `python/ppo/gae.py:501-512`) onto completed game samples.
+pub fn backfill_unified_samples(
+    samples: &mut [UnifiedSearchSample],
+    end_state: &GameState,
+    breaks: &BreakIncomeTracker,
+) {
+    if samples.is_empty() {
+        return;
+    }
+    if !end_state.over {
+        for s in samples {
+            s.z_win_search = f32::NAN;
+            s.z_mgn_search = f32::NAN;
+            s.inc_aux_12 = [0.0f32; 12];
+            s.inc_aux_valid = 0;
+        }
+        return;
+    }
+    let (sc_arr, tb_arr, n_p) = state_scores_and_tiebreaks(end_state);
+    let (outs, mgns, _) = hybrid_rank_outcomes_and_margins(&sc_arr[..n_p], &tb_arr[..n_p]);
+    let end_turns = macro_total_turns(end_state).max(0) as f32;
+    let end_ap = [
+        end_state.players[0].appeal as f32,
+        end_state.players[1].appeal as f32,
+    ];
+    let end_co = [
+        end_state.players[0].conservation as f32,
+        end_state.players[1].conservation as f32,
+    ];
+    let end_vp = [sc_arr[0] as f32, sc_arr[1] as f32];
+
+    for s in samples {
+        let me = (s.seat as usize).min(n_p - 1);
+        let op = 1usize.saturating_sub(me).min(n_p - 1);
+        s.z_win_search = outs[me];
+        s.z_mgn_search = mgns[me];
+
+        let mut next_inc = [0.0f32; N_PLAYERS];
+        let mut rem_inc = [0.0f32; N_PLAYERS];
+        let mut rem_brk = 0.0f32;
+        let mut seen_first = false;
+        for &(b_seq, b_inc) in &breaks.records {
+            if b_seq >= s.decision_seq {
+                if !seen_first {
+                    next_inc = b_inc;
+                    seen_first = true;
+                }
+                for p in 0..N_PLAYERS {
+                    rem_inc[p] += b_inc[p];
+                }
+                rem_brk += 1.0;
+            }
+        }
+        s.inc_aux_12 = [
+            next_inc[me] / 25.0,
+            next_inc[op] / 25.0,
+            rem_inc[me] / 75.0,
+            rem_inc[op] / 75.0,
+            rem_brk / 4.0,
+            (end_turns - (s.turn_idx as f32)).max(0.0) / 40.0,
+            (end_ap[me] - (s.cur_appeal[me] as f32)) / 45.0,
+            (end_ap[op] - (s.cur_appeal[op] as f32)) / 45.0,
+            (end_co[me] - (s.cur_cons[me] as f32)) / 18.0,
+            (end_co[op] - (s.cur_cons[op] as f32)) / 18.0,
+            (end_vp[me] - (s.cur_vp[me] as f32)) / 50.0,
+            (end_vp[op] - (s.cur_vp[op] as f32)) / 50.0,
+        ];
+        s.inc_aux_valid = 1;
+    }
+}
+
+/// Encode drained `UnifiedSearchSample`s into a zero-leak packed `UnifiedSearchDrainBatch`
+/// (public tensors + segregated `priv_*` + ragged options + Completed-Q supervision).
+pub fn encode_unified_drain_batch(
+    samples: Vec<UnifiedSearchSample>,
+    enc_cfg: EncodeConfig,
+    enc_v20: bool,
+    pool: &rayon::ThreadPool,
+    data: &GameData,
+) -> UnifiedSearchDrainBatch {
+    encode_unified_drain_batch_with_v21(samples, enc_cfg, enc_v20, false, pool, data)
+}
+
+pub fn encode_unified_drain_batch_with_v21(
+    samples: Vec<UnifiedSearchSample>,
+    enc_cfg: EncodeConfig,
+    enc_v20: bool,
+    enc_v21: bool,
+    pool: &rayon::ThreadPool,
+    data: &GameData,
+) -> UnifiedSearchDrainBatch {
+    let b = samples.len();
+    if b == 0 {
+        return UnifiedSearchDrainBatch {
+            batch_size: 0,
+            total_options: 0,
+            total_cands: 0,
+            pack_len: 1,
+            enc_cfg,
+            enc_v20,
+            enc_v21,
+            v21_slabs: None,
+            scalars: Vec::new(),
+            context: Vec::new(),
+            packed_card_ids: Vec::new(),
+            packed_set_extras: Vec::new(),
+            packed_slot_kind: Vec::new(),
+            maps_dyn: Vec::new(),
+            maps_bid: Vec::new(),
+            v20_global: Vec::new(),
+            pub_history: Vec::new(),
+            priv_sets: Vec::new(),
+            priv_positions: Vec::new(),
+            priv_scalars: Vec::new(),
+            option_words: Vec::new(),
+            option_cards: Vec::new(),
+            option_numbers: Vec::new(),
+            option_cell_ids: Vec::new(),
+            option_packed_slots: Vec::new(),
+            option_build_cat: Vec::new(),
+            counts: Vec::new(),
+            owner: Vec::new(),
+            pi_prior: Vec::new(),
+            pi_imp: Vec::new(),
+            cand_q: Vec::new(),
+            cand_se_crn: Vec::new(),
+            cand_mask: Vec::new(),
+            cand_indices: Vec::new(),
+            cand_counts: Vec::new(),
+            q_root: Vec::new(),
+            chosen_idx: Vec::new(),
+            greedy_idx: Vec::new(),
+            was_searched: Vec::new(),
+            was_override: Vec::new(),
+            was_full_pcr: Vec::new(),
+            frame_kind: Vec::new(),
+            turn_pp: Vec::new(),
+            turn_idx: Vec::new(),
+            seat: Vec::new(),
+            map_id: Vec::new(),
+            model_id: Vec::new(),
+            game_id: Vec::new(),
+            deal_seed: Vec::new(),
+            z_win_search: Vec::new(),
+            z_mgn_search: Vec::new(),
+            inc_aux_12: Vec::new(),
+            inc_aux_valid: Vec::new(),
+        };
+    }
+
+    let mut total_options = 0usize;
+    let mut total_cands = 0usize;
+    for s in &samples {
+        total_options += s.options.len();
+        total_cands += s.cand_mask.iter().filter(|&&m| m != 0).count();
+    }
+
+    let mut pack_len = 1usize;
+    let mut scalars = Vec::new();
+    let mut context = Vec::new();
+    let mut packed_card_ids = Vec::new();
+    let mut packed_set_extras = Vec::new();
+    let mut packed_slot_kind = Vec::new();
+    let mut maps_dyn = Vec::new();
+    let mut maps_bid = Vec::new();
+    let mut v20_global = Vec::new();
+    let mut priv_sets = Vec::new();
+    let mut priv_positions = Vec::new();
+    let mut priv_scalars = Vec::new();
+    let mut option_words = Vec::new();
+    let mut option_cards = Vec::new();
+    let mut option_numbers = Vec::new();
+    let mut option_cell_ids = Vec::new();
+    let mut option_packed_slots = Vec::new();
+    let mut option_build_cat = Vec::new();
+    let mut counts;
+    let mut owner;
+    let mut v21_slabs: Option<EncodedBatchV21Slabs> = None;
+
+    if enc_v21 {
+        let v21_items: Vec<(&GameState, Option<&PublicHistoryTracker>, &[ActionKey])> = samples
+            .iter()
+            .map(|s| (&s.state, s.history_tracker.as_ref(), s.options.as_slice()))
+            .collect();
+        let slabs = pool.install(|| encode_batch_v21_slabs(&v21_items, true, None, data));
+        pack_len = slabs.pack_len;
+        counts = slabs.opt_counts.clone();
+        owner = slabs.opt_owner.clone();
+        v21_slabs = Some(slabs);
+    } else {
+        for s in &samples {
+            pack_len = pack_len.max(count_present_set_slots(&s.state));
+        }
+        pack_len = pack_len.clamp(1, enc_cfg.n_set_slots());
+
+        let n_sc = enc_cfg.total_scalars();
+        let se_stride = enc_cfg.set_extra_stride_v20(enc_v20);
+        let map_dyn_len = enc_cfg.max_seats * EV::N_CELLS * enc_cfg.cell_feature_stride_v20(enc_v20);
+        let opt_num_stride = enc_cfg.option_numbers_stride_v20(enc_v20);
+
+        scalars = vec![0.0f32; b * n_sc];
+        context = vec![0i16; b * 2];
+        packed_card_ids = vec![0i16; b * pack_len];
+        packed_set_extras = vec![0.0f32; b * pack_len * se_stride];
+        packed_slot_kind = vec![0u8; b * pack_len];
+        maps_dyn = vec![0u8; b * map_dyn_len];
+        maps_bid = vec![0i16; b * enc_cfg.max_seats];
+        if enc_v20 {
+            v20_global = vec![0.0f32; b * EV::V20_GLOBAL_DIM];
+        }
+        priv_sets = vec![0i16; b * EV::PRIV_SLOTS];
+        priv_positions = vec![0.0f32; b * EV::PRIV_SLOTS];
+        priv_scalars = vec![0.0f32; b * EV::PRIV_SCALARS];
+        option_words = vec![0i16; total_options * 3];
+        option_cards = vec![0i16; total_options * 5];
+        option_numbers = vec![0.0f32; total_options * opt_num_stride];
+        option_cell_ids = vec![0u8; total_options * EV::MAX_OPTION_CELLS];
+        option_packed_slots = vec![0i16; total_options * 5];
+        option_build_cat = vec![0u8; total_options];
+        counts = vec![0i32; b];
+        owner = vec![0i32; total_options];
+
+        let items: Vec<(&GameState, &[ActionKey])> = samples
+            .iter()
+            .map(|s| (&s.state, s.options.as_slice()))
+            .collect();
+        let mut sb = PackedStateBuffers {
+            scalars: &mut scalars,
+            context: &mut context,
+            packed_card_ids: &mut packed_card_ids,
+            packed_set_extras: &mut packed_set_extras,
+            packed_slot_kind: &mut packed_slot_kind,
+            maps_dyn: &mut maps_dyn,
+            maps_bid: &mut maps_bid,
+            priv_sets: Some(&mut priv_sets),
+            priv_positions: Some(&mut priv_positions),
+            priv_scalars: Some(&mut priv_scalars),
+        };
+        let mut ob = PackedOptionBuffers {
+            option_words: &mut option_words,
+            option_cards: &mut option_cards,
+            option_numbers: &mut option_numbers,
+            option_cell_ids: &mut option_cell_ids,
+            option_packed_slots: &mut option_packed_slots,
+            option_build_cat: &mut option_build_cat,
+            counts: &mut counts,
+            owner: &mut owner,
+        };
+        let vg_opt = if enc_v20 {
+            Some(v20_global.as_mut_slice())
+        } else {
+            None
+        };
+        pool.install(|| {
+            encode_batch_packed_v20_into(&items, enc_cfg, enc_v20, data, &mut sb, Some(&mut ob), vg_opt)
+        })
+        .expect("unified drain buffers sized exactly");
+    }
+
+    let mut pub_history = Vec::with_capacity(b * PUB_HISTORY_DIM);
+    let mut pi_prior = Vec::with_capacity(total_options);
+    let mut pi_imp = Vec::with_capacity(total_options);
+    let mut cand_q = Vec::with_capacity(total_options);
+    let mut cand_se_crn = Vec::with_capacity(total_options);
+    let mut cand_mask = Vec::with_capacity(total_options);
+    let mut cand_indices = Vec::with_capacity(total_cands);
+    let mut cand_counts = Vec::with_capacity(b);
+    let mut q_root = Vec::with_capacity(b);
+    let mut chosen_idx = Vec::with_capacity(b);
+    let mut greedy_idx = Vec::with_capacity(b);
+    let mut was_searched = Vec::with_capacity(b);
+    let mut was_override = Vec::with_capacity(b);
+    let mut was_full_pcr = Vec::with_capacity(b);
+    let mut frame_kind = Vec::with_capacity(b);
+    let mut turn_pp = Vec::with_capacity(b);
+    let mut turn_idx = Vec::with_capacity(b);
+    let mut seat = Vec::with_capacity(b);
+    let mut map_id = Vec::with_capacity(b);
+    let mut model_id = Vec::with_capacity(b);
+    let mut game_id = Vec::with_capacity(b);
+    let mut deal_seed = Vec::with_capacity(b);
+    let mut z_win_search = Vec::with_capacity(b);
+    let mut z_mgn_search = Vec::with_capacity(b);
+    let mut inc_aux_12 = Vec::with_capacity(b * 12);
+    let mut inc_aux_valid = Vec::with_capacity(b);
+
+    for s in samples {
+        pub_history.extend_from_slice(&s.pub_history);
+        pi_prior.extend_from_slice(&s.pi_prior);
+        pi_imp.extend_from_slice(&s.pi_imp);
+        cand_q.extend_from_slice(&s.cand_q);
+        cand_se_crn.extend_from_slice(&s.cand_se_crn);
+        let mut cc = 0i32;
+        for (idx, &m) in s.cand_mask.iter().enumerate() {
+            cand_mask.push(m);
+            if m != 0 {
+                cand_indices.push(idx as i32);
+                cc += 1;
+            }
+        }
+        cand_counts.push(cc);
+        q_root.push(s.q_root);
+        chosen_idx.push(s.chosen_idx);
+        greedy_idx.push(s.greedy_idx);
+        was_searched.push(s.was_searched);
+        was_override.push(s.was_override);
+        was_full_pcr.push(s.was_full_pcr);
+        frame_kind.push(s.frame_kind);
+        turn_pp.push(s.turn_pp);
+        turn_idx.push(s.turn_idx);
+        seat.push(s.seat);
+        map_id.push(s.map_id);
+        model_id.push(s.model_id);
+        game_id.push(s.game_id);
+        deal_seed.push(s.deal_seed);
+        z_win_search.push(s.z_win_search);
+        z_mgn_search.push(s.z_mgn_search);
+        inc_aux_12.extend_from_slice(&s.inc_aux_12);
+        inc_aux_valid.push(s.inc_aux_valid);
+    }
+
+    UnifiedSearchDrainBatch {
+        batch_size: b,
+        total_options,
+        total_cands,
+        pack_len,
+        enc_cfg,
+        enc_v20,
+        enc_v21,
+        v21_slabs,
+        scalars,
+        context,
+        packed_card_ids,
+        packed_set_extras,
+        packed_slot_kind,
+        maps_dyn,
+        maps_bid,
+        v20_global,
+        pub_history,
+        priv_sets,
+        priv_positions,
+        priv_scalars,
+        option_words,
+        option_cards,
+        option_numbers,
+        option_cell_ids,
+        option_packed_slots,
+        option_build_cat,
+        counts,
+        owner,
+        pi_prior,
+        pi_imp,
+        cand_q,
+        cand_se_crn,
+        cand_mask,
+        cand_indices,
+        cand_counts,
+        q_root,
+        chosen_idx,
+        greedy_idx,
+        was_searched,
+        was_override,
+        was_full_pcr,
+        frame_kind,
+        turn_pp,
+        turn_idx,
+        seat,
+        map_id,
+        model_id,
+        game_id,
+        deal_seed,
+        z_win_search,
+        z_mgn_search,
+        inc_aux_12,
+        inc_aux_valid,
     }
 }
 
@@ -793,7 +1590,7 @@ fn is_deterministic_macro_subframe(frame: &Frame) -> bool {
 }
 
 #[inline]
-fn state_scores_and_tiebreaks(state: &GameState) -> ([i32; N_PLAYERS], [u8; N_PLAYERS], usize) {
+pub(crate) fn state_scores_and_tiebreaks(state: &GameState) -> ([i32; N_PLAYERS], [u8; N_PLAYERS], usize) {
     let n = state.n_players();
     let mut sc = [0i32; N_PLAYERS];
     let mut tb = [0u8; N_PLAYERS];
@@ -818,7 +1615,7 @@ fn terminal_value_weighted(state: &GameState, actor: u8, mgn_w: f32) -> f32 {
 
 /// T1-2 KataGo Dynamic Score Center terminal evaluator (`root_actor` perspective, `2..=4` seats).
 #[inline]
-fn terminal_value_weighted_centered(
+pub(crate) fn terminal_value_weighted_centered(
     state: &GameState,
     actor: u8,
     mgn_w: f32,
@@ -909,7 +1706,7 @@ pub(crate) fn pikl_soft_min_opp(replies: &[(f32, f32)], eta: f32) -> f32 {
     (num / den) as f32
 }
 
-fn log_softmax_and_probs(logits: &[f32]) -> (Vec<f32>, Vec<f32>) {
+pub(crate) fn log_softmax_and_probs(logits: &[f32]) -> (Vec<f32>, Vec<f32>) {
     let m = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut exps: Vec<f32> = logits.iter().map(|&x| (x - m).exp()).collect();
     let sum: f32 = exps.iter().sum::<f32>().max(1e-20);
@@ -986,6 +1783,9 @@ pub struct MacroResult {
     pub v6_endgame_beam_nodes: u64,
     pub v6_endgame_beam_terminals: u64,
     pub v6_cond_deepen_triggers: u64,
+    // Upgraded MacroSearch v8 diagnostics
+    pub macro_pac_early_stops: u64,
+    pub macro_selective_3ply_triggers: u64,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1011,7 +1811,7 @@ enum BeamNodeStatus {
 }
 
 #[inline]
-fn step_with_opt_hist(
+pub(crate) fn step_with_opt_hist(
     state: &mut GameState,
     opt: &ActionKey,
     hist: &mut Option<PublicHistoryTracker>,
@@ -1027,7 +1827,17 @@ fn step_with_opt_hist(
     }
 }
 
-fn advance_forced_with_opt_hist(
+#[inline]
+pub(crate) fn is_rollout_auto_trivial(frame: &Frame) -> bool {
+    matches!(
+        frame,
+        Frame::MarineReefOrder { .. }
+            | Frame::MarineProjectRewardOrder { .. }
+            | Frame::MarineAnimalsReputation { .. }
+    )
+}
+
+pub(crate) fn advance_forced_with_opt_hist(
     state: &mut GameState,
     hist: &mut Option<PublicHistoryTracker>,
     data: &GameData,
@@ -1047,6 +1857,36 @@ fn advance_forced_with_opt_hist(
     } else {
         advance_forced(state, data)
     }
+}
+
+/// Rollout-only forced advancement: identical to `advance_forced_with_opt_hist` when
+/// `skip_trivial == false`; when `true`, deterministically resolves pure reward-order and
+/// trivial reputation frames (`opts[0]`) without incurring a neural policy query.
+pub(crate) fn advance_rollout_forced(
+    state: &mut GameState,
+    hist: &mut Option<PublicHistoryTracker>,
+    data: &GameData,
+    skip_trivial: bool,
+) -> Vec<ActionKey> {
+    if !skip_trivial {
+        return advance_forced_with_opt_hist(state, hist, data);
+    }
+    while !state.over {
+        let opts = engine::legal_options(state, data);
+        if opts.is_empty() {
+            return opts;
+        }
+        let auto_step = opts.len() == 1
+            || state
+                .stack
+                .last()
+                .is_some_and(is_rollout_auto_trivial);
+        if !auto_step {
+            return opts;
+        }
+        step_with_opt_hist(state, &opts[0], hist, data);
+    }
+    Vec::new()
 }
 
 struct BeamNode {
@@ -1218,6 +2058,21 @@ pub struct MacroSearch {
     beam_per_cand_max_nodes: usize,
     v6_cond_deepen_done: bool,
     v6_cond_deepen_triggered: bool,
+    // MacroSearch v7 Turbo multi-fidelity Stage-0 screening state (all inert when screen_horizon_turns==0)
+    screen_funnel_active: bool,
+    screen_funnel_done: bool,
+    main_h_turns: i32,
+    main_k_worlds: usize,
+    main_eff_traj_turn: i32,
+    main_disable_eg_anchors: bool,
+    main_eff_opp_reply_cands: usize,
+    // Upgraded MacroSearch v8 per-decision state (100% inert when OFF)
+    macro_pac_active_cands: Vec<usize>,
+    macro_stage2_remaining: usize,
+    macro_stage3_remaining: usize,
+    macro_pac_early_stopped: bool,
+    macro_selective_3ply_done: bool,
+    macro_selective_3ply_triggered: bool,
     result: Option<MacroResult>,
 }
 
@@ -1278,7 +2133,7 @@ impl MacroSearch {
     pub fn start_with_knowledge_and_tracker(
         true_state: &GameState,
         root_options: Vec<ActionKey>,
-        cfg: MacroConfig,
+        mut cfg: MacroConfig,
         knowledge: Option<&PublicKnowledgeTracker>,
         root_pub_history: [f32; PUB_HISTORY_DIM],
         root_history: Option<&PublicHistoryTracker>,
@@ -1300,11 +2155,15 @@ impl MacroSearch {
         } else {
             None
         };
-        let kept_hist = if cfg.collect_history {
+        let kept_hist = if cfg.collect_history || cfg.enc_v21 {
             root_history.cloned()
         } else {
             None
         };
+        if cfg.enc_v21 {
+            cfg.collect_history = true;
+            cfg.v18_housing = true;
+        }
         Self::start_inner(
             root_copy,
             root_options,
@@ -1450,6 +2309,19 @@ impl MacroSearch {
             beam_per_cand_max_nodes: 2,
             v6_cond_deepen_done: false,
             v6_cond_deepen_triggered: false,
+            screen_funnel_active: false,
+            screen_funnel_done: false,
+            main_h_turns: 0,
+            main_k_worlds: 0,
+            main_eff_traj_turn: 0,
+            main_disable_eg_anchors: false,
+            main_eff_opp_reply_cands: 0,
+            macro_pac_active_cands: Vec::new(),
+            macro_stage2_remaining: 0,
+            macro_stage3_remaining: 0,
+            macro_pac_early_stopped: false,
+            macro_selective_3ply_done: false,
+            macro_selective_3ply_triggered: false,
             result: None,
         }
     }
@@ -1560,6 +2432,173 @@ impl MacroSearch {
             deal_seed,
             actor: self.actor,
             model_id,
+        }
+    }
+
+    /// Build a unified Arkos 2.2 `UnifiedSearchSample` capturing full-frame CRN `cand_q`,
+    /// per-candidate paired-CRN `cand_se_crn`, KL-regularized Completed-Q `pi_imp`, and `q_root`.
+    #[allow(clippy::too_many_arguments)]
+    fn build_unified_sample(
+        &self,
+        res: &MacroResult,
+        pub_history: [f32; PUB_HISTORY_DIM],
+        history_tracker: Option<PublicHistoryTracker>,
+        was_full_pcr: bool,
+        beta_imp: f32,
+        se_floor: f32,
+        game_id: i32,
+        deal_seed: u64,
+        model_id: u8,
+        decision_seq: u32,
+    ) -> UnifiedSearchSample {
+        let n_opts = self.root_options.len();
+        let mut cand_q = vec![0.0f32; n_opts];
+        let mut cand_se_crn = vec![0.0f32; n_opts];
+        let mut cand_mask = vec![0u8; n_opts];
+        let mut best_pos_for_root = vec![usize::MAX; n_opts];
+        if res.searched {
+            let mut best_cnt = vec![0u32; n_opts];
+            for (pos, mc) in self.macro_cands.iter().enumerate() {
+                let cnt = self.cand_cnts.get(pos).copied().unwrap_or(0);
+                if cnt == 0 || mc.root_idx >= n_opts {
+                    continue;
+                }
+                let q_mean = self.cand_sums[pos] / (cnt as f32);
+                if !q_mean.is_finite() {
+                    continue;
+                }
+                let r = mc.root_idx;
+                if cand_mask[r] == 0
+                    || cnt > best_cnt[r]
+                    || (cnt == best_cnt[r] && q_mean > cand_q[r])
+                {
+                    best_cnt[r] = cnt;
+                    cand_mask[r] = 1;
+                    cand_q[r] = q_mean;
+                    best_pos_for_root[r] = pos;
+                }
+            }
+            let ref_pos = best_pos_for_root
+                .get(res.chosen_idx)
+                .copied()
+                .unwrap_or(usize::MAX);
+            for r in 0..n_opts {
+                let pos = best_pos_for_root[r];
+                if pos == usize::MAX {
+                    continue;
+                }
+                let scores = &self.cand_world_scores[pos];
+                let mut se_val = 0.0f32;
+                if ref_pos != usize::MAX && ref_pos != pos {
+                    let wa = &self.cand_world_ids[pos];
+                    let wb = &self.cand_world_ids[ref_pos];
+                    let sa = scores;
+                    let sb = &self.cand_world_scores[ref_pos];
+                    let (mut ia, mut ib) = (0usize, 0usize);
+                    let mut diffs: SmallVec<[f64; 32]> = SmallVec::new();
+                    while ia < wa.len() && ib < wb.len() {
+                        match wa[ia].cmp(&wb[ib]) {
+                            std::cmp::Ordering::Equal => {
+                                diffs.push((sa[ia] - sb[ib]) as f64);
+                                ia += 1;
+                                ib += 1;
+                            }
+                            std::cmp::Ordering::Less => ia += 1,
+                            std::cmp::Ordering::Greater => ib += 1,
+                        }
+                    }
+                    if diffs.len() >= 2 {
+                        let m = diffs.iter().sum::<f64>() / (diffs.len() as f64);
+                        let var = diffs.iter().map(|d| (d - m) * (d - m)).sum::<f64>()
+                            / ((diffs.len() - 1) as f64);
+                        se_val = (var / (diffs.len() as f64)).sqrt() as f32;
+                    }
+                }
+                if !se_val.is_finite() && scores.len() >= 2 {
+                    let m = scores.iter().map(|&x| x as f64).sum::<f64>() / (scores.len() as f64);
+                    let var = scores
+                        .iter()
+                        .map(|&x| {
+                            let d = (x as f64) - m;
+                            d * d
+                        })
+                        .sum::<f64>()
+                        / ((scores.len() - 1) as f64);
+                    se_val = (var / (scores.len() as f64)).sqrt() as f32;
+                }
+                if !se_val.is_finite() {
+                    se_val = 0.0;
+                }
+                cand_se_crn[r] = se_val;
+            }
+        }
+        let pi_prior = if self.root_probs.len() == n_opts {
+            self.root_probs.clone()
+        } else {
+            let u = 1.0f32 / (n_opts.max(1) as f32);
+            vec![u; n_opts]
+        };
+        let (pi_imp, q_root) = compute_completed_q_pi_imp(
+            &pi_prior,
+            &cand_q,
+            &cand_mask,
+            &cand_se_crn,
+            beta_imp,
+            se_floor,
+        );
+        let frame_kind = self
+            .true_state
+            .stack
+            .last()
+            .map_or(12u8, frame_kind_code);
+        let seat = self.actor;
+        let turn_pp = self.true_state.players[seat as usize].turns_taken;
+        let turn_idx = macro_total_turns(&self.true_state).max(0) as u16;
+        let map_id = self.true_state.map_id_for(seat) as u8;
+        let cur_appeal = [
+            self.true_state.players[0].appeal as i16,
+            self.true_state.players[1].appeal as i16,
+        ];
+        let cur_cons = [
+            self.true_state.players[0].conservation as i16,
+            self.true_state.players[1].conservation as i16,
+        ];
+        let cur_vp = [
+            self.true_state.players[0].victory_points() as i16,
+            self.true_state.players[1].victory_points() as i16,
+        ];
+        UnifiedSearchSample {
+            state: self.true_state.clone(),
+            pub_history,
+            history_tracker,
+            options: self.root_options.clone(),
+            pi_prior,
+            pi_imp,
+            cand_q,
+            cand_se_crn,
+            cand_mask,
+            q_root,
+            chosen_idx: res.chosen_idx as i32,
+            greedy_idx: res.greedy_idx as i32,
+            was_searched: u8::from(res.searched),
+            was_override: u8::from(res.searched && res.chosen_idx != res.greedy_idx),
+            was_full_pcr: u8::from(was_full_pcr),
+            frame_kind,
+            turn_pp,
+            turn_idx,
+            seat,
+            map_id,
+            model_id,
+            game_id,
+            deal_seed,
+            decision_seq,
+            cur_appeal,
+            cur_cons,
+            cur_vp,
+            z_win_search: f32::NAN,
+            z_mgn_search: f32::NAN,
+            inc_aux_12: [0.0f32; 12],
+            inc_aux_valid: 0,
         }
     }
 
@@ -1792,6 +2831,16 @@ impl MacroSearch {
         w
     }
 
+    #[inline]
+    pub(crate) fn is_waiting_root_policy(&self) -> bool {
+        self.phase == MacroPhase::NeedRootPolicy
+    }
+
+    #[inline]
+    pub(crate) fn is_waiting_macro_sub_policy(&self) -> bool {
+        self.phase == MacroPhase::NeedMacroSubPolicy
+    }
+
     pub fn pending_kind(&self) -> Option<MacroBatchKind> {
         match self.phase {
             MacroPhase::NeedRootPolicy
@@ -1891,7 +2940,31 @@ impl MacroSearch {
         out_items: &mut Vec<(&'a GameState, &'a [ActionKey])>,
         out_targets: &mut Vec<(usize, usize)>,
         out_counts: &mut Vec<usize>,
+        out_hist: Option<&mut Vec<f32>>,
+        opp_fallback: &[f32; PUB_HISTORY_DIM],
+        cap: usize,
+    ) {
+        self.collect_pending_policy_with_hist_and_trackers(
+            slot_idx,
+            out_items,
+            out_targets,
+            out_counts,
+            out_hist,
+            None,
+            opp_fallback,
+            cap,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn collect_pending_policy_with_hist_and_trackers<'a>(
+        &'a self,
+        slot_idx: usize,
+        out_items: &mut Vec<(&'a GameState, &'a [ActionKey])>,
+        out_targets: &mut Vec<(usize, usize)>,
+        out_counts: &mut Vec<usize>,
         mut out_hist: Option<&mut Vec<f32>>,
+        mut out_trackers: Option<&mut Vec<Option<&'a PublicHistoryTracker>>>,
         opp_fallback: &[f32; PUB_HISTORY_DIM],
         cap: usize,
     ) {
@@ -1901,6 +2974,9 @@ impl MacroSearch {
                     out_items.push((&self.true_state, self.root_options.as_slice()));
                     out_targets.push((slot_idx, usize::MAX));
                     out_counts.push(self.root_options.len());
+                    if let Some(ref mut ot) = out_trackers {
+                        ot.push(self.root_history.as_ref());
+                    }
                     if let Some(ref mut oh) = out_hist {
                         if self.override_root_pub_history {
                             oh.extend_from_slice(&self.root_pub_history);
@@ -1919,6 +2995,9 @@ impl MacroSearch {
                         out_items.push((&pr.mid_state, pr.mid_opts.as_slice()));
                         out_targets.push((slot_idx, pi));
                         out_counts.push(pr.mid_opts.len());
+                        if let Some(ref mut ot) = out_trackers {
+                            ot.push(pr.mid_history.as_ref());
+                        }
                         if let Some(ref mut oh) = out_hist {
                             self.push_encoded_hist(&pr.mid_history, &pr.mid_state, opp_fallback, oh);
                         }
@@ -1934,6 +3013,9 @@ impl MacroSearch {
                         out_items.push((&br.state, br.opts.as_slice()));
                         out_targets.push((slot_idx, bi));
                         out_counts.push(br.opts.len());
+                        if let Some(ref mut ot) = out_trackers {
+                            ot.push(br.history.as_ref());
+                        }
                         if let Some(ref mut oh) = out_hist {
                             self.push_encoded_hist(&br.history, &br.state, opp_fallback, oh);
                         }
@@ -1949,6 +3031,9 @@ impl MacroSearch {
                         out_items.push((&nd.state, nd.opts.as_slice()));
                         out_targets.push((slot_idx, ni));
                         out_counts.push(nd.opts.len());
+                        if let Some(ref mut ot) = out_trackers {
+                            ot.push(nd.history.as_ref());
+                        }
                         if let Some(ref mut oh) = out_hist {
                             self.push_encoded_hist(&nd.history, &nd.state, opp_fallback, oh);
                         }
@@ -2012,7 +3097,35 @@ impl MacroSearch {
         out_items: &mut Vec<(&'a GameState, &'a [ActionKey])>,
         out_targets: &mut Vec<(usize, usize)>,
         out_counts: &mut Vec<usize>,
+        out_hist: Option<&mut Vec<f32>>,
+        opp_fallback: &[f32; PUB_HISTORY_DIM],
+        out_score_centers: &mut Vec<f32>,
+        cap: usize,
+    ) {
+        self.collect_pending_value_with_hist_and_trackers(
+            slot_idx,
+            empty_opts,
+            out_items,
+            out_targets,
+            out_counts,
+            out_hist,
+            None,
+            opp_fallback,
+            out_score_centers,
+            cap,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn collect_pending_value_with_hist_and_trackers<'a>(
+        &'a self,
+        slot_idx: usize,
+        empty_opts: &'a [ActionKey],
+        out_items: &mut Vec<(&'a GameState, &'a [ActionKey])>,
+        out_targets: &mut Vec<(usize, usize)>,
+        out_counts: &mut Vec<usize>,
         mut out_hist: Option<&mut Vec<f32>>,
+        mut out_trackers: Option<&mut Vec<Option<&'a PublicHistoryTracker>>>,
         opp_fallback: &[f32; PUB_HISTORY_DIM],
         out_score_centers: &mut Vec<f32>,
         cap: usize,
@@ -2026,6 +3139,9 @@ impl MacroSearch {
                     out_items.push((&rp.state, empty_opts));
                     out_targets.push((slot_idx, pi));
                     out_counts.push(0);
+                    if let Some(ref mut ot) = out_trackers {
+                        ot.push(self.root_history.as_ref());
+                    }
                     if let Some(ref mut oh) = out_hist {
                         self.push_encoded_hist(&self.root_history, &rp.state, opp_fallback, oh);
                     }
@@ -2044,6 +3160,9 @@ impl MacroSearch {
                     out_items.push((&nd.state, empty_opts));
                     out_targets.push((slot_idx, ni));
                     out_counts.push(0);
+                    if let Some(ref mut ot) = out_trackers {
+                        ot.push(nd.history.as_ref());
+                    }
                     if let Some(ref mut oh) = out_hist {
                         self.push_encoded_hist(&nd.history, &nd.state, opp_fallback, oh);
                     }
@@ -2065,6 +3184,9 @@ impl MacroSearch {
                 out_items.push((&br.state, empty_opts));
                 out_targets.push((slot_idx, bi));
                 out_counts.push(0);
+                if let Some(ref mut ot) = out_trackers {
+                    ot.push(br.history.as_ref());
+                }
                 if let Some(ref mut oh) = out_hist {
                     self.push_encoded_hist(&br.history, &br.state, opp_fallback, oh);
                 }
@@ -2364,6 +3486,14 @@ impl MacroSearch {
         let is_turn_root = matches!(frame, Some(Frame::Turn { .. }));
         let is_build = matches!(frame, Some(Frame::ActBuild { .. }));
         let is_major = frame.is_some_and(is_major_action_frame);
+        let is_discard_hand = matches!(frame, Some(Frame::DiscardHand { .. }));
+        let is_upgrade_root = matches!(
+            frame,
+            Some(Frame::Upgrade { .. } | Frame::UpgradeOrWorker { .. })
+        );
+        let is_discard_final = matches!(frame, Some(Frame::DiscardFinal { .. }));
+        let is_midgame_sub =
+            !is_open && !is_eg && !is_exact_pc && !is_turn_root && !is_upgrade_root && !is_discard_final;
         let is_force_upg = self.is_force_upgrade_root();
         let is_force_action_draft = self.cfg.v6_expand_all_action_draft
             && matches!(frame, Some(Frame::ActionDraft { .. }))
@@ -2417,16 +3547,34 @@ impl MacroSearch {
             0.995
         } else if is_eg || is_v6_beam || is_proj_race {
             self.cfg.endgame_skip_p1_thresh
+        } else if is_discard_hand && self.cfg.discard_skip_p1_thresh > 0.0 {
+            self.cfg.discard_skip_p1_thresh
         } else if self.cfg.v5_adaptive_windows && is_build && !is_pre_break {
             self.cfg.v5_build_skip_p1_thresh.min(self.cfg.skip_p1_thresh)
+        } else if is_midgame_sub && self.cfg.sub_skip_p1_thresh > 0.0 {
+            self.cfg.sub_skip_p1_thresh
         } else if is_turn_root && self.cfg.turn_skip_p1_thresh > 0.0 {
             self.cfg.turn_skip_p1_thresh
         } else {
             self.cfg.skip_p1_thresh
         };
 
+        let greedy_bkt = if is_build {
+            act_build_bucket(&self.root_options[greedy])
+        } else {
+            usize::MAX
+        };
+        let has_unselected_rare_build = is_build
+            && frame_ok
+            && skip_thresh > 0.0
+            && self.root_options.iter().any(|o| {
+                let bkt = act_build_bucket(o);
+                is_rare_special_build_bucket(bkt) && bkt != greedy_bkt
+            });
         let force_no_skip = is_force_upg || is_force_action_draft || is_setup_funnel;
-        if n_opts <= 1 || (!force_no_skip && (!frame_ok || p1 >= skip_thresh)) {
+        if n_opts <= 1
+            || (!force_no_skip && (!frame_ok || (p1 >= skip_thresh && !has_unselected_rare_build)))
+        {
             self.finish_greedy();
             return;
         }
@@ -2513,8 +3661,51 @@ impl MacroSearch {
                     all.truncate(2.min(n_opts));
                     filtered = all;
                 }
+                append_rare_special_build_top1(
+                    &self.root_options,
+                    &self.root_probs,
+                    None,
+                    &mut filtered,
+                );
                 filtered
             }
+        } else if self.cfg.semantic_sub_strat
+            && matches!(
+                frame,
+                Some(
+                    Frame::ActAnimals { .. }
+                        | Frame::ActAssociation { .. }
+                        | Frame::FreeBuild { .. }
+                )
+            )
+        {
+            let fr = frame.unwrap();
+            let strat = stratified_sub_candidates_prior_merged(
+                fr,
+                &self.root_options,
+                &self.root_probs,
+                2,
+                max_c,
+            );
+            let mut filtered: Vec<usize> = strat
+                .iter()
+                .copied()
+                .filter(|&i| self.root_probs[i] >= self.cfg.min_cand_prob)
+                .collect();
+            if filtered.len() < 2 {
+                if strat.len() >= 2 {
+                    filtered = strat.into_iter().take(2).collect();
+                } else {
+                    let mut all: Vec<usize> = (0..n_opts).collect();
+                    all.sort_by(|&a, &b| {
+                        self.root_probs[b]
+                            .total_cmp(&self.root_probs[a])
+                            .then_with(|| a.cmp(&b))
+                    });
+                    filtered = all.into_iter().take(2.min(n_opts)).collect();
+                }
+            }
+            filtered
         } else {
             let mut all: Vec<usize> = (0..n_opts).collect();
             all.sort_by(|&a, &b| {
@@ -2535,7 +3726,65 @@ impl MacroSearch {
         };
         if !cands.contains(&greedy) {
             cands.insert(0, greedy);
-            cands.truncate(max_c);
+            if is_build {
+                let mut reg_cnt = cands
+                    .iter()
+                    .filter(|&&ci| {
+                        !is_rare_special_build_bucket(act_build_bucket(&self.root_options[ci]))
+                    })
+                    .count();
+                while reg_cnt > max_c {
+                    if let Some(pos) = cands.iter().rposition(|&ci| {
+                        !is_rare_special_build_bucket(act_build_bucket(&self.root_options[ci]))
+                    }) {
+                        cands.remove(pos);
+                        reg_cnt -= 1;
+                    } else {
+                        break;
+                    }
+                }
+            } else {
+                cands.truncate(max_c);
+            }
+        }
+        // MacroSearch v7 Turbo: adaptive relative-ratio & cumulative-mass candidate pruning
+        // (strictly inert when both `cand_min_ratio <= 0.0` and `cand_cum_prob <= 0.0`, always keeps >= 2;
+        // preserves appended rare special-build buckets 10/11 when `is_build`).
+        if !force_no_skip
+            && cands.len() > 2
+            && (self.cfg.cand_min_ratio > 0.0 || self.cfg.cand_cum_prob > 0.0)
+        {
+            let min_p_rel = if self.cfg.cand_min_ratio > 0.0 {
+                p1 * self.cfg.cand_min_ratio
+            } else {
+                0.0
+            };
+            let cum_cap = self.cfg.cand_cum_prob;
+            let mut pruned: Vec<usize> = Vec::with_capacity(cands.len());
+            let mut cum_p = 0.0f32;
+            let mut cum_exceeded = false;
+            for (rank, &ci) in cands.iter().enumerate() {
+                let keep_rare = is_build
+                    && is_rare_special_build_bucket(act_build_bucket(&self.root_options[ci]));
+                if rank < 2 || keep_rare {
+                    pruned.push(ci);
+                    cum_p += self.root_probs[ci];
+                } else {
+                    if cum_exceeded || (cum_cap > 0.0 && cum_p >= cum_cap) {
+                        cum_exceeded = true;
+                        if !is_build {
+                            break;
+                        }
+                        continue;
+                    }
+                    if min_p_rel > 0.0 && self.root_probs[ci] < min_p_rel {
+                        continue;
+                    }
+                    pruned.push(ci);
+                    cum_p += self.root_probs[ci];
+                }
+            }
+            cands = pruned;
         }
         if cands.len() <= 1 {
             self.finish_greedy();
@@ -2575,15 +3824,28 @@ impl MacroSearch {
                 )
             }
         } else {
-            (
-                self.cfg.num_worlds.max(1),
-                self.cfg.horizon_turns.max(1),
-            )
+            let base_k = if is_midgame_sub && self.cfg.sub_num_worlds > 0 {
+                self.cfg.sub_num_worlds
+            } else {
+                self.cfg.num_worlds
+            };
+            let base_h = if is_midgame_sub && self.cfg.sub_horizon_turns > 0 {
+                self.cfg.sub_horizon_turns
+            } else {
+                self.cfg.horizon_turns
+            };
+            (base_k.max(1), base_h.max(1))
         };
 
         // Reset effective per-decision overrides to config defaults before applying window rules
         self.eff_expand_turn_macros = self.cfg.expand_turn_macros;
-        self.eff_opp_reply_cands = self.cfg.opp_reply_cands;
+        self.eff_opp_reply_cands = if is_eg && self.cfg.endgame_opp_reply_cands >= 0 {
+            self.cfg.endgame_opp_reply_cands as usize
+        } else if is_midgame_sub && self.cfg.sub_opp_reply_cands >= 0 {
+            self.cfg.sub_opp_reply_cands as usize
+        } else {
+            self.cfg.opp_reply_cands
+        };
         self.eff_opp_pikl_eta = self.cfg.opp_pikl_eta;
         self.eff_opp_sub_fork = self.cfg.opp_sub_fork;
         self.eff_me_next_cands = self.cfg.me_next_cands;
@@ -2714,9 +3976,53 @@ impl MacroSearch {
             self.s2_worlds_chosen = k_worlds as u64;
         }
 
+        // Upgraded MacroSearch v8: opt-in frame-aware low-ROI trim & per-player `T >= min_turn` late boost
+        // (100% inert when `macro_low_roi_worlds == 0` and `macro_late_boost_worlds == 0`).
+        let is_low_roi_frame = matches!(
+            frame,
+            Some(Frame::ActionDraft { .. } | Frame::DiscardFinal { .. })
+        );
+        if self.cfg.macro_low_roi_worlds > 0 && is_low_roi_frame {
+            let cap_w = self.cfg.macro_low_roi_worlds.max(8);
+            k_worlds = k_worlds.min(cap_w);
+            self.eff_verify_extra_worlds = self.eff_verify_extra_worlds.min(cap_w);
+            self.eff_verify_stage3_worlds = 0;
+        }
+        if self.cfg.macro_late_boost_worlds > 0
+            && self.cfg.macro_late_boost_min_turn > 0
+            && !is_open
+            && !is_eg
+            && !is_low_roi_frame
+        {
+            let turn_pp = self.true_state.players[self.actor as usize].turns_taken as i32;
+            let is_high_lev_late = matches!(
+                frame,
+                Some(
+                    Frame::Turn { .. }
+                        | Frame::ActBuild { .. }
+                        | Frame::Upgrade { .. }
+                        | Frame::UpgradeOrWorker { .. }
+                        | Frame::ActAnimals { .. }
+                        | Frame::ActAssociation { .. }
+                        | Frame::ActSponsors { .. }
+                        | Frame::ActCards { .. }
+                )
+            );
+            if turn_pp >= self.cfg.macro_late_boost_min_turn && is_high_lev_late {
+                k_worlds = k_worlds.saturating_add(self.cfg.macro_late_boost_worlds);
+            }
+        }
+
         self.total_worlds_target = k_worlds;
         self.worlds_spawned = 0;
         self.stage = 0;
+        self.screen_funnel_active = false;
+        self.screen_funnel_done = false;
+        self.main_h_turns = h_turns;
+        self.main_k_worlds = k_worlds;
+        self.main_eff_traj_turn = eff_traj_turn;
+        self.main_disable_eg_anchors = disable_eg_anchors;
+        self.main_eff_opp_reply_cands = self.eff_opp_reply_cands;
 
         let is_turn = matches!(frame, Some(Frame::Turn { .. }));
         if is_turn && self.eff_expand_turn_macros >= 2 {
@@ -2734,10 +4040,12 @@ impl MacroSearch {
                     && engine::to_move(&probe) == self.actor
                     && probe.deck.len() == orig_deck_len
                     && probe.final_deck.len() == orig_fdeck_len
-                    && probe
-                        .stack
-                        .last()
-                        .is_some_and(is_deterministic_macro_subframe);
+                    && probe.stack.last().is_some_and(|f| {
+                        is_deterministic_macro_subframe(f)
+                            || (self.cfg.semantic_sub_strat
+                                && matches!(f, Frame::ActCards { .. })
+                                && probe.break_by == self.true_state.break_by)
+                    });
                 if safe_det {
                     probes.push(PendingSubProbe {
                         root_idx: ci,
@@ -2789,7 +4097,18 @@ impl MacroSearch {
         let max_b = self.eff_expand_turn_macros;
         let sub_skip = if max_b >= 4 { 0.94 } else { 0.90 };
         let sub_min_p = if max_b >= 4 { 0.03 } else { 0.05 };
-        if sub_p[best_sub] >= sub_skip {
+        let is_build = matches!(pr.mid_state.stack.last(), Some(Frame::ActBuild { .. }));
+        let best_sub_bkt = if is_build && best_sub < pr.mid_opts.len() {
+            act_build_bucket(&pr.mid_opts[best_sub])
+        } else {
+            usize::MAX
+        };
+        let has_unselected_rare_special = is_build
+            && pr.mid_opts.iter().any(|o| {
+                let bkt = act_build_bucket(o);
+                is_rare_special_build_bucket(bkt) && bkt != best_sub_bkt
+            });
+        if sub_p[best_sub] >= sub_skip && !has_unselected_rare_special {
             self.macro_cands.push(MacroCand {
                 root_idx: root_ci,
                 sub_opt: None,
@@ -2797,25 +4116,49 @@ impl MacroSearch {
             });
             return;
         }
-        let is_build = matches!(pr.mid_state.stack.last(), Some(Frame::ActBuild { .. }));
         let chosen_subs: Vec<usize> = if is_build {
-            let per_bucket = self.cfg.build_per_bucket.max(1);
-            let strat_cap = if per_bucket > 1 {
-                pr.mid_opts.len()
+            let mut flt: Vec<usize> = if sub_p[best_sub] >= sub_skip {
+                vec![best_sub]
             } else {
-                max_b
+                let per_bucket = self.cfg.build_per_bucket.max(1);
+                let strat_cap = if per_bucket > 1 {
+                    pr.mid_opts.len()
+                } else {
+                    max_b
+                };
+                let strat = stratified_build_candidates_prior_merged(
+                    &pr.mid_opts,
+                    &sub_p,
+                    per_bucket,
+                    strat_cap,
+                );
+                let mut f: Vec<usize> = strat
+                    .into_iter()
+                    .filter(|&i| sub_p[i] >= sub_min_p)
+                    .take(max_b)
+                    .collect();
+                if f.is_empty() {
+                    f.push(best_sub);
+                }
+                f
             };
-            let strat = stratified_build_candidates_prior_merged(
-                &pr.mid_opts,
-                &sub_p,
-                per_bucket,
-                strat_cap,
-            );
-            let mut flt: Vec<usize> = strat
-                .into_iter()
-                .filter(|&i| sub_p[i] >= sub_min_p)
-                .take(max_b)
-                .collect();
+            append_rare_special_build_top1(&pr.mid_opts, &sub_p, None, &mut flt);
+            flt
+        } else if self.cfg.semantic_sub_strat {
+            let mut flt: Vec<usize> = if let Some(mid_frame) = pr.mid_state.stack.last() {
+                stratified_sub_candidates_prior_merged(mid_frame, &pr.mid_opts, &sub_p, 1, max_b)
+                    .into_iter()
+                    .filter(|&i| sub_p[i] >= sub_min_p)
+                    .collect()
+            } else {
+                let mut order: Vec<usize> = (0..sub_p.len()).collect();
+                order.sort_by(|&a, &b| sub_p[b].total_cmp(&sub_p[a]).then_with(|| a.cmp(&b)));
+                order
+                    .into_iter()
+                    .take(max_b)
+                    .filter(|&i| sub_p[i] >= sub_min_p)
+                    .collect()
+            };
             if flt.is_empty() {
                 flt.push(best_sub);
             }
@@ -2864,17 +4207,55 @@ impl MacroSearch {
         self.next_world_id = 0;
         self.race_pool.clear();
         self.race_rounds = 0;
+        // MacroSearch v7 Turbo Multi-Fidelity Stage-0 Screening Funnel:
+        // when `screen_horizon_turns` is strictly shorter than `main_h_turns`, screen all `m`
+        // macro candidates at `screen_horizon_turns` (1-ply, zero anchors) on `screen_worlds` first,
+        // then early-stop or reset accumulators & promote top-`screen_top_k` to full `main_h_turns`.
+        let use_screen = !self.exact_post_crossing
+            && !self.v6_setup_funnel_active
+            && !self.v6_endgame_beam_used
+            && !self.is_force_upgrade_root()
+            && self.cfg.screen_horizon_turns > 0
+            && self.cfg.screen_worlds > 0
+            && self.cfg.screen_horizon_turns < self.main_h_turns
+            && m >= 2
+            && m > self.cfg.screen_top_k.max(2);
+        if use_screen {
+            self.screen_funnel_active = true;
+            self.screen_funnel_done = false;
+            self.target_turns = self.root_turns + self.cfg.screen_horizon_turns;
+            self.anchor1_turns = 0;
+            self.anchor2_turns = 0;
+            self.eff_opp_reply_cands = 0;
+            let k_screen = self.cfg.screen_worlds.max(1);
+            self.total_worlds_target = k_screen;
+            let active_positions: Vec<usize> = (0..m).collect();
+            self.spawn_world_batch(k_screen, &active_positions, det_rng, data);
+            return;
+        }
+        self.macro_pac_active_cands.clear();
+        self.macro_stage2_remaining = 0;
+        self.macro_stage3_remaining = 0;
+        self.macro_pac_early_stopped = false;
+        self.macro_selective_3ply_done = false;
+        self.macro_selective_3ply_triggered = false;
         let k_worlds = self.total_worlds_target;
-        let first_k = if self.eff_halving_first_worlds > 0
+        let has_halving = self.eff_halving_first_worlds > 0
             && self.eff_halving_first_worlds < k_worlds
-            && m > 2
-        {
-            self.eff_halving_first_worlds
-        } else {
-            k_worlds
-        };
+            && m > 2;
         let active_positions: Vec<usize> = (0..m).collect();
-        self.spawn_world_batch(first_k, &active_positions, det_rng, data);
+        if has_halving {
+            let first_k = self.eff_halving_first_worlds;
+            self.spawn_world_batch(first_k, &active_positions, det_rng, data);
+        } else if self.cfg.macro_pac_t_stop > 0.0 && !self.v6_setup_funnel_active {
+            let k_min = self.cfg.macro_pac_min_worlds.max(8);
+            let first_k = k_min.min(k_worlds);
+            self.stage = 1;
+            self.macro_pac_active_cands = active_positions.clone();
+            self.spawn_world_batch(first_k, &active_positions, det_rng, data);
+        } else {
+            self.spawn_world_batch(k_worlds, &active_positions, det_rng, data);
+        }
     }
 
     fn spawn_world_batch(
@@ -2898,11 +4279,21 @@ impl MacroSearch {
                 let mut st = base.clone();
                 let mut br_hist = self.root_history.clone();
                 step_with_opt_hist(&mut st, &self.root_options[mc.root_idx], &mut br_hist, data);
-                let mut opts = advance_forced_with_opt_hist(&mut st, &mut br_hist, data);
+                let mut opts = advance_rollout_forced(
+                    &mut st,
+                    &mut br_hist,
+                    data,
+                    self.cfg.rollout_skip_trivial_frames,
+                );
                 if let Some(ref sub_opt) = mc.sub_opt {
                     if !st.over && !opts.is_empty() {
                         step_with_opt_hist(&mut st, sub_opt, &mut br_hist, data);
-                        opts = advance_forced_with_opt_hist(&mut st, &mut br_hist, data);
+                        opts = advance_rollout_forced(
+                            &mut st,
+                            &mut br_hist,
+                            data,
+                            self.cfg.rollout_skip_trivial_frames,
+                        );
                     }
                 }
                 let is_term = st.over || opts.is_empty();
@@ -3269,9 +4660,10 @@ impl MacroSearch {
             !self.exact_post_crossing && self.root_rem_breaks_hat.unwrap_or(1.0) >= 0.5;
         let ba_max = self.cfg.v5_break_align_max_extra_steps;
         let ba_thresh = self.cfg.v5_break_align_thresh;
+        let skip_triv = self.cfg.rollout_skip_trivial_frames;
         let (is_over, tv, term_turns, a1, a2, aligned_ext) = {
             let br = &mut self.branches[branch_idx];
-            let next_opts = advance_forced_with_opt_hist(&mut br.state, &mut br.history, data);
+            let next_opts = advance_rollout_forced(&mut br.state, &mut br.history, data, skip_triv);
             let mut ext = 0u32;
             if br.state.over || next_opts.is_empty() {
                 br.opts.clear();
@@ -3340,7 +4732,12 @@ impl MacroSearch {
     }
 
     fn advance_after_step(&mut self, br: &mut RolloutBranch, data: &GameData) {
-        let next_opts = advance_forced_with_opt_hist(&mut br.state, &mut br.history, data);
+        let next_opts = advance_rollout_forced(
+            &mut br.state,
+            &mut br.history,
+            data,
+            self.cfg.rollout_skip_trivial_frames,
+        );
         let allow_break_align =
             !self.exact_post_crossing && self.root_rem_breaks_hat.unwrap_or(1.0) >= 0.5;
         if br.state.over || next_opts.is_empty() {
@@ -3952,6 +5349,10 @@ impl MacroSearch {
     }
 
     fn paired_crn_t(&self, a: usize, b: usize) -> f32 {
+        self.paired_crn_t_eps(a, b, 0.0)
+    }
+
+    fn paired_crn_t_eps(&self, a: usize, b: usize, eps: f32) -> f32 {
         let wa = &self.cand_world_ids[a];
         let wb = &self.cand_world_ids[b];
         let sa = &self.cand_world_scores[a];
@@ -3991,15 +5392,115 @@ impl MacroSearch {
             }
         }
         let se = ((var_sum / ((n - 1) as f64)) / (n as f64)).sqrt();
+        let adj_mean = mean + eps.max(0.0) as f64;
         if se <= 1e-9 {
-            if mean > 0.0 {
+            if adj_mean > 0.0 {
                 1e6
             } else {
                 -1e6
             }
         } else {
-            (mean / se) as f32
+            (adj_mean / se) as f32
         }
+    }
+
+    /// Strictly dimensionless, scale-invariant paired-CRN Student-t statistic over matched worlds:
+    /// `d_w = Q_w(a) - Q_w(b)` (ZERO `prior_diff`, ZERO `race_eps`!).
+    /// Invariant under `Q -> c * Q` for every `c > 0`.
+    fn paired_crn_t_dimensionless(&self, a: usize, b: usize) -> (f32, usize) {
+        let wa = &self.cand_world_ids[a];
+        let wb = &self.cand_world_ids[b];
+        let sa = &self.cand_world_scores[a];
+        let sb = &self.cand_world_scores[b];
+        let (mut ia, mut ib) = (0usize, 0usize);
+        let mut n = 0usize;
+        let mut sum = 0.0f64;
+        while ia < wa.len() && ib < wb.len() {
+            match wa[ia].cmp(&wb[ib]) {
+                std::cmp::Ordering::Equal => {
+                    sum += (sa[ia] - sb[ib]) as f64;
+                    n += 1;
+                    ia += 1;
+                    ib += 1;
+                }
+                std::cmp::Ordering::Less => ia += 1,
+                std::cmp::Ordering::Greater => ib += 1,
+            }
+        }
+        if n < 2 {
+            return (0.0, n);
+        }
+        let mean = sum / (n as f64);
+        let (mut ia, mut ib) = (0usize, 0usize);
+        let mut var_sum = 0.0f64;
+        while ia < wa.len() && ib < wb.len() {
+            match wa[ia].cmp(&wb[ib]) {
+                std::cmp::Ordering::Equal => {
+                    let d = (sa[ia] - sb[ib]) as f64 - mean;
+                    var_sum += d * d;
+                    ia += 1;
+                    ib += 1;
+                }
+                std::cmp::Ordering::Less => ia += 1,
+                std::cmp::Ordering::Greater => ib += 1,
+            }
+        }
+        let se = ((var_sum / ((n - 1) as f64)) / (n as f64)).sqrt();
+        let scale_eps = 1e-9 * mean.abs();
+        if se <= scale_eps {
+            if mean > 0.0 {
+                (1e6, n)
+            } else if mean < 0.0 {
+                (-1e6, n)
+            } else {
+                (0.0, n)
+            }
+        } else {
+            ((mean / se) as f32, n)
+        }
+    }
+
+    /// Dimensionless Paired-CRN PAC early-stop check (`K_min >= 8` hard floor, `eps = 0`).
+    fn macro_pac_is_decided(&self, active: &[usize]) -> bool {
+        if self.cfg.macro_pac_t_stop <= 0.0 || active.is_empty() {
+            return false;
+        }
+        let k_min = self.cfg.macro_pac_min_worlds.max(8);
+        if active.len() < 2 {
+            return self.cand_cnts[active[0]] >= (k_min as u32);
+        }
+        let pure_q = |pos: usize| -> f32 {
+            self.cand_sums[pos] / (self.cand_cnts[pos].max(1) as f32)
+        };
+        let mut by_q: Vec<usize> = active.to_vec();
+        by_q.sort_by(|&a, &b| pure_q(b).total_cmp(&pure_q(a)).then_with(|| a.cmp(&b)));
+        let best_q = by_q[0];
+        let best_sc = active
+            .iter()
+            .copied()
+            .max_by(|&a, &b| {
+                self.cand_score_at(a)
+                    .total_cmp(&self.cand_score_at(b))
+                    .then_with(|| b.cmp(&a))
+            })
+            .unwrap_or(best_q);
+        let top_root = self.macro_cands[best_q].root_idx;
+        if self.macro_cands[best_sc].root_idx != top_root {
+            return false;
+        }
+        if self.cand_cnts[best_q] < (k_min as u32) {
+            return false;
+        }
+        for &rival in by_q.iter().skip(1) {
+            if self.macro_cands[rival].root_idx == top_root {
+                continue;
+            }
+            let (t_pure, n_pair) = self.paired_crn_t_dimensionless(best_q, rival);
+            if n_pair < k_min || t_pure < self.cfg.macro_pac_t_stop {
+                return false;
+            }
+        }
+        true
     }
 
     fn transition_phase(&mut self, det_rng: &mut GameRng, data: &GameData) {
@@ -4107,6 +5608,92 @@ impl MacroSearch {
         }
         self.branches.clear();
 
+        // MacroSearch v7 Turbo Multi-Fidelity Stage-0 Screening Funnel:
+        // Either early-stop when Stage-0 paired-CRN `t >= screen_t_stop`, OR reset accumulators
+        // cleanly and promote top-`screen_top_k` distinct-root finalists to full horizon `main_h_turns`!
+        if self.timed_out_stage == 0 && self.screen_funnel_active && !self.screen_funnel_done {
+            self.screen_funnel_done = true;
+            if self.budget_exceeded() {
+                self.timed_out_stage = 1;
+                self.finalize_now();
+                return;
+            }
+            let mut order: Vec<usize> = (0..self.macro_cands.len()).collect();
+            order.sort_by(|&a, &b| {
+                self.cand_score_at(b)
+                    .total_cmp(&self.cand_score_at(a))
+                    .then_with(|| a.cmp(&b))
+            });
+            let mut distinct: Vec<usize> = Vec::with_capacity(order.len());
+            let mut seen_roots: Vec<usize> = Vec::with_capacity(order.len());
+            for &idx in &order {
+                let r = self.macro_cands[idx].root_idx;
+                if !seen_roots.contains(&r) {
+                    seen_roots.push(r);
+                    distinct.push(idx);
+                }
+            }
+            if distinct.len() < 2 {
+                self.finalize_now();
+                return;
+            }
+            let allow_screen_early = self.main_h_turns < 50
+                && !self
+                    .true_state
+                    .stack
+                    .last()
+                    .is_some_and(is_opening_frame);
+            if allow_screen_early
+                && self.cfg.screen_t_stop > 0.0
+                && self.paired_crn_t(distinct[0], distinct[1]) >= self.cfg.screen_t_stop
+            {
+                self.finalize_now();
+                return;
+            }
+            let k_top = self.cfg.screen_top_k.max(2).min(distinct.len());
+            let finalists: Vec<usize> = distinct.into_iter().take(k_top).collect();
+            // Strictly reset Stage-0 short-horizon accumulators (NEVER mix short-H and main-H scores!)
+            let m = self.macro_cands.len();
+            self.cand_sums = vec![0.0f32; m];
+            self.cand_cnts = vec![0u32; m];
+            for v in &mut self.cand_world_scores {
+                v.clear();
+            }
+            for v in &mut self.cand_world_ids {
+                v.clear();
+            }
+            let h_main = self.main_h_turns.max(1);
+            let eff_tt = self.main_eff_traj_turn;
+            let dis_eg = self.main_disable_eg_anchors;
+            self.target_turns = self.root_turns + h_main;
+            self.anchor1_turns = if !dis_eg
+                && eff_tt > 0
+                && self.eff_traj_val_weight > 0.0
+                && eff_tt < h_main
+            {
+                self.root_turns + eff_tt
+            } else {
+                0
+            };
+            self.anchor2_turns = if !dis_eg
+                && self.cfg.traj_val_turn2 > 0
+                && self.eff_traj_val_weight2 > 0.0
+                && self.cfg.traj_val_turn2 < h_main
+                && self.cfg.traj_val_turn2 > eff_tt
+            {
+                self.root_turns + self.cfg.traj_val_turn2
+            } else {
+                0
+            };
+            self.eff_opp_reply_cands = self.main_eff_opp_reply_cands;
+            let w_main = self.main_k_worlds.max(1);
+            self.stage = 1;
+            self.total_worlds_target = w_main;
+            self.worlds_spawned = 0;
+            self.spawn_world_batch(w_main, &finalists, det_rng, data);
+            return;
+        }
+
         // M1.1 SetupKeep 2-Stage CRN Funnel: promote Top-stage2_cands from short H1 to deep H2!
         if self.timed_out_stage == 0
             && self.v6_setup_funnel_active
@@ -4194,33 +5781,216 @@ impl MacroSearch {
                     .total_cmp(&self.cand_score_at(a))
                     .then_with(|| a.cmp(&b))
             });
-            if self.is_force_upgrade_root() {
-                self.spawn_world_batch(rem_k, &order, det_rng, data);
-                return;
-            }
-            let keep = self
-                .macro_cands
-                .len()
-                .div_ceil(2)
-                .max(2)
-                .min(self.macro_cands.len());
-            let mut kept_order: Vec<usize> = Vec::with_capacity(keep);
-            let mut seen_roots: Vec<usize> = Vec::with_capacity(keep);
-            for &idx in &order {
-                let r = self.macro_cands[idx].root_idx;
-                if !seen_roots.contains(&r) {
-                    seen_roots.push(r);
-                    kept_order.push(idx);
-                    if kept_order.len() >= keep {
-                        break;
+            let kept_order: Vec<usize> = if self.is_force_upgrade_root() {
+                order
+            } else {
+                let keep = self
+                    .macro_cands
+                    .len()
+                    .div_ceil(2)
+                    .max(2)
+                    .min(self.macro_cands.len());
+                let mut ko: Vec<usize> = Vec::with_capacity(keep);
+                let mut seen_roots: Vec<usize> = Vec::with_capacity(keep);
+                for &idx in &order {
+                    let r = self.macro_cands[idx].root_idx;
+                    if !seen_roots.contains(&r) {
+                        seen_roots.push(r);
+                        ko.push(idx);
+                        if ko.len() >= keep {
+                            break;
+                        }
                     }
                 }
+                if ko.len() < 2 {
+                    ko = order.into_iter().take(keep).collect();
+                }
+                ko
+            };
+            if self.cfg.macro_pac_t_stop > 0.0 {
+                self.macro_pac_active_cands = kept_order.clone();
+                if self.macro_pac_is_decided(&self.macro_pac_active_cands) {
+                    self.macro_pac_early_stopped = true;
+                    self.finalize_now();
+                    return;
+                }
+                let k_min = self.cfg.macro_pac_min_worlds.max(8);
+                let batch_w = self.cfg.macro_pac_batch_worlds.max(1);
+                let chunk = if self.worlds_spawned < k_min {
+                    (k_min - self.worlds_spawned).min(rem_k)
+                } else {
+                    batch_w.min(rem_k)
+                };
+                self.spawn_world_batch(chunk, &kept_order, det_rng, data);
+            } else {
+                self.spawn_world_batch(rem_k, &kept_order, det_rng, data);
             }
-            if kept_order.len() < 2 {
-                kept_order = order.into_iter().take(keep).collect();
-            }
-            self.spawn_world_batch(rem_k, &kept_order, det_rng, data);
             return;
+            }
+        }
+
+        // Upgraded MacroSearch v8: Stage-1 mini-batched PAC continuation
+        if self.timed_out_stage == 0
+            && self.cfg.macro_pac_t_stop > 0.0
+            && self.stage == 1
+            && self.worlds_spawned < self.total_worlds_target
+        {
+            if self.macro_pac_is_decided(&self.macro_pac_active_cands) {
+                self.macro_pac_early_stopped = true;
+                self.finalize_now();
+                return;
+            }
+            if self.budget_exceeded() {
+                self.timed_out_stage = 1;
+            } else {
+                let rem_k = self.total_worlds_target - self.worlds_spawned;
+                let batch_w = self.cfg.macro_pac_batch_worlds.max(1);
+                let chunk = batch_w.min(rem_k);
+                let active_c = self.macro_pac_active_cands.clone();
+                self.spawn_world_batch(chunk, &active_c, det_rng, data);
+                return;
+            }
+        }
+
+        // Upgraded MacroSearch v8: Stage-2 mini-batched PAC continuation
+        if self.timed_out_stage == 0 && self.stage == 2 && self.macro_stage2_remaining > 0 {
+            if self.cfg.macro_pac_t_stop > 0.0
+                && self.macro_pac_is_decided(&self.macro_pac_active_cands)
+            {
+                self.macro_pac_early_stopped = true;
+                self.macro_stage2_remaining = 0;
+                self.finalize_now();
+                return;
+            }
+            if self.budget_exceeded() {
+                self.timed_out_stage = 2;
+                self.macro_stage2_remaining = 0;
+            } else {
+                let batch_w = self.cfg.macro_pac_batch_worlds.max(1);
+                let chunk = batch_w.min(self.macro_stage2_remaining);
+                self.macro_stage2_remaining -= chunk;
+                let active_c = self.macro_pac_active_cands.clone();
+                self.spawn_world_batch(chunk, &active_c, det_rng, data);
+                return;
+            }
+        }
+
+        // Upgraded MacroSearch v8: Stage-3 mini-batched PAC continuation
+        if self.timed_out_stage == 0 && self.stage == 3 && self.macro_stage3_remaining > 0 {
+            if self.cfg.macro_pac_t_stop > 0.0
+                && self.macro_pac_is_decided(&self.macro_pac_active_cands)
+            {
+                self.macro_pac_early_stopped = true;
+                self.macro_stage3_remaining = 0;
+                self.finalize_now();
+                return;
+            }
+            if self.budget_exceeded() {
+                self.timed_out_stage = 3;
+                self.macro_stage3_remaining = 0;
+            } else {
+                let batch_w = self.cfg.macro_pac_batch_worlds.max(1);
+                let chunk = batch_w.min(self.macro_stage3_remaining);
+                self.macro_stage3_remaining -= chunk;
+                let active_c = self.macro_pac_active_cands.clone();
+                self.spawn_world_batch(chunk, &active_c, det_rng, data);
+                return;
+            }
+        }
+
+        // Upgraded MacroSearch v8: Post-Stage-1 PAC stop check (skips Stage-2/3 & Selective 3-Ply if decisive!)
+        if self.timed_out_stage == 0
+            && self.cfg.macro_pac_t_stop > 0.0
+            && self.stage < 2
+            && !self.macro_pac_active_cands.is_empty()
+            && (self.eff_verify_extra_worlds > 0
+                || self.eff_verify_stage3_worlds > 0
+                || self.cfg.macro_selective_3ply_me_cands >= 2)
+            && self.macro_pac_is_decided(&self.macro_pac_active_cands)
+        {
+            self.macro_pac_early_stopped = true;
+            self.finalize_now();
+            return;
+        }
+
+        // Upgraded MacroSearch v8: Dimensionless Selective 3-Ply (`T >= min_turn`, `Turn|ActBuild|Endgame`,
+        // `|t_pure(best, runner)| < z_close`, strictly resetting Stage-1 accumulators before 3-ply worlds!)
+        if self.timed_out_stage == 0
+            && self.cfg.macro_selective_3ply_me_cands >= 2
+            && !self.macro_selective_3ply_done
+            && self.stage < 2
+            && self.true_state.n_players() == 2
+            && self.cfg.macro_selective_3ply_worlds > 0
+            && self.eff_me_next_cands < self.cfg.macro_selective_3ply_me_cands
+            && !self.v6_endgame_beam_used
+        {
+            let turn_pp = self.true_state.players[self.actor as usize].turns_taken as i32;
+            let is_eg_now = macro_is_endgame(&self.true_state, self.cfg.endgame_vp_thresh)
+                || self.dynamic_endgame_triggered;
+            let frame_ok = is_eg_now
+                || matches!(
+                    self.true_state.stack.last(),
+                    Some(Frame::Turn { .. } | Frame::ActBuild { .. })
+                );
+            if turn_pp >= self.cfg.macro_selective_3ply_min_turn && frame_ok {
+                self.macro_selective_3ply_done = true;
+                let max_cnt = self.cand_cnts.iter().copied().max().unwrap_or(0);
+                let mut active: Vec<usize> = (0..self.macro_cands.len())
+                    .filter(|&i| self.cand_cnts[i] == max_cnt)
+                    .collect();
+                active.sort_by(|&a, &b| {
+                    self.cand_score_at(b)
+                        .total_cmp(&self.cand_score_at(a))
+                        .then_with(|| a.cmp(&b))
+                });
+                let mut distinct: Vec<usize> = Vec::with_capacity(active.len());
+                let mut seen_roots: Vec<usize> = Vec::with_capacity(active.len());
+                for idx in active {
+                    let r = self.macro_cands[idx].root_idx;
+                    if !seen_roots.contains(&r) {
+                        seen_roots.push(r);
+                        distinct.push(idx);
+                    }
+                }
+                if distinct.len() >= 2 {
+                    let best = distinct[0];
+                    let runner = distinct[1];
+                    let (t_pure, n_pair) = self.paired_crn_t_dimensionless(best, runner);
+                    if n_pair >= 2 && t_pure.abs() < self.cfg.macro_selective_3ply_z {
+                        if self.budget_exceeded() {
+                            self.timed_out_stage = 2;
+                        } else {
+                            // Strictly reset Stage-1 accumulators so 2-ply and 3-ply scores NEVER mix!
+                            let m = self.macro_cands.len();
+                            self.cand_sums = vec![0.0f32; m];
+                            self.cand_cnts = vec![0u32; m];
+                            for v in &mut self.cand_world_scores {
+                                v.clear();
+                            }
+                            for v in &mut self.cand_world_ids {
+                                v.clear();
+                            }
+                            self.eff_opp_reply_cands = self.eff_opp_reply_cands.max(2);
+                            self.eff_me_next_cands = self.cfg.macro_selective_3ply_me_cands;
+                            self.macro_selective_3ply_triggered = true;
+                            self.verified = true;
+                            self.stage = 2;
+                            let finalists = vec![best, runner];
+                            let w3 = self.cfg.macro_selective_3ply_worlds;
+                            if self.cfg.macro_pac_t_stop > 0.0 {
+                                let k_min = self.cfg.macro_pac_min_worlds.max(8);
+                                let first_3ply = k_min.min(w3);
+                                self.macro_pac_active_cands = finalists.clone();
+                                self.macro_stage2_remaining = w3.saturating_sub(first_3ply);
+                                self.spawn_world_batch(first_3ply, &finalists, det_rng, data);
+                            } else {
+                                self.macro_stage2_remaining = 0;
+                                self.spawn_world_batch(w3, &finalists, det_rng, data);
+                            }
+                            return;
+                        }
+                    }
+                }
             }
         }
 
@@ -4345,7 +6115,7 @@ impl MacroSearch {
                         .iter()
                         .skip(1)
                         .copied()
-                        .map(|i| (i, self.paired_crn_t(best, i)))
+                        .map(|i| (i, self.paired_crn_t_eps(best, i, self.cfg.race_eps)))
                         .filter(|&(_, t)| t < self.cfg.race_t_stop)
                         .collect();
                     rivals.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
@@ -4378,7 +6148,7 @@ impl MacroSearch {
                     .iter()
                     .copied()
                     .filter(|&i| i != leader)
-                    .map(|i| (i, self.paired_crn_t(leader, i)))
+                    .map(|i| (i, self.paired_crn_t_eps(leader, i, self.cfg.race_eps)))
                     .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
                     .unwrap();
                 let max_w = (self.cfg.race_max_worlds as u32).max(1);
@@ -4417,12 +6187,20 @@ impl MacroSearch {
                     let top_k = self.cfg.verify_top_k.max(2);
 
                     let finalists: Vec<usize> = if self.cfg.verify_t_thresh > 0.0 {
+                        let use_dimless = self.cfg.macro_pac_t_stop > 0.0;
                         let mut rivals: Vec<(usize, f32)> = active
                             .iter()
                             .skip(1)
                             .copied()
                             .filter(|&i| self.macro_cands[i].root_idx != top_root)
-                            .map(|i| (i, self.paired_crn_t(best, i)))
+                            .map(|i| {
+                                let t_val = if use_dimless {
+                                    self.paired_crn_t_dimensionless(best, i).0
+                                } else {
+                                    self.paired_crn_t(best, i)
+                                };
+                                (i, t_val)
+                            })
                             .filter(|&(_, t)| t < self.cfg.verify_t_thresh)
                             .collect();
                         rivals.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
@@ -4487,7 +6265,15 @@ impl MacroSearch {
                             self.stage = 2;
                             self.verified = true;
                             let extra_k = self.eff_verify_extra_worlds;
-                            self.spawn_world_batch(extra_k, &finalists, det_rng, data);
+                            if self.cfg.macro_pac_t_stop > 0.0 {
+                                let batch_w = self.cfg.macro_pac_batch_worlds.max(1);
+                                let first_k = batch_w.min(extra_k);
+                                self.macro_pac_active_cands = finalists.clone();
+                                self.macro_stage2_remaining = extra_k.saturating_sub(first_k);
+                                self.spawn_world_batch(first_k, &finalists, det_rng, data);
+                            } else {
+                                self.spawn_world_batch(extra_k, &finalists, det_rng, data);
+                            }
                             return;
                         }
                     }
@@ -4517,13 +6303,27 @@ impl MacroSearch {
                         .skip(1)
                         .find(|&&i| self.macro_cands[i].root_idx != top_root)
                     {
-                        if self.paired_crn_t(best, runner_up) < self.cfg.verify_stage3_t_thresh {
+                        let t_s3 = if self.cfg.macro_pac_t_stop > 0.0 {
+                            self.paired_crn_t_dimensionless(best, runner_up).0
+                        } else {
+                            self.paired_crn_t(best, runner_up)
+                        };
+                        if t_s3 < self.cfg.verify_stage3_t_thresh {
                             if self.budget_exceeded() {
                                 self.timed_out_stage = 3;
                             } else {
                                 self.stage = 3;
                                 let extra3 = self.eff_verify_stage3_worlds;
-                                self.spawn_world_batch(extra3, &[best, runner_up], det_rng, data);
+                                let pair = [best, runner_up];
+                                if self.cfg.macro_pac_t_stop > 0.0 {
+                                    let batch_w = self.cfg.macro_pac_batch_worlds.max(1);
+                                    let first_k = batch_w.min(extra3);
+                                    self.macro_pac_active_cands = pair.to_vec();
+                                    self.macro_stage3_remaining = extra3.saturating_sub(first_k);
+                                    self.spawn_world_batch(first_k, &pair, det_rng, data);
+                                } else {
+                                    self.spawn_world_batch(extra3, &pair, det_rng, data);
+                                }
                                 return;
                             }
                         }
@@ -4593,6 +6393,8 @@ impl MacroSearch {
             v6_endgame_beam_nodes: self.v6_endgame_beam_nodes,
             v6_endgame_beam_terminals: self.v6_endgame_beam_terminals,
             v6_cond_deepen_triggers: u64::from(self.v6_cond_deepen_triggered),
+            macro_pac_early_stops: u64::from(self.macro_pac_early_stopped),
+            macro_selective_3ply_triggers: u64::from(self.macro_selective_3ply_triggered),
         });
         self.phase = MacroPhase::Done;
     }
@@ -4653,6 +6455,8 @@ impl MacroSearch {
             v6_endgame_beam_nodes: 0,
             v6_endgame_beam_terminals: 0,
             v6_cond_deepen_triggers: 0,
+            macro_pac_early_stops: 0,
+            macro_selective_3ply_triggers: 0,
         });
         self.phase = MacroPhase::Done;
     }
@@ -4669,6 +6473,7 @@ pub enum UnifiedAgentSpec {
         v18_housing: bool,
         max_seats: usize,
         enc_v20: bool,
+        enc_v21: bool,
         collect_history: bool,
     },
     Gumbel {
@@ -4682,6 +6487,7 @@ pub enum UnifiedAgentSpec {
         v18_housing: bool,
         max_seats: usize,
         enc_v20: bool,
+        enc_v21: bool,
         collect_history: bool,
     },
     Macro(MacroConfig),
@@ -4691,27 +6497,45 @@ impl UnifiedAgentSpec {
     #[inline]
     pub fn v18_housing(&self) -> bool {
         match *self {
-            Self::Greedy { v18_housing, enc_v20, .. } => v18_housing || enc_v20,
-            Self::Gumbel { v18_housing, enc_v20, .. } => v18_housing || enc_v20,
-            Self::Macro(c) => c.v18_housing || c.enc_v20,
+            Self::Greedy { v18_housing, enc_v20, enc_v21, .. } => v18_housing || enc_v20 || enc_v21,
+            Self::Gumbel { v18_housing, enc_v20, enc_v21, .. } => v18_housing || enc_v20 || enc_v21,
+            Self::Macro(c) => c.v18_housing || c.enc_v20 || c.enc_v21,
         }
     }
 
     #[inline]
     pub fn enc_v20(&self) -> bool {
         match *self {
-            Self::Greedy { enc_v20, .. } => enc_v20,
-            Self::Gumbel { enc_v20, .. } => enc_v20,
-            Self::Macro(c) => c.enc_v20,
+            Self::Greedy { enc_v20, enc_v21, .. } => enc_v20 && !enc_v21,
+            Self::Gumbel { enc_v20, enc_v21, .. } => enc_v20 && !enc_v21,
+            Self::Macro(c) => c.enc_v20 && !c.enc_v21,
+        }
+    }
+
+    #[inline]
+    pub fn enc_v21(&self) -> bool {
+        match *self {
+            Self::Greedy { enc_v21, .. } => enc_v21,
+            Self::Gumbel { enc_v21, .. } => enc_v21,
+            Self::Macro(c) => c.enc_v21,
         }
     }
 
     #[inline]
     pub fn collect_history(&self) -> bool {
         match *self {
-            Self::Greedy { collect_history, .. } => collect_history,
-            Self::Gumbel { collect_history, .. } => collect_history,
-            Self::Macro(c) => c.collect_history,
+            Self::Greedy { collect_history, enc_v21, .. } => collect_history || enc_v21,
+            Self::Gumbel { collect_history, enc_v21, .. } => collect_history || enc_v21,
+            Self::Macro(c) => c.collect_history || c.enc_v21,
+        }
+    }
+
+    #[inline]
+    pub fn privileged_value(&self) -> bool {
+        match *self {
+            Self::Greedy { .. } => false,
+            Self::Gumbel { privileged_value, .. } => privileged_value,
+            Self::Macro(c) => c.use_privileged_value,
         }
     }
 
@@ -4791,6 +6615,7 @@ enum SlotMode {
         model_id: u8,
         opts: Vec<ActionKey>,
         search: Box<MacroSearch>,
+        was_full_pcr: bool,
     },
     Finished,
 }
@@ -4829,6 +6654,9 @@ pub struct MacroSideTelemetry {
     pub v6_endgame_beam_nodes: u64,
     pub v6_endgame_beam_terminals: u64,
     pub v6_cond_deepen_triggers: u64,
+    // Upgraded MacroSearch v8 telemetry counters
+    pub macro_pac_early_stops: u64,
+    pub macro_selective_3ply_triggers: u64,
 }
 
 impl MacroSideTelemetry {
@@ -4867,6 +6695,8 @@ impl MacroSideTelemetry {
         self.v6_endgame_beam_nodes += res.v6_endgame_beam_nodes;
         self.v6_endgame_beam_terminals += res.v6_endgame_beam_terminals;
         self.v6_cond_deepen_triggers += res.v6_cond_deepen_triggers;
+        self.macro_pac_early_stops += res.macro_pac_early_stops;
+        self.macro_selective_3ply_triggers += res.macro_selective_3ply_triggers;
         let e = self.by_frame.entry(res.frame_kind).or_insert((0, 0, 0));
         e.0 += 1;
         if res.searched {
@@ -4915,6 +6745,8 @@ impl MacroSideTelemetry {
         self.v6_endgame_beam_nodes += other.v6_endgame_beam_nodes;
         self.v6_endgame_beam_terminals += other.v6_endgame_beam_terminals;
         self.v6_cond_deepen_triggers += other.v6_cond_deepen_triggers;
+        self.macro_pac_early_stops += other.macro_pac_early_stops;
+        self.macro_selective_3ply_triggers += other.macro_selective_3ply_triggers;
         for (&k, &(tot, srch, ov)) in &other.by_frame {
             let e = self.by_frame.entry(k).or_insert((0, 0, 0));
             e.0 += tot;
@@ -4974,6 +6806,9 @@ pub struct MacroTelemetry {
     pub v6_endgame_beam_nodes: u64,
     pub v6_endgame_beam_terminals: u64,
     pub v6_cond_deepen_triggers: u64,
+    // Upgraded MacroSearch v8 telemetry counters (Seat A flat compat)
+    pub macro_pac_early_stops: u64,
+    pub macro_selective_3ply_triggers: u64,
     /// Full symmetric per-side telemetry (`RT-71`).
     pub side_a: MacroSideTelemetry,
     pub side_b: MacroSideTelemetry,
@@ -5023,9 +6858,12 @@ struct UnifiedSlot {
     last_break_pos: i32,
     breaks_seen: u16,
     rhythm: SmallVec<[SeatRhythm; N_PLAYERS]>,
+    pcr_rng: GameRng,
+    break_tracker: BreakIncomeTracker,
     pending_exit: Vec<ExitSample>,
     pending_siblings: Vec<SiblingPair>,
     pending_vsearch: Vec<VSearchSample>,
+    pending_unified: Vec<UnifiedSearchSample>,
     vsearch_eligible_ctr: u32,
     mode: SlotMode,
 }
@@ -5072,9 +6910,13 @@ impl UnifiedSlot {
         for tk in &mut self.knowledge {
             tk.observe_all(&evs);
         }
+        self.break_tracker.observe_events(self.decisions, &evs);
     }
 
     fn backfill_pending_exit_outcomes(&mut self) {
+        if !self.pending_unified.is_empty() {
+            backfill_unified_samples(&mut self.pending_unified, &self.state, &self.break_tracker);
+        }
         if self.pending_exit.is_empty() && self.pending_vsearch.is_empty() {
             return;
         }
@@ -5168,6 +7010,7 @@ impl UnifiedSlot {
         &mut self,
         specs: [UnifiedAgentSpec; 2],
         export_cfg: MacroExportConfig,
+        pcr_cfg: MacroPcrExportConfig,
         sibling_resident: &AtomicUsize,
         data: &GameData,
     ) {
@@ -5195,6 +7038,7 @@ impl UnifiedSlot {
         for tk in &mut self.knowledge {
             tk.observe_all(&evs);
         }
+        self.break_tracker.observe_events(self.decisions, &evs);
         self.update_rhythm();
         if self.state.over || opts.is_empty() {
             self.backfill_pending_exit_outcomes();
@@ -5240,12 +7084,44 @@ impl UnifiedSlot {
                 };
             }
             UnifiedAgentSpec::Macro(mcfg) => {
+                let (eff_cfg, was_full_pcr) = if pcr_cfg.pcr_enabled {
+                    let is_open_upg = self
+                        .state
+                        .stack
+                        .last()
+                        .is_some_and(is_pcr_opening_or_upgrade);
+                    let p_full = if is_open_upg {
+                        pcr_cfg.pcr_p_full_opening
+                    } else {
+                        pcr_cfg.pcr_p_full_mid
+                    };
+                    let take_full = if p_full >= 1.0 {
+                        true
+                    } else if p_full <= 0.0 {
+                        false
+                    } else {
+                        let u = (self.pcr_rng.randrange(1 << 24) as f32) / ((1u32 << 24) as f32);
+                        u < p_full
+                    };
+                    if take_full {
+                        (mcfg, true)
+                    } else {
+                        (
+                            pcr_cfg
+                                .pcr_fast_cfg
+                                .unwrap_or_else(|| MacroConfig::pcr_fast_from(mcfg)),
+                            false,
+                        )
+                    }
+                } else {
+                    (mcfg, true)
+                };
                 let mut h_arr = [0.0f32; PUB_HISTORY_DIM];
                 self.history.encode_for_actor(actor, &self.state, &mut h_arr);
                 let mut search = MacroSearch::start_with_knowledge_and_tracker(
                     &self.state,
                     opts.clone(),
-                    mcfg,
+                    eff_cfg,
                     Some(&self.knowledge[actor as usize]),
                     h_arr,
                     Some(&self.history),
@@ -5261,6 +7137,7 @@ impl UnifiedSlot {
                     model_id,
                     opts,
                     search: Box::new(search),
+                    was_full_pcr,
                 };
             }
         }
@@ -5367,12 +7244,14 @@ pub struct PackedMacroMeta {
 
 struct CollectedQueue<'a> {
     items: Vec<(&'a GameState, &'a [ActionKey])>,
+    hist_trackers: Vec<Option<&'a PublicHistoryTracker>>,
     targets: Vec<(usize, usize)>,
     counts: Vec<usize>,
     pub_history: Vec<f32>,
     value_score_centers: Vec<f32>,
     enc_cfg: EncodeConfig,
     enc_v20: bool,
+    side_counts: (usize, usize),
 }
 
 pub struct MacroH2HRunner {
@@ -5380,6 +7259,8 @@ pub struct MacroH2HRunner {
     slots: Vec<UnifiedSlot>,
     pool: rayon::ThreadPool,
     max_batch_size: usize,
+    merge_same_model: bool,
+    last_batch_side_counts: (usize, usize),
     pending_key: Option<(u8, MacroBatchKind)>,
     pending_targets: Vec<(usize, usize)>,
     pending_counts: Vec<usize>,
@@ -5390,12 +7271,15 @@ pub struct MacroH2HRunner {
     last_batch_pub_history: Vec<f32>,
     last_value_score_centers: Vec<f32>,
     export_cfg: MacroExportConfig,
+    pcr_cfg: MacroPcrExportConfig,
     completed_exit: VecDeque<ExitSample>,
     completed_siblings: VecDeque<SiblingPair>,
     completed_vsearch: VecDeque<VSearchSample>,
+    completed_unified: VecDeque<UnifiedSearchSample>,
     exit_resident: Arc<AtomicUsize>,
     sibling_resident: Arc<AtomicUsize>,
     vsearch_resident: Arc<AtomicUsize>,
+    unified_resident: Arc<AtomicUsize>,
 }
 
 impl MacroH2HRunner {
@@ -5467,10 +7351,42 @@ impl MacroH2HRunner {
         export_cfg: MacroExportConfig,
         data: &GameData,
     ) -> Self {
+        Self::new_with_maps_export_and_pcr(
+            games,
+            a_map_pool,
+            b_map_pool,
+            spec_a,
+            spec_b,
+            det_base_seed,
+            num_threads,
+            max_batch_size,
+            use_py_rng,
+            export_cfg,
+            MacroPcrExportConfig::default(),
+            data,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_maps_export_and_pcr(
+        games: &[(u64, u8)],
+        a_map_pool: &[MapId],
+        b_map_pool: &[MapId],
+        spec_a: UnifiedAgentSpec,
+        spec_b: UnifiedAgentSpec,
+        det_base_seed: u64,
+        num_threads: usize,
+        max_batch_size: usize,
+        use_py_rng: bool,
+        export_cfg: MacroExportConfig,
+        pcr_cfg: MacroPcrExportConfig,
+        data: &GameData,
+    ) -> Self {
         let n_p = N_PLAYERS;
         let exit_resident = Arc::new(AtomicUsize::new(0));
         let sibling_resident = Arc::new(AtomicUsize::new(0));
         let vsearch_resident = Arc::new(AtomicUsize::new(0));
+        let unified_resident = Arc::new(AtomicUsize::new(0));
         let n_players = N_PLAYERS as u8;
         let a_maps: &[MapId] = if a_map_pool.is_empty() {
             &[MapId::Map0]
@@ -5538,13 +7454,20 @@ impl MacroH2HRunner {
                         last_break_pos: init_bp,
                         breaks_seen: 0,
                         rhythm: SmallVec::from_elem(SeatRhythm::default(), n_p),
+                        pcr_rng: GameRng::fast(
+                            det_base_seed
+                                ^ 0xA22_0001u64
+                                ^ seed.wrapping_mul(0xBF58_476D_1CE4_E5B9),
+                        ),
+                        break_tracker: BreakIncomeTracker::default(),
                         pending_exit: Vec::new(),
                         pending_siblings: Vec::new(),
                         pending_vsearch: Vec::new(),
+                        pending_unified: Vec::new(),
                         vsearch_eligible_ctr: 0,
                         mode: SlotMode::Finished,
                     };
-                    sl.setup_next_decision(specs, export_cfg, &sibling_resident, data);
+                    sl.setup_next_decision(specs, export_cfg, pcr_cfg, &sibling_resident, data);
                     sl
                 })
                 .collect()
@@ -5554,6 +7477,8 @@ impl MacroH2HRunner {
             slots,
             pool,
             max_batch_size: max_batch_size.max(64),
+            merge_same_model: false,
+            last_batch_side_counts: (0, 0),
             pending_key: None,
             pending_targets: Vec::new(),
             pending_counts: Vec::new(),
@@ -5563,12 +7488,15 @@ impl MacroH2HRunner {
             last_batch_pub_history: Vec::new(),
             last_value_score_centers: Vec::new(),
             export_cfg,
+            pcr_cfg,
             completed_exit: VecDeque::new(),
             completed_siblings: VecDeque::new(),
             completed_vsearch: VecDeque::new(),
+            completed_unified: VecDeque::new(),
             exit_resident,
             sibling_resident,
             vsearch_resident,
+            unified_resident,
         }
     }
 
@@ -5582,6 +7510,48 @@ impl MacroH2HRunner {
 
     pub fn vsearch_sample_count(&self) -> usize {
         self.completed_vsearch.len()
+    }
+
+    pub fn unified_sample_count(&self) -> usize {
+        self.completed_unified.len()
+    }
+
+    /// Drain up to `max_samples` completed Arkos 2.2 `UnifiedSearchSample`s into a zero-leak packed
+    /// `UnifiedSearchDrainBatch` (public obs + segregated `priv_*` + options + Completed-Q + `inc_aux_12`).
+    pub fn drain_unified_batch(
+        &mut self,
+        max_samples: Option<usize>,
+        data: &GameData,
+    ) -> UnifiedSearchDrainBatch {
+        let mask = self.pcr_cfg.unified_seat_mask;
+        let spec = if (mask & 0b01) != 0 {
+            self.specs[0]
+        } else {
+            self.specs[1]
+        };
+        let enc_v20 = spec.enc_v20();
+        let enc_v21 = spec.enc_v21();
+        let (v18_housing, max_seats) = self.export_encode_shape(mask);
+        let enc_cfg = EncodeConfig {
+            max_seats,
+            privileged: true,
+            compact_option_cells: true,
+            omit_option_effects: true,
+            v18_housing: v18_housing || enc_v20,
+        };
+        let avail = self.completed_unified.len();
+        let take_n = max_samples.map_or(avail, |m| m.min(avail));
+        let mut samples = Vec::with_capacity(take_n);
+        for _ in 0..take_n {
+            if let Some(s) = self.completed_unified.pop_front() {
+                samples.push(s);
+            }
+        }
+        let b = samples.len();
+        if b > 0 {
+            self.unified_resident.fetch_sub(b, Ordering::AcqRel);
+        }
+        encode_unified_drain_batch_with_v21(samples, enc_cfg, enc_v20, enc_v21, &self.pool, data)
     }
 
     fn export_encode_shape(&self, seat_mask: u8) -> (bool, usize) {
@@ -6215,6 +8185,11 @@ impl MacroH2HRunner {
     }
 
     #[inline]
+    pub fn model_enc_v21(&self, model_id: u8) -> bool {
+        self.specs[model_id as usize].enc_v21()
+    }
+
+    #[inline]
     pub fn model_collect_history(&self, model_id: u8) -> bool {
         self.specs[model_id as usize].collect_history()
     }
@@ -6235,17 +8210,70 @@ impl MacroH2HRunner {
     }
 
     fn need_privileged_for(&self, model_id: u8, kind: MacroBatchKind) -> bool {
-        let spec = self.specs[model_id as usize];
-        match (kind, spec) {
-            (MacroBatchKind::ValueOnly, UnifiedAgentSpec::Macro(mc)) => mc.use_privileged_value,
-            (
-                MacroBatchKind::PolicyAndValue,
-                UnifiedAgentSpec::Gumbel {
-                    privileged_value, ..
-                },
-            ) => privileged_value,
-            _ => false,
+        let check_one = |mid: usize| -> bool {
+            let spec = self.specs[mid];
+            match (kind, spec) {
+                (MacroBatchKind::ValueOnly, UnifiedAgentSpec::Macro(mc)) => mc.use_privileged_value,
+                (
+                    MacroBatchKind::PolicyAndValue,
+                    UnifiedAgentSpec::Gumbel {
+                        privileged_value, ..
+                    },
+                ) => privileged_value,
+                _ => false,
+            }
+        };
+        if self.merge_same_model {
+            check_one(0) || check_one(1)
+        } else {
+            check_one(model_id as usize)
         }
+    }
+
+    /// Opt-in same-model batch coalescing: merges `model_id=0` and `model_id=1` into unified
+    /// queues (`mid=0`) when both seats evaluate the identical neural checkpoint & forward mode,
+    /// doubling batch saturation without affecting game RNG or per-side telemetry.
+    /// Strictly fail-closed (`Err`): refuses merging whenever ANY of `(enc_v21, enc_v20,
+    /// v18_housing, collect_history, privileged_value, max_seats)` differ across seats.
+    pub fn set_merge_same_model(&mut self, enable: bool) -> Result<(), String> {
+        if !enable {
+            self.merge_same_model = false;
+            return Ok(());
+        }
+        let s0 = self.specs[0];
+        let s1 = self.specs[1];
+        let mut mismatches: Vec<&'static str> = Vec::new();
+        if s0.enc_v21() != s1.enc_v21() {
+            mismatches.push("enc_v21");
+        }
+        if s0.enc_v20() != s1.enc_v20() {
+            mismatches.push("enc_v20");
+        }
+        if s0.v18_housing() != s1.v18_housing() {
+            mismatches.push("v18_housing");
+        }
+        if s0.collect_history() != s1.collect_history() {
+            mismatches.push("collect_history");
+        }
+        if s0.privileged_value() != s1.privileged_value() {
+            mismatches.push("privileged_value");
+        }
+        if s0.max_seats() != s1.max_seats() {
+            mismatches.push("max_seats");
+        }
+        if !mismatches.is_empty() {
+            self.merge_same_model = false;
+            return Err(format!(
+                "set_merge_same_model(true) refused due to heterogeneous seat specs: {}",
+                mismatches.join(", ")
+            ));
+        }
+        self.merge_same_model = true;
+        Ok(())
+    }
+
+    pub fn last_batch_side_counts(&self) -> (usize, usize) {
+        self.last_batch_side_counts
     }
 
     fn estimate_queue_sizes(&self) -> ([[usize; 4]; 2], [usize; 2]) {
@@ -6254,66 +8282,83 @@ impl MacroH2HRunner {
         for sl in &self.slots {
             match &sl.mode {
                 SlotMode::GreedyWait { model_id, .. } => {
-                    q_est[*model_id as usize][0] += 1;
-                    q_greedy_slots[*model_id as usize] += 1;
+                    let qm = if self.merge_same_model {
+                        0usize
+                    } else {
+                        *model_id as usize
+                    };
+                    q_est[qm][0] += 1;
+                    q_greedy_slots[qm] += 1;
                 }
                 SlotMode::GumbelWait {
                     model_id, search, ..
                 } => {
-                    q_est[*model_id as usize][2] += search.pending_evals().len();
+                    let qm = if self.merge_same_model {
+                        0usize
+                    } else {
+                        *model_id as usize
+                    };
+                    q_est[qm][2] += search.pending_evals().len();
                 }
                 SlotMode::MacroWait {
                     model_id, search, ..
-                } => match search.pending_kind() {
-                    Some(MacroBatchKind::PolicyOnly) => {
-                        let cnt = match search.phase {
-                            MacroPhase::NeedRootPolicy => 1,
-                            MacroPhase::NeedMacroSubPolicy => {
-                                search.sub_probes.iter().filter(|p| !p.done).count()
-                            }
-                            MacroPhase::RolloutPolicy => search
-                                .branches
-                                .iter()
-                                .filter(|b| !b.rollout_done && b.pending_anchor == 0)
-                                .count(),
-                            MacroPhase::BeamPolicy => search
-                                .beam_nodes
-                                .iter()
-                                .filter(|n| n.status == BeamNodeStatus::NeedPolicy)
-                                .count(),
-                            _ => 0,
-                        };
-                        q_est[*model_id as usize][0] += cnt;
+                } => {
+                    let qm = if self.merge_same_model {
+                        0usize
+                    } else {
+                        *model_id as usize
+                    };
+                    match search.pending_kind() {
+                        Some(MacroBatchKind::PolicyOnly) => {
+                            let cnt = match search.phase {
+                                MacroPhase::NeedRootPolicy => 1,
+                                MacroPhase::NeedMacroSubPolicy => {
+                                    search.sub_probes.iter().filter(|p| !p.done).count()
+                                }
+                                MacroPhase::RolloutPolicy => search
+                                    .branches
+                                    .iter()
+                                    .filter(|b| !b.rollout_done && b.pending_anchor == 0)
+                                    .count(),
+                                MacroPhase::BeamPolicy => search
+                                    .beam_nodes
+                                    .iter()
+                                    .filter(|n| n.status == BeamNodeStatus::NeedPolicy)
+                                    .count(),
+                                _ => 0,
+                            };
+                            q_est[qm][0] += cnt;
+                        }
+                        Some(MacroBatchKind::ValueOnly) => {
+                            let cnt = match search.phase {
+                                MacroPhase::NeedRootProbe => {
+                                    search.root_probe_worlds.iter().filter(|p| !p.done).count()
+                                }
+                                MacroPhase::LeafValue => search
+                                    .branches
+                                    .iter()
+                                    .filter(|b| {
+                                        b.pending_anchor > 0
+                                            || (b.rollout_done && b.score.is_none() && !b.is_terminal)
+                                    })
+                                    .count(),
+                                MacroPhase::BeamValue => search
+                                    .beam_nodes
+                                    .iter()
+                                    .filter(|n| n.status == BeamNodeStatus::NeedLeafValue)
+                                    .count(),
+                                _ => 0,
+                            };
+                            q_est[qm][1] += cnt;
+                        }
+                        Some(MacroBatchKind::RootBelief)
+                            if search.phase == MacroPhase::NeedRootBelief =>
+                        {
+                            q_est[qm][3] += 1;
+                        }
+                        _ => {}
                     }
-                    Some(MacroBatchKind::ValueOnly) => {
-                        let cnt = match search.phase {
-                            MacroPhase::NeedRootProbe => {
-                                search.root_probe_worlds.iter().filter(|p| !p.done).count()
-                            }
-                            MacroPhase::LeafValue => search
-                                .branches
-                                .iter()
-                                .filter(|b| {
-                                    b.pending_anchor > 0
-                                        || (b.rollout_done && b.score.is_none() && !b.is_terminal)
-                                })
-                                .count(),
-                            MacroPhase::BeamValue => search
-                                .beam_nodes
-                                .iter()
-                                .filter(|n| n.status == BeamNodeStatus::NeedLeafValue)
-                                .count(),
-                            _ => 0,
-                        };
-                        q_est[*model_id as usize][1] += cnt;
-                    }
-                    Some(MacroBatchKind::RootBelief)
-                        if search.phase == MacroPhase::NeedRootBelief =>
-                    {
-                        q_est[*model_id as usize][3] += 1;
-                    }
-                    _ => {}
-                },
+                }
                 SlotMode::Finished => {}
             }
         }
@@ -6346,28 +8391,40 @@ impl MacroH2HRunner {
         self.last_served_model = served_m;
     }
 
-    /// Fair anti-starvation queue selector (`RT-71`):
+    /// Pure fair anti-starvation queue-selection kernel (`RT-71` + Wave-1 P1):
+    ///
     /// 1. Prevents `RootBelief` (high-fanout bottleneck capped at <= n_slots) from starving behind
     ///    large `PolicyOnly` / `ValueOnly` queues by dispatching once `>= rb_ready_thresh` slots
-    ///    accumulate OR wait age reaches 6.
-    /// 2. Guarantees bounded wait age (<= 8 dispatches) for every non-empty `(model, kind)` queue.
+    ///    accumulate OR wait age reaches 6 (`max_rb_wait <= 7`).
+    /// 2. Coalesces small `ValueOnly` batches (`k == 1`) behind saturated `PolicyOnly` waves without
+    ///    preempting `PolicyOnly`: dispatches when `(sz >= 256 && age >= 8) || age >= 16`.
+    ///    `PolicyOnly` / `PolicyAndValue` (`k == 0 | 2`) retain bounded wait age `>= 8`.
     /// 3. Alternates models fairly when both Side A and Side B have saturated queues (`>= cap_half`).
-    fn select_next_queue(&self) -> Option<(u8, MacroBatchKind, usize)> {
-        let (q_est, q_greedy_slots) = self.estimate_queue_sizes();
-        let cap_half = (self.max_batch_size / 2).max(256);
-        let rb_ready_thresh = (self.slots.len() / 8).clamp(8, 64);
+    fn select_queue_from_estimates(
+        q_est: &[[usize; 4]; 2],
+        q_greedy_slots: &[usize; 2],
+        queue_wait_age: &[[u32; 4]; 2],
+        last_served_model: u8,
+        max_batch_size: usize,
+        n_slots: usize,
+    ) -> Option<(u8, MacroBatchKind, usize)> {
+        let cap_upper = if n_slots <= 100 { 1024 } else { 1536 };
+        let cap_half = (max_batch_size / 2).clamp(256, cap_upper);
+        let rb_ready_thresh = (n_slots / 8).clamp(8, 64);
 
-        // 1. Anti-starvation pass: RootBelief ready/aged OR any queue aged >= 8 dispatches.
+        // 1. Anti-starvation pass: RootBelief ready/aged OR bounded-age ValueOnly/PolicyOnly.
         let mut starve_pick: Option<(u8, usize, usize, u8, u32)> = None; // (m, k, sz, prio, age)
         for (m, row) in q_est.iter().enumerate() {
             for (k, &sz) in row.iter().enumerate() {
                 if sz == 0 {
                     continue;
                 }
-                let age = self.queue_wait_age[m][k];
+                let age = queue_wait_age[m][k];
                 let prio = if k == 3 && (sz >= rb_ready_thresh || age >= 6) {
                     2u8
-                } else if age >= 8 {
+                } else if (k == 1 && ((sz >= 256 && age >= 8) || age >= 16))
+                    || ((k == 0 || k == 2) && age >= 8)
+                {
                     1u8
                 } else {
                     0u8
@@ -6376,8 +8433,8 @@ impl MacroH2HRunner {
                     let better = match starve_pick {
                         None => true,
                         Some((pm, _, psz, pprio, page)) => {
-                            (prio, age, sz, usize::from(m as u8 != self.last_served_model))
-                                > (pprio, page, psz, usize::from(pm != self.last_served_model))
+                            (prio, age, sz, usize::from(m as u8 != last_served_model))
+                                > (pprio, page, psz, usize::from(pm != last_served_model))
                         }
                     };
                     if better {
@@ -6397,7 +8454,7 @@ impl MacroH2HRunner {
         }
 
         // 2. Normal saturated/largest queue pass with fair model alternation when both models >= cap_half.
-        let pref_m = 1u8.saturating_sub(self.last_served_model) as usize;
+        let pref_m = 1u8.saturating_sub(last_served_model) as usize;
         let max_per_m = [
             q_est[0].iter().copied().max().unwrap_or(0),
             q_est[1].iter().copied().max().unwrap_or(0),
@@ -6448,6 +8505,18 @@ impl MacroH2HRunner {
         Some((best_m, kind, best_sz))
     }
 
+    fn select_next_queue(&self) -> Option<(u8, MacroBatchKind, usize)> {
+        let (q_est, q_greedy_slots) = self.estimate_queue_sizes();
+        Self::select_queue_from_estimates(
+            &q_est,
+            &q_greedy_slots,
+            &self.queue_wait_age,
+            self.last_served_model,
+            self.max_batch_size,
+            self.slots.len(),
+        )
+    }
+
     fn collect_items_for_queue<'a>(
         &'a self,
         best_m: u8,
@@ -6456,9 +8525,15 @@ impl MacroH2HRunner {
         empty_opts: &'a [ActionKey],
     ) -> CollectedQueue<'a> {
         let spec = self.specs[best_m as usize];
-        let want_hist = kind == MacroBatchKind::RootBelief || spec.collect_history();
+        let want_v21 = spec.enc_v21();
+        let want_hist = kind == MacroBatchKind::RootBelief || (spec.collect_history() && !want_v21);
         let cap = self.max_batch_size;
         let mut items: Vec<(&'a GameState, &'a [ActionKey])> = Vec::with_capacity(cap.min(best_sz));
+        let mut hist_trackers: Vec<Option<&'a PublicHistoryTracker>> = if want_v21 {
+            Vec::with_capacity(cap.min(best_sz))
+        } else {
+            Vec::new()
+        };
         let mut targets: Vec<(usize, usize)> = Vec::with_capacity(cap.min(best_sz));
         let mut counts: Vec<usize> = Vec::with_capacity(cap.min(best_sz));
         let mut pub_history: Vec<f32> = if want_hist {
@@ -6472,23 +8547,31 @@ impl MacroH2HRunner {
             Vec::new()
         };
 
+        let mut side_counts = [0usize; 2];
         for (si, sl) in self.slots.iter().enumerate() {
             if !items.is_empty() && items.len() >= cap {
                 break;
             }
             let prev_len = items.len();
             let mut hist_emitted = false;
+            let mut trackers_emitted = false;
+            let mut slot_mid = best_m as usize;
             match &sl.mode {
                 SlotMode::GreedyWait { model_id, opts }
-                    if *model_id == best_m && kind == MacroBatchKind::PolicyOnly =>
+                    if (self.merge_same_model || *model_id == best_m)
+                        && kind == MacroBatchKind::PolicyOnly =>
                 {
+                    slot_mid = *model_id as usize;
                     items.push((&sl.state, opts.as_slice()));
                     targets.push((si, usize::MAX));
                     counts.push(opts.len());
                 }
                 SlotMode::GumbelWait {
                     model_id, search, ..
-                } if *model_id == best_m && kind == MacroBatchKind::PolicyAndValue => {
+                } if (self.merge_same_model || *model_id == best_m)
+                    && kind == MacroBatchKind::PolicyAndValue =>
+                {
+                    slot_mid = *model_id as usize;
                     let pe = search.pending_evals();
                     if !items.is_empty() && items.len() + pe.len() > cap {
                         break;
@@ -6501,32 +8584,37 @@ impl MacroH2HRunner {
                 }
                 SlotMode::MacroWait {
                     model_id, search, ..
-                } if *model_id == best_m => {
+                } if (self.merge_same_model || *model_id == best_m) => {
+                    slot_mid = *model_id as usize;
                     let zeros = [0.0f32; PUB_HISTORY_DIM];
                     if kind == MacroBatchKind::PolicyOnly {
-                        search.collect_pending_policy_with_hist(
+                        search.collect_pending_policy_with_hist_and_trackers(
                             si,
                             &mut items,
                             &mut targets,
                             &mut counts,
                             if want_hist { Some(&mut pub_history) } else { None },
+                            if want_v21 { Some(&mut hist_trackers) } else { None },
                             &zeros,
                             cap,
                         );
                         hist_emitted = want_hist;
+                        trackers_emitted = want_v21;
                     } else if kind == MacroBatchKind::ValueOnly {
-                        search.collect_pending_value_with_hist(
+                        search.collect_pending_value_with_hist_and_trackers(
                             si,
                             empty_opts,
                             &mut items,
                             &mut targets,
                             &mut counts,
                             if want_hist { Some(&mut pub_history) } else { None },
+                            if want_v21 { Some(&mut hist_trackers) } else { None },
                             &zeros,
                             &mut value_score_centers,
                             cap,
                         );
                         hist_emitted = want_hist;
+                        trackers_emitted = want_v21;
                     } else if kind == MacroBatchKind::RootBelief {
                         search.collect_pending_root_belief(
                             si,
@@ -6542,7 +8630,16 @@ impl MacroH2HRunner {
                 }
                 _ => {}
             }
-            if want_hist && !hist_emitted && items.len() > prev_len {
+            let added = items.len() - prev_len;
+            if added > 0 {
+                side_counts[slot_mid.min(1)] += added;
+            }
+            if want_v21 && !trackers_emitted && added > 0 {
+                for _ in 0..added {
+                    hist_trackers.push(Some(&sl.history));
+                }
+            }
+            if want_hist && !hist_emitted && added > 0 {
                 let mut h_arr = [0.0f32; PUB_HISTORY_DIM];
                 for &(st, _) in &items[prev_len..] {
                     let st_actor = st.stack.last().map_or(0, |f| f.player());
@@ -6563,12 +8660,14 @@ impl MacroH2HRunner {
         };
         CollectedQueue {
             items,
+            hist_trackers,
             targets,
             counts,
             pub_history,
             value_score_centers,
             enc_cfg,
             enc_v20,
+            side_counts: (side_counts[0], side_counts[1]),
         }
     }
 
@@ -6618,7 +8717,7 @@ impl MacroH2HRunner {
             ));
         }
         let opt_arg = if need_opts { opt_bufs } else { None };
-        let (enc_res, privileged, targets, counts, pub_history, value_score_centers) = {
+        let (enc_res, privileged, targets, counts, pub_history, value_score_centers, side_counts) = {
             let empty_opts: [ActionKey; 0] = [];
             let q = self.collect_items_for_queue(best_m, kind, best_sz, &empty_opts);
             let enc_res = self
@@ -6642,9 +8741,11 @@ impl MacroH2HRunner {
                 q.counts,
                 q.pub_history,
                 q.value_score_centers,
+                q.side_counts,
             )
         };
         self.record_queue_dispatched(best_m, kind, &q_est);
+        self.last_batch_side_counts = side_counts;
         self.pending_key = Some((best_m, kind));
         self.pending_targets = targets;
         self.pending_counts = counts;
@@ -6697,6 +8798,150 @@ impl MacroH2HRunner {
 
     pub fn next_batch(&mut self, data: &GameData) -> Option<(u8, MacroBatchKind, EncodedBatch)> {
         self.next_batch_v20(data).map(|(m, k, bv20)| (m, k, bv20.base))
+    }
+
+    /// Encode the next pending queue in native Arkos 2.2 `enc_v21` 3-slab format
+    /// (with live per-node `PublicHistoryTracker` -> `pub_history_v2` 130d and segregated `priv_slab`).
+    pub fn next_batch_v21(
+        &mut self,
+        data: &GameData,
+    ) -> Result<Option<(u8, MacroBatchKind, EncodedBatchV21Slabs)>, PpoError> {
+        if self.pending_key.is_some() {
+            return Err(PpoError::InvalidState(
+                "submit_evals must be called before next_batch_v21".to_string(),
+            ));
+        }
+        let (q_est, _) = self.estimate_queue_sizes();
+        let Some((best_m, kind, best_sz)) = self.select_next_queue() else {
+            return Ok(None);
+        };
+        if !self.specs[best_m as usize].enc_v21() {
+            return Err(PpoError::InvalidState(format!(
+                "model_id={best_m} does not have enc_v21=true; call next_batch_into/next_batch_v20 instead"
+            )));
+        }
+        let (batch, targets, counts, pub_history, value_score_centers, side_counts) = {
+            let empty_opts: [ActionKey; 0] = [];
+            let q = self.collect_items_for_queue(best_m, kind, best_sz, &empty_opts);
+            let v21_items: Vec<(&GameState, Option<&PublicHistoryTracker>, &[ActionKey])> = q
+                .items
+                .iter()
+                .zip(q.hist_trackers.iter())
+                .map(|(&(st, opts), &ht)| (st, ht, opts))
+                .collect();
+            let batch = self
+                .pool
+                .install(|| encode_batch_v21_slabs(&v21_items, q.enc_cfg.privileged, None, data));
+            (
+                batch,
+                q.targets,
+                q.counts,
+                q.pub_history,
+                q.value_score_centers,
+                q.side_counts,
+            )
+        };
+        self.record_queue_dispatched(best_m, kind, &q_est);
+        self.last_batch_side_counts = side_counts;
+        self.pending_key = Some((best_m, kind));
+        self.pending_targets = targets;
+        self.pending_counts = counts;
+        if kind == MacroBatchKind::RootBelief {
+            self.last_root_belief_hist = pub_history.clone();
+        }
+        self.last_batch_pub_history = pub_history;
+        if kind == MacroBatchKind::ValueOnly {
+            self.last_value_score_centers = value_score_centers;
+        } else {
+            self.last_value_score_centers.clear();
+        }
+        Ok(Some((best_m, kind, batch)))
+    }
+
+    /// Zero-copy `enc_v21` batch encoder writing tightly packed `(B, pack_len)` 3-slab rows directly
+    /// into caller-owned pinned staging buffers (`PinnedV21SlabBuffer`).
+    /// Strictly idempotent on `Err(PpoError::BufferTooSmall(_))`: validates ALL capacities before
+    /// mutating `pending_key`, `queue_wait_age`, `last_batch_side_counts`, or `last_value_score_centers`.
+    pub fn next_batch_into_v21(
+        &mut self,
+        state_bufs: &mut PackedV21StateBuffers<'_>,
+        opt_bufs: Option<&mut PackedV21OptionBuffers<'_>>,
+        data: &GameData,
+    ) -> Result<Option<PackedMacroMeta>, PpoError> {
+        if self.pending_key.is_some() {
+            return Err(PpoError::InvalidState(
+                "submit_evals must be called before next_batch_into_v21".to_string(),
+            ));
+        }
+        let (q_est, _) = self.estimate_queue_sizes();
+        let Some((best_m, kind, best_sz)) = self.select_next_queue() else {
+            return Ok(None);
+        };
+        if !self.specs[best_m as usize].enc_v21() {
+            return Err(PpoError::InvalidState(format!(
+                "model_id={best_m} does not have enc_v21=true; call next_batch_into/next_batch_v20 instead"
+            )));
+        }
+        let need_opts = !matches!(kind, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
+        if need_opts && opt_bufs.is_none() {
+            return Err(PpoError::InvalidState(
+                "option buffers required for v21 PolicyOnly / PolicyAndValue batch".to_string(),
+            ));
+        }
+        let opt_arg = if need_opts { opt_bufs } else { None };
+        let (enc_meta, targets, counts, pub_history, value_score_centers, side_counts) = {
+            let empty_opts: [ActionKey; 0] = [];
+            let q = self.collect_items_for_queue(best_m, kind, best_sz, &empty_opts);
+            let v21_items: Vec<(&GameState, Option<&PublicHistoryTracker>, &[ActionKey])> = q
+                .items
+                .iter()
+                .zip(q.hist_trackers.iter())
+                .map(|(&(st, opts), &ht)| (st, ht, opts))
+                .collect();
+            let enc_meta = self
+                .pool
+                .install(|| {
+                    encode_batch_v21_slabs_into(
+                        &v21_items,
+                        q.enc_cfg.privileged,
+                        None,
+                        data,
+                        state_bufs,
+                        opt_arg,
+                    )
+                })
+                .map_err(PpoError::BufferTooSmall)?;
+            (
+                enc_meta,
+                q.targets,
+                q.counts,
+                q.pub_history,
+                q.value_score_centers,
+                q.side_counts,
+            )
+        };
+        self.record_queue_dispatched(best_m, kind, &q_est);
+        self.last_batch_side_counts = side_counts;
+        self.pending_key = Some((best_m, kind));
+        self.pending_targets = targets;
+        self.pending_counts = counts;
+        if kind == MacroBatchKind::RootBelief {
+            self.last_root_belief_hist = pub_history.clone();
+        }
+        self.last_batch_pub_history = pub_history;
+        if kind == MacroBatchKind::ValueOnly {
+            self.last_value_score_centers = value_score_centers;
+        } else {
+            self.last_value_score_centers.clear();
+        }
+        Ok(Some(PackedMacroMeta {
+            model_id: best_m,
+            kind,
+            batch_size: enc_meta.batch_size,
+            total_options: enc_meta.total_options,
+            pack_len: enc_meta.pack_len,
+            privileged: enc_meta.privileged,
+        }))
     }
 
     pub fn submit_evals(&mut self, logits: &[f32], values: &[f32], data: &GameData) {
@@ -6828,9 +9073,11 @@ impl MacroH2HRunner {
 
         let specs = self.specs;
         let export_cfg = self.export_cfg;
+        let pcr_cfg = self.pcr_cfg;
         let exit_resident = Arc::clone(&self.exit_resident);
         let sibling_resident = Arc::clone(&self.sibling_resident);
         let vsearch_resident = Arc::clone(&self.vsearch_resident);
+        let unified_resident = Arc::clone(&self.unified_resident);
         self.pool.install(|| {
             self.slots.par_iter_mut().enumerate().for_each(|(si, sl)| {
                 if slot_evals[si].is_empty() {
@@ -6862,7 +9109,7 @@ impl MacroH2HRunner {
                         sl.step_real(&chosen, data);
                         sl.decisions += 1;
                         sl.tel[m_id as usize].decisions += 1;
-                        sl.setup_next_decision(specs, export_cfg, &sibling_resident, data);
+                        sl.setup_next_decision(specs, export_cfg, pcr_cfg, &sibling_resident, data);
                     }
                     SlotMode::GumbelWait {
                         model_id,
@@ -6885,13 +9132,14 @@ impl MacroH2HRunner {
                             sl.step_real(&chosen, data);
                             sl.decisions += 1;
                             sl.tel[m_id as usize].decisions += 1;
-                            sl.setup_next_decision(specs, export_cfg, &sibling_resident, data);
+                            sl.setup_next_decision(specs, export_cfg, pcr_cfg, &sibling_resident, data);
                         }
                     }
                     SlotMode::MacroWait {
                         model_id,
                         opts,
                         search,
+                        was_full_pcr,
                     } => {
                         let m_id = *model_id;
                         match kind {
@@ -7040,6 +9288,27 @@ impl MacroH2HRunner {
                                 0.0
                             };
                             let was_ov = u8::from(res.searched && res.chosen_idx != res.greedy_idx);
+                            let is_full_pcr = *was_full_pcr;
+                            if pcr_cfg.record_unified
+                                && (pcr_cfg.unified_seat_mask & (1u8 << m_id)) != 0
+                                && opts.len() > 1
+                                && try_reserve_cap(&unified_resident, pcr_cfg.unified_max_samples)
+                            {
+                                let mut u_hist = [0.0f32; PUB_HISTORY_DIM];
+                                sl.history.encode_for_actor(search.actor, &sl.state, &mut u_hist);
+                                sl.pending_unified.push(search.build_unified_sample(
+                                    &res,
+                                    u_hist,
+                                    Some(sl.history.clone()),
+                                    is_full_pcr,
+                                    pcr_cfg.unified_beta_imp,
+                                    pcr_cfg.unified_se_floor,
+                                    sl.game_id,
+                                    sl.seed,
+                                    m_id,
+                                    sl.decisions,
+                                ));
+                            }
                             let chosen = opts[res.chosen_idx].clone();
                             sl.tel[m_id as usize].record_macro_result(&res, &chosen);
                             sl.maybe_record_vsearch(
@@ -7053,7 +9322,7 @@ impl MacroH2HRunner {
                             );
                             sl.step_real(&chosen, data);
                             sl.decisions += 1;
-                            sl.setup_next_decision(specs, export_cfg, &sibling_resident, data);
+                            sl.setup_next_decision(specs, export_cfg, pcr_cfg, &sibling_resident, data);
                         }
                     }
                     SlotMode::Finished => unreachable!(),
@@ -7078,6 +9347,13 @@ impl MacroH2HRunner {
             for sl in &mut self.slots {
                 if matches!(sl.mode, SlotMode::Finished) && !sl.pending_vsearch.is_empty() {
                     self.completed_vsearch.extend(sl.pending_vsearch.drain(..));
+                }
+            }
+        }
+        if self.pcr_cfg.record_unified {
+            for sl in &mut self.slots {
+                if matches!(sl.mode, SlotMode::Finished) && !sl.pending_unified.is_empty() {
+                    self.completed_unified.extend(sl.pending_unified.drain(..));
                 }
             }
         }
@@ -7165,6 +9441,8 @@ impl MacroH2HRunner {
         t.v6_endgame_beam_nodes = t.side_a.v6_endgame_beam_nodes;
         t.v6_endgame_beam_terminals = t.side_a.v6_endgame_beam_terminals;
         t.v6_cond_deepen_triggers = t.side_a.v6_cond_deepen_triggers;
+        t.macro_pac_early_stops = t.side_a.macro_pac_early_stops;
+        t.macro_selective_3ply_triggers = t.side_a.macro_selective_3ply_triggers;
         t
     }
 }
@@ -7192,6 +9470,7 @@ pub struct SingleMacroRunner {
     max_seats: usize,
     v18_housing: bool,
     enc_v20: bool,
+    enc_v21: bool,
     collect_history: bool,
     opp_root_pub_history: [f32; PUB_HISTORY_DIM],
     use_privileged_value: bool,
@@ -7291,6 +9570,12 @@ impl SingleMacroRunner {
             .num_threads(num_threads.clamp(1, 8))
             .build()
             .map_err(|e| format!("rayon pool init failed: {e}"))?;
+        let mut cfg = cfg;
+        if cfg.enc_v21 {
+            cfg.collect_history = true;
+            cfg.v18_housing = true;
+            cfg.enc_v20 = false;
+        }
         let search = MacroSearch::start_with_knowledge_and_tracker(
             state,
             opts,
@@ -7305,9 +9590,10 @@ impl SingleMacroRunner {
             rng: GameRng::fast(det_seed),
             pool,
             max_seats: cfg.max_seats,
-            v18_housing: cfg.v18_housing || cfg.enc_v20,
-            enc_v20: cfg.enc_v20,
-            collect_history: cfg.collect_history,
+            v18_housing: cfg.v18_housing || cfg.enc_v20 || cfg.enc_v21,
+            enc_v20: cfg.enc_v20 && !cfg.enc_v21,
+            enc_v21: cfg.enc_v21,
+            collect_history: cfg.collect_history || cfg.enc_v21,
             opp_root_pub_history: [0.0; PUB_HISTORY_DIM],
             use_privileged_value: cfg.use_privileged_value,
             max_batch_size: max_batch_size.max(64),
@@ -7339,6 +9625,11 @@ impl SingleMacroRunner {
     #[inline]
     pub fn enc_v20(&self) -> bool {
         self.enc_v20
+    }
+
+    #[inline]
+    pub fn enc_v21(&self) -> bool {
+        self.enc_v21
     }
 
     #[inline]
@@ -7456,6 +9747,102 @@ impl SingleMacroRunner {
 
     pub fn next_batch(&mut self, data: &GameData) -> Option<(MacroBatchKind, EncodedBatch)> {
         self.next_batch_v20(data).map(|(k, bv20)| (k, bv20.base))
+    }
+
+    /// Encode the next pending interactive search batch in native Arkos 2.2 `enc_v21` 3-slab format.
+    pub fn next_batch_v21(
+        &mut self,
+        data: &GameData,
+    ) -> Result<Option<(MacroBatchKind, EncodedBatchV21Slabs)>, PpoError> {
+        if self.pending.is_some() {
+            return Err(PpoError::InvalidState(
+                "submit_evals must be called before next_batch_v21".to_string(),
+            ));
+        }
+        if !self.enc_v21 {
+            return Err(PpoError::InvalidState(
+                "SingleMacroRunner was not created with enc_v21=true".to_string(),
+            ));
+        }
+        if self.search.is_done() {
+            return Ok(None);
+        }
+        let Some(kind) = self.search.pending_kind() else {
+            return Ok(None);
+        };
+        let phase = self.search.phase;
+        let cap = self.max_batch_size;
+        let empty_opts: [ActionKey; 0] = [];
+        let mut items: Vec<(&GameState, &[ActionKey])> = Vec::new();
+        let mut trackers: Vec<Option<&PublicHistoryTracker>> = Vec::new();
+        let mut raw_targets: Vec<(usize, usize)> = Vec::new();
+        let mut counts: Vec<usize> = Vec::new();
+        let mut value_score_centers: Vec<f32> = Vec::new();
+
+        match kind {
+            MacroBatchKind::PolicyOnly => {
+                self.search.collect_pending_policy_with_hist_and_trackers(
+                    0,
+                    &mut items,
+                    &mut raw_targets,
+                    &mut counts,
+                    None,
+                    Some(&mut trackers),
+                    &self.opp_root_pub_history,
+                    cap,
+                );
+            }
+            MacroBatchKind::ValueOnly => {
+                self.search.collect_pending_value_with_hist_and_trackers(
+                    0,
+                    &empty_opts,
+                    &mut items,
+                    &mut raw_targets,
+                    &mut counts,
+                    None,
+                    Some(&mut trackers),
+                    &self.opp_root_pub_history,
+                    &mut value_score_centers,
+                    cap,
+                );
+            }
+            MacroBatchKind::RootBelief => {
+                let mut bh = Vec::new();
+                self.search.collect_pending_root_belief(
+                    0,
+                    &empty_opts,
+                    &mut items,
+                    &mut raw_targets,
+                    &mut counts,
+                    &mut bh,
+                    cap,
+                );
+                trackers.resize(items.len(), self.search.root_history.as_ref());
+            }
+            MacroBatchKind::PolicyAndValue => unreachable!(),
+        }
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let privileged = kind == MacroBatchKind::ValueOnly && self.use_privileged_value;
+        let v21_items: Vec<(&GameState, Option<&PublicHistoryTracker>, &[ActionKey])> = items
+            .iter()
+            .zip(trackers.iter())
+            .map(|(&(st, opts), &ht)| (st, ht, opts))
+            .collect();
+        let batch = self
+            .pool
+            .install(|| encode_batch_v21_slabs(&v21_items, privileged, None, data));
+        self.pending = Some((kind, phase));
+        self.pending_targets = raw_targets.into_iter().map(|(_, sub)| sub).collect();
+        self.pending_counts = counts;
+        self.last_batch_pub_history.clear();
+        if kind == MacroBatchKind::ValueOnly {
+            self.last_value_score_centers = value_score_centers;
+        } else {
+            self.last_value_score_centers.clear();
+        }
+        Ok(Some((kind, batch)))
     }
 
     /// Zero-copy packed encoding into caller-owned staging buffers.
@@ -8271,6 +10658,7 @@ mod tests {
             v18_housing: true,
             max_seats: 2,
             enc_v20: false,
+            enc_v21: false,
             collect_history: false,
         };
         let mut runner = MacroH2HRunner::new(
@@ -8518,6 +10906,7 @@ mod tests {
                 v18_housing: true,
                 max_seats: 2,
                 enc_v20: false,
+                enc_v21: false,
                 collect_history: false,
             },
             20265588,
@@ -8609,6 +10998,7 @@ mod tests {
                 v18_housing: true,
                 max_seats: 2,
                 enc_v20: false,
+                enc_v21: false,
                 collect_history: false,
             },
             20266301,
@@ -8717,6 +11107,7 @@ mod tests {
                     v18_housing: true,
                     max_seats: 2,
                     enc_v20: false,
+                    enc_v21: false,
                     collect_history: false,
                 },
                 20267001,
@@ -8928,6 +11319,7 @@ mod tests {
                 v18_housing: true,
                 max_seats: 2,
                 enc_v20: false,
+                enc_v21: false,
                 collect_history: false,
             },
             20267004,
@@ -9020,6 +11412,7 @@ mod tests {
                 v18_housing: true,
                 max_seats: 2,
                 enc_v20: false,
+                enc_v21: false,
                 collect_history: false,
             },
             20268001,
@@ -9111,6 +11504,7 @@ mod tests {
                 v18_housing: true,
                 max_seats: 2,
                 enc_v20: false,
+                enc_v21: false,
                 collect_history: false,
             },
             20268002,
@@ -9278,6 +11672,7 @@ mod tests {
                 v18_housing: true,
                 max_seats: 2,
                 enc_v20: false,
+                enc_v21: false,
                 collect_history: false,
             },
             20268004,
@@ -9366,6 +11761,7 @@ mod tests {
             v18_housing: true,
             max_seats: 2,
             enc_v20: false,
+            enc_v21: false,
             collect_history: false,
         };
         let mut runner = MacroH2HRunner::new(
@@ -10495,6 +12891,1811 @@ mod tests {
         assert!(
             max_rb_wait <= 7,
             "RT-71: RootBelief queue starved for {max_rb_wait} consecutive dispatches (> 7)!"
+        );
+    }
+
+    #[test]
+    fn v7_turbo_screen_funnel_resets_accumulators_and_early_stops_cleanly() {
+        let gd = game_data();
+        let mut st = engine::new_game(20287001, gd, false);
+        for _ in 0..40 {
+            if st.over {
+                break;
+            }
+            let opts = engine::legal_options(&st, gd);
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) && opts.len() >= 4 {
+                break;
+            }
+            engine::step_trusted(&mut st, &opts[0], gd);
+        }
+        assert!(matches!(st.stack.last(), Some(Frame::Turn { .. })));
+        let opts = engine::legal_options(&st, gd);
+        let n_opts = opts.len();
+        assert!(n_opts >= 4);
+
+        // Case 1: Promote top-2 from short screen (H=1, W=3) -> full main (H=4, W=2) with reset
+        let cfg_promote = MacroConfig {
+            num_worlds: 2,
+            horizon_turns: 4,
+            max_rollout_steps: 60,
+            max_cands: 4,
+            frame_scope: 2,
+            skip_p1_thresh: 0.999,
+            turn_skip_p1_thresh: 0.999,
+            use_public_info_v2: false,
+            rollout_skip_trivial_frames: true,
+            screen_horizon_turns: 1,
+            screen_worlds: 3,
+            screen_top_k: 2,
+            screen_t_stop: 0.0,
+            ..MacroConfig::default()
+        };
+        let mut s1 = MacroSearch::start(&st, opts.clone(), cfg_promote);
+        let mut rng1 = GameRng::fast(70001);
+        s1.apply_root_policy(&vec![0.0f32; n_opts], &mut rng1, gd);
+        assert!(s1.screen_funnel_active, "screen funnel must activate when m > screen_top_k and H_screen < H_main");
+        assert_eq!(s1.target_turns, s1.root_turns + 1);
+        while !s1.is_done() {
+            match s1.phase {
+                MacroPhase::RolloutPolicy => {
+                    let pend: Vec<(usize, usize)> = s1
+                        .branches
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| !b.rollout_done && b.pending_anchor == 0)
+                        .map(|(i, b)| (i, b.opts.len()))
+                        .collect();
+                    for (bi, n) in pend {
+                        s1.apply_rollout_policy(bi, &vec![0.0f32; n], gd);
+                    }
+                    s1.after_batch_update(&mut rng1, gd);
+                }
+                MacroPhase::LeafValue => {
+                    let pend: Vec<usize> = s1
+                        .branches
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| b.pending_anchor > 0 || (b.rollout_done && b.score.is_none() && !b.is_terminal))
+                        .map(|(i, _)| i)
+                        .collect();
+                    for bi in pend {
+                        let cpos = s1.branches[bi].cand_pos;
+                        // Give distinct deterministic values per cand
+                        s1.apply_leaf_value(bi, 0.05 * (cpos as f32), gd);
+                    }
+                    s1.after_batch_update(&mut rng1, gd);
+                }
+                _ => unreachable!("unexpected phase {:?}", s1.phase),
+            }
+        }
+        assert!(s1.screen_funnel_done);
+        assert_eq!(s1.target_turns, s1.root_turns + 4, "must restore main horizon after Stage-0");
+        let max_cnt = s1.cand_cnts.iter().copied().max().unwrap_or(0);
+        // Must be strictly 2 (main_k_worlds), NEVER 3 + 2 = 5!
+        assert_eq!(max_cnt, 2, "screen funnel MUST reset Stage-0 accumulators before main stage (got {max_cnt})");
+        let finalists_cnt = s1.cand_cnts.iter().filter(|&&c| c == 2).count();
+        assert_eq!(finalists_cnt, 2, "only top-2 finalists should be evaluated at main horizon");
+
+        // Case 2: Strong separation in Stage-0 triggers early-stop (zero main-horizon worlds!)
+        let cfg_early = MacroConfig {
+            screen_t_stop: 1.5,
+            ..cfg_promote
+        };
+        let mut s2 = MacroSearch::start(&st, opts, cfg_early);
+        let mut rng2 = GameRng::fast(70002);
+        s2.apply_root_policy(&vec![0.0f32; n_opts], &mut rng2, gd);
+        while !s2.is_done() {
+            match s2.phase {
+                MacroPhase::RolloutPolicy => {
+                    let pend: Vec<(usize, usize)> = s2
+                        .branches
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| !b.rollout_done && b.pending_anchor == 0)
+                        .map(|(i, b)| (i, b.opts.len()))
+                        .collect();
+                    for (bi, n) in pend {
+                        s2.apply_rollout_policy(bi, &vec![0.0f32; n], gd);
+                    }
+                    s2.after_batch_update(&mut rng2, gd);
+                }
+                MacroPhase::LeafValue => {
+                    let pend: Vec<usize> = s2
+                        .branches
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| b.pending_anchor > 0 || (b.rollout_done && b.score.is_none() && !b.is_terminal))
+                        .map(|(i, _)| i)
+                        .collect();
+                    for bi in pend {
+                        let cpos = s2.branches[bi].cand_pos;
+                        let sign = if engine::to_move(&s2.branches[bi].state) == s2.actor {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        let val = if cpos == 0 { 0.80 } else { -0.20 };
+                        s2.apply_leaf_value(bi, sign * val, gd);
+                    }
+                    s2.after_batch_update(&mut rng2, gd);
+                }
+                _ => unreachable!("unexpected phase {:?}", s2.phase),
+            }
+        }
+        // Early-stopped at Stage-0: target_turns never expanded to +4 and all cands have screen_worlds=3!
+        assert_eq!(s2.target_turns, s2.root_turns + 1, "expected early stop at Stage-0 screen horizon");
+        assert!(s2.cand_cnts.iter().all(|&c| c == 3));
+        let res2 = s2.take_result().unwrap();
+        assert_eq!(res2.chosen_idx, s2.macro_cands[0].root_idx);
+    }
+
+    #[test]
+    fn v7_turbo_cand_ratio_pruning_and_mirror_crn_zero_parity() {
+        let gd = game_data();
+        let mut st = engine::new_game(20287002, gd, false);
+        for _ in 0..40 {
+            if st.over {
+                break;
+            }
+            let opts = engine::legal_options(&st, gd);
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) && opts.len() >= 4 {
+                break;
+            }
+            engine::step_trusted(&mut st, &opts[0], gd);
+        }
+        let opts = engine::legal_options(&st, gd);
+        assert!(opts.len() >= 4);
+        // Construct skewed logits: p0 ~ 0.78, p1 ~ 0.17, p2 ~ 0.025, p3 ~ 0.025
+        let mut logits = vec![-10.0f32; opts.len()];
+        logits[0] = 3.45;
+        logits[1] = 1.92;
+        logits[2] = 0.0;
+        logits[3] = 0.0;
+
+        let cfg_base = MacroConfig {
+            num_worlds: 2,
+            horizon_turns: 2,
+            max_cands: 4,
+            min_cand_prob: 0.008,
+            frame_scope: 2,
+            skip_p1_thresh: 0.99,
+            turn_skip_p1_thresh: 0.99,
+            use_public_info_v2: false,
+            ..MacroConfig::default()
+        };
+        let mut sb = MacroSearch::start(&st, opts.clone(), cfg_base);
+        let mut rb = GameRng::fast(70010);
+        sb.apply_root_policy(&logits, &mut rb, gd);
+        assert_eq!(sb.macro_cands.len(), 4, "baseline without cand_min_ratio keeps all 4");
+
+        let cfg_pruned = MacroConfig {
+            cand_min_ratio: 0.10, // 0.10 * 0.78 = 0.078 -> drops p2/p3 (0.025), keeps top-2!
+            ..cfg_base
+        };
+        let mut sp = MacroSearch::start(&st, opts, cfg_pruned);
+        let mut rp = GameRng::fast(70010);
+        sp.apply_root_policy(&logits, &mut rp, gd);
+        assert_eq!(sp.macro_cands.len(), 2, "cand_min_ratio=0.10 must prune weak 3rd/4th cands to top-2");
+
+        // Mirror CRN 0.000 VP invariant with ALL v7 Turbo features enabled!
+        let cfg_v7 = MacroConfig {
+            num_worlds: 2,
+            horizon_turns: 4,
+            sub_horizon_turns: 1,
+            sub_num_worlds: 2,
+            sub_opp_reply_cands: 0,
+            endgame_opp_reply_cands: 2,
+            sub_skip_p1_thresh: 0.85,
+            discard_skip_p1_thresh: 0.65,
+            cand_min_ratio: 0.10,
+            cand_cum_prob: 0.92,
+            rollout_skip_trivial_frames: true,
+            screen_horizon_turns: 1,
+            screen_worlds: 2,
+            screen_top_k: 2,
+            screen_t_stop: 2.0,
+            top_two_racing: true,
+            race_batch_worlds: 2,
+            race_t_stop: 1.8,
+            race_max_worlds: 4,
+            max_rollout_steps: 40,
+            max_cands: 4,
+            opening_worlds: 2,
+            opening_horizon_turns: 4,
+            opening_max_cands: 4,
+            endgame_vp_thresh: -12,
+            endgame_worlds: 2,
+            endgame_horizon_turns: 99,
+            frame_scope: 1,
+            skip_p1_thresh: 0.92,
+            turn_skip_p1_thresh: 0.92,
+            use_public_info_v2: true,
+            ..MacroConfig::default()
+        };
+        let deals = [20287011u64, 20287012u64];
+        let mut games = Vec::new();
+        for &s in &deals {
+            games.push((s, 0u8));
+            games.push((s, 1u8));
+        }
+        let mut runner = MacroH2HRunner::new(
+            &games,
+            &[arknova_core::ids::MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg_v7),
+            UnifiedAgentSpec::Macro(cfg_v7),
+            20287999,
+            2,
+            256,
+            false,
+            gd,
+        );
+        while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+            let b = batch.counts.len();
+            let n_opts: usize = batch.counts.iter().map(|&c| c as usize).sum();
+            let ws = batch.option_words.len().checked_div(n_opts).unwrap_or(1);
+            let ss = batch.scalars.len().checked_div(b).unwrap_or(1);
+            let logits: Vec<f32> = if kind == MacroBatchKind::PolicyOnly {
+                (0..n_opts)
+                    .map(|i| 0.04 * (batch.option_words[i * ws] as f32 * 1.3).sin())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let values: Vec<f32> = if kind == MacroBatchKind::ValueOnly {
+                (0..b)
+                    .map(|r| (batch.scalars[r * ss] * 0.1).tanh())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            runner.submit_evals(&logits, &values, gd);
+        }
+        let res = runner.results(gd);
+        for d in 0..deals.len() {
+            assert_eq!(
+                res[d * 2].scores,
+                res[d * 2 + 1].scores,
+                "v7 Turbo mirror CRN violated on deal {}",
+                deals[d]
+            );
+        }
+    }
+
+    #[test]
+    fn v8_macro_paired_crn_t_dimensionless_is_scale_invariant_and_respects_kmin8() {
+        let gd = game_data();
+        let st = engine::new_game(20269901, gd, false);
+        let opts = engine::legal_options(&st, gd);
+        let cfg = MacroConfig {
+            macro_pac_t_stop: 2.5,
+            macro_pac_min_worlds: 2, // deliberately below floor -> MUST clamp to 8!
+            prior_weight: 0.0,
+            ..MacroConfig::default()
+        };
+        let mut ms = MacroSearch::start(&st, opts, cfg);
+        ms.macro_cands = vec![
+            MacroCand { root_idx: 0, sub_opt: None, prior_logp: -0.5 },
+            MacroCand { root_idx: 1, sub_opt: None, prior_logp: -0.9 },
+        ];
+        // Test exact scale invariance over 8 matched worlds: Q -> c * Q for c in {0.01, 1.0, 100.0}
+        let base_a = [0.42f32, 0.35, 0.51, 0.44, 0.39, 0.48, 0.41, 0.46];
+        let base_b = [0.20f32, 0.22, 0.19, 0.25, 0.21, 0.23, 0.18, 0.24];
+        let mut t_ref: Option<f32> = None;
+        for &c in &[0.01f32, 1.0, 100.0] {
+            ms.cand_world_ids = vec![(0u32..8).collect(), (0u32..8).collect()];
+            ms.cand_world_scores = vec![
+                base_a.iter().map(|&v| v * c).collect(),
+                base_b.iter().map(|&v| v * c).collect(),
+            ];
+            ms.cand_cnts = vec![8, 8];
+            ms.cand_sums = vec![
+                ms.cand_world_scores[0].iter().sum(),
+                ms.cand_world_scores[1].iter().sum(),
+            ];
+            let (t, n) = ms.paired_crn_t_dimensionless(0, 1);
+            assert_eq!(n, 8);
+            assert!(t > 10.0, "expected strong positive t, got {t}");
+            if let Some(tr) = t_ref {
+                assert!(
+                    (t - tr).abs() < 1e-4,
+                    "dimensionless t MUST be invariant under Q -> c*Q: ref={tr}, c={c} -> {t}"
+                );
+            } else {
+                t_ref = Some(t);
+            }
+            assert!(
+                ms.macro_pac_is_decided(&[0, 1]),
+                "PAC must decide at 8 worlds when t >> 2.5"
+            );
+        }
+        // Hard floor K_min >= 8: 7 worlds MUST NOT trigger PAC even with huge t!
+        ms.cand_world_ids = vec![(0u32..7).collect(), (0u32..7).collect()];
+        ms.cand_world_scores = vec![base_a[..7].to_vec(), base_b[..7].to_vec()];
+        ms.cand_cnts = vec![7, 7];
+        ms.cand_sums = vec![
+            ms.cand_world_scores[0].iter().sum(),
+            ms.cand_world_scores[1].iter().sum(),
+        ];
+        assert!(
+            !ms.macro_pac_is_decided(&[0, 1]),
+            "PAC MUST enforce K_min >= 8 hard floor even when cfg.macro_pac_min_worlds < 8!"
+        );
+        // Zero-variance exact tie (mean == 0, se == 0) MUST return t == 0.0 and NEVER PAC-stop!
+        ms.cand_world_ids = vec![(0u32..8).collect(), (0u32..8).collect()];
+        ms.cand_world_scores = vec![vec![0.5; 8], vec![0.5; 8]];
+        ms.cand_cnts = vec![8, 8];
+        ms.cand_sums = vec![4.0, 4.0];
+        let (t_tie, n_tie) = ms.paired_crn_t_dimensionless(0, 1);
+        assert_eq!(n_tie, 8);
+        assert_eq!(t_tie, 0.0);
+        assert!(!ms.macro_pac_is_decided(&[0, 1]));
+    }
+
+    #[test]
+    fn v8_macro_selective_3ply_gate_and_accumulator_reset() {
+        let gd = game_data();
+        let (st, pks) = advance_to_midgame(20269902, MapId::Map0, 10, gd);
+        let actor = engine::to_move(&st);
+        let run_at = |turns_pp: u16| -> MacroResult {
+            let mut s = st.clone();
+            s.players[actor as usize].turns_taken = turns_pp;
+            let cfg = MacroConfig {
+                num_worlds: 8,
+                horizon_turns: 4,
+                max_cands: 3,
+                skip_p1_thresh: 0.999,
+                turn_skip_p1_thresh: 0.999,
+                halving_first_worlds: 0,
+                opp_reply_cands: 2,
+                opp_pikl_eta: 6.0,
+                me_next_cands: 0,
+                verify_extra_worlds: 0,
+                verify_stage3_worlds: 0,
+                macro_pac_t_stop: 0.0,
+                macro_selective_3ply_me_cands: 2,
+                macro_selective_3ply_min_turn: 12,
+                macro_selective_3ply_z: 100.0, // force close gate whenever turn & frame pass
+                macro_selective_3ply_worlds: 4,
+                ..MacroConfig::default()
+            };
+            let mut runner = SingleMacroRunner::new_with_knowledge(
+                &s,
+                Some(&pks[actor as usize]),
+                cfg,
+                20269903,
+                1,
+                128,
+                gd,
+            )
+            .unwrap();
+            while let Some((kind, batch)) = runner.next_batch(gd) {
+                let bs = batch.counts.len();
+                match kind {
+                    MacroBatchKind::PolicyOnly => {
+                        let tot: usize = batch.counts.iter().map(|&c| c as usize).sum();
+                        runner.submit_evals(&vec![0.0f32; tot], &[], gd).unwrap();
+                    }
+                    MacroBatchKind::ValueOnly => {
+                        runner.submit_evals(&[], &vec![0.1f32; bs], gd).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            runner.search.take_result().unwrap()
+        };
+        let r_early = run_at(11);
+        assert_eq!(
+            r_early.macro_selective_3ply_triggers, 0,
+            "Selective 3-Ply MUST NOT fire below T=12 per-player turn!"
+        );
+        let r_late = run_at(12);
+        assert_eq!(
+            r_late.macro_selective_3ply_triggers, 1,
+            "Selective 3-Ply MUST fire on Turn frame at T>=12 when |t_pure| < z_close!"
+        );
+        assert!(r_late.verified);
+    }
+
+    #[test]
+    fn v8_macro_legacy_v43_defaults_zero_diff_and_aa_mirror_exact_zero() {
+        let gd = game_data();
+        let cfg_v8 = MacroConfig {
+            num_worlds: 12,
+            opening_worlds: 12,
+            endgame_worlds: 12,
+            horizon_turns: 4,
+            opening_horizon_turns: 4,
+            endgame_horizon_turns: 8,
+            max_rollout_steps: 80,
+            max_cands: 4,
+            build_per_bucket: 2,
+            halving_first_worlds: 6,
+            opp_reply_cands: 2,
+            opp_pikl_eta: 6.0,
+            verify_extra_worlds: 4,
+            verify_stage3_worlds: 4,
+            macro_pac_t_stop: 3.0,
+            macro_pac_min_worlds: 8,
+            macro_pac_batch_worlds: 4,
+            macro_low_roi_worlds: 8,
+            macro_late_boost_min_turn: 12,
+            macro_late_boost_worlds: 4,
+            macro_selective_3ply_me_cands: 2,
+            macro_selective_3ply_min_turn: 12,
+            macro_selective_3ply_z: 1.5,
+            macro_selective_3ply_worlds: 8,
+            ..MacroConfig::default()
+        };
+        let mut runner = MacroH2HRunner::new(
+            &[(20269905, 0), (20269905, 1)],
+            &[MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg_v8),
+            UnifiedAgentSpec::Macro(cfg_v8),
+            20269905,
+            2,
+            256,
+            false,
+            gd,
+        );
+        while let Some((_mid, kind, batch)) = runner.next_batch(gd) {
+            let b = batch.counts.len();
+            let n_opts: usize = batch.counts.iter().map(|&c| c as usize).sum();
+            let ws = batch.option_words.len().checked_div(n_opts).unwrap_or(1);
+            let ss = batch.scalars.len().checked_div(b).unwrap_or(1);
+            let logits: Vec<f32> = if kind == MacroBatchKind::PolicyOnly {
+                (0..n_opts)
+                    .map(|i| 0.05 * (batch.option_words[i * ws] as f32 * 1.1).sin())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let values: Vec<f32> = if kind == MacroBatchKind::ValueOnly {
+                (0..b)
+                    .map(|r| (batch.scalars[r * ss] * 0.1).tanh())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            runner.submit_evals(&logits, &values, gd);
+        }
+        let res = runner.results(gd);
+        assert_eq!(res.len(), 2);
+        assert_eq!(res[0].scores, res[1].scores, "v8_macro A/A mirror MUST be bit-exact 0.000 VP!");
+        let tel = runner.telemetry();
+        assert!(
+            tel.side_a.searches > 0 && tel.side_b.searches > 0,
+            "both sides must have executed v8_macro searches"
+        );
+        assert_eq!(
+            tel.side_a.macro_pac_early_stops, tel.side_b.macro_pac_early_stops,
+            "A/A mirror PAC early-stop count must match symmetrically"
+        );
+    }
+
+    #[test]
+    fn macro_h2h_and_single_enc_v21_heterogeneous_isolation() {
+        let gd = game_data();
+        // 1. Heterogeneous H2H: Side A = native enc_v21 Macro, Side B = enc_v20 Macro
+        let cfg_v21 = MacroConfig {
+            num_worlds: 4,
+            opening_worlds: 4,
+            endgame_worlds: 4,
+            horizon_turns: 2,
+            opening_horizon_turns: 2,
+            endgame_horizon_turns: 4,
+            max_cands: 2,
+            opening_max_cands: 2,
+            build_per_bucket: 2,
+            verify_extra_worlds: 0,
+            verify_stage3_worlds: 0,
+            enc_v21: true,
+            collect_history: true,
+            ..MacroConfig::default()
+        };
+        let cfg_v20 = MacroConfig {
+            enc_v21: false,
+            enc_v20: true,
+            collect_history: true,
+            ..cfg_v21
+        };
+        let mut runner = MacroH2HRunner::new(
+            &[(20354001, 0)],
+            &[MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg_v21),
+            UnifiedAgentSpec::Macro(cfg_v20),
+            20354010,
+            2,
+            128,
+            false,
+            gd,
+        );
+        assert!(runner.model_enc_v21(0));
+        assert!(!runner.model_enc_v21(1));
+        assert!(!runner.model_enc_v20(0));
+        assert!(runner.model_enc_v20(1));
+        // Must refuse merging heterogeneous generations (fail-closed Err)
+        assert!(runner.set_merge_same_model(true).is_err());
+        assert!(!runner.merge_same_model);
+
+        let mut saw_v21_pol = 0usize;
+        let mut saw_v21_val = 0usize;
+        let mut saw_v20_pol = 0usize;
+        let mut saw_v20_val = 0usize;
+        let mut steps = 0usize;
+        while !runner.is_done() && steps < 40 {
+            let Some((mid, kind, _priv)) = runner.peek_next_batch() else {
+                break;
+            };
+            steps += 1;
+            if runner.model_enc_v21(mid) {
+                let (m2, k2, slabs) = runner.next_batch_v21(gd).unwrap().unwrap();
+                assert_eq!((m2, k2), (mid, kind));
+                if kind == MacroBatchKind::PolicyOnly {
+                    assert!(!slabs.privileged, "v21 PolicyOnly MUST NOT carry priv_slab!");
+                    saw_v21_pol += 1;
+                    let logits = vec![0.0f32; slabs.total_options];
+                    runner.submit_evals(&logits, &[], gd);
+                } else {
+                    assert!(slabs.privileged, "v21 ValueOnly MUST carry priv_slab when use_privileged_value=true");
+                    saw_v21_val += 1;
+                    let vals = vec![0.0f32; slabs.batch_size];
+                    runner.submit_evals(&[], &vals, gd);
+                }
+            } else {
+                let (m2, k2, bv20) = runner.next_batch_v20(gd).unwrap();
+                assert_eq!((m2, k2), (mid, kind));
+                assert!(bv20.enc_v20);
+                if kind == MacroBatchKind::PolicyOnly {
+                    saw_v20_pol += 1;
+                    let logits = vec![0.0f32; bv20.base.total_options];
+                    runner.submit_evals(&logits, &[], gd);
+                } else {
+                    saw_v20_val += 1;
+                    let vals = vec![0.0f32; bv20.base.batch_size];
+                    runner.submit_evals(&[], &vals, gd);
+                }
+            }
+        }
+        assert!(saw_v21_pol > 0 && saw_v21_val > 0, "Side A must emit v21 policy+value batches");
+        assert!(saw_v20_pol > 0 && saw_v20_val > 0, "Side B must emit v20 policy+value batches");
+
+        // 2. SingleMacroRunner with enc_v21=true (online interactive MacroSearcher path)
+        let mut st = engine::new_game_with_seat_maps(20354020, [MapId::PlanA, MapId::PlanA], gd, false);
+        let mut hist = PublicHistoryTracker::new();
+        for _ in 0..16 {
+            if st.over {
+                break;
+            }
+            let opts = engine::legal_options(&st, gd);
+            let actor = engine::to_move(&st);
+            let snap = PublicPreSnap::capture(&st, actor);
+            engine::step_trusted(&mut st, &opts[0], gd);
+            hist.record_public_action_snap(actor, &snap, &opts[0], &st, gd);
+        }
+        let mut single = SingleMacroRunner::new_with_knowledge_and_tracker(
+            &st,
+            None,
+            [0.0; PUB_HISTORY_DIM],
+            Some(&hist),
+            cfg_v21,
+            20354030,
+            2,
+            128,
+            gd,
+        )
+        .unwrap();
+        assert!(single.enc_v21());
+        let mut s_pol = 0usize;
+        let mut s_val = 0usize;
+        while !single.is_done() {
+            let Some((kind, slabs)) = single.next_batch_v21(gd).unwrap() else {
+                break;
+            };
+            if kind == MacroBatchKind::PolicyOnly {
+                assert!(!slabs.privileged);
+                s_pol += 1;
+                let logits = vec![0.0f32; slabs.total_options];
+                single.submit_evals(&logits, &[], gd).unwrap();
+            } else {
+                s_val += 1;
+                let vals = vec![0.0f32; slabs.batch_size];
+                single.submit_evals(&[], &vals, gd).unwrap();
+            }
+        }
+        let (out, _key_json, _probs) = single.take_result_bundle(gd).unwrap();
+        assert!(s_pol > 0 && s_val > 0, "SingleMacroRunner(enc_v21) must emit policy+value slabs");
+        assert!(out.chosen_idx < engine::legal_options(&st, gd).len());
+    }
+
+    #[test]
+    fn wave1_p1_set_merge_same_model_fail_closed_all_5_specs() {
+        let gd = game_data();
+        let base = MacroConfig {
+            num_worlds: 2,
+            horizon_turns: 2,
+            max_rollout_steps: 20,
+            max_cands: 2,
+            opening_worlds: 2,
+            opening_horizon_turns: 2,
+            opening_max_cands: 2,
+            v18_housing: true,
+            enc_v20: false,
+            enc_v21: false,
+            collect_history: false,
+            use_privileged_value: true,
+            ..MacroConfig::default()
+        };
+        let games = [(20369910, 0u8)];
+        let maps = [MapId::Map0];
+
+        // 1. Identical specs -> Ok(()) and merge enabled
+        let mut r_ok = MacroH2HRunner::new(
+            &games,
+            &maps,
+            UnifiedAgentSpec::Macro(base),
+            UnifiedAgentSpec::Macro(base),
+            20369911,
+            1,
+            64,
+            false,
+            gd,
+        );
+        assert!(r_ok.set_merge_same_model(true).is_ok());
+        assert!(r_ok.merge_same_model);
+        assert!(r_ok.set_merge_same_model(false).is_ok());
+        assert!(!r_ok.merge_same_model);
+
+        // 2. All 5 heterogeneous spec mismatches must fail-closed with Err and merge_same_model==false
+        let cases: [(&str, MacroConfig, MacroConfig); 5] = [
+            (
+                "enc_v21",
+                MacroConfig { enc_v21: true, collect_history: true, ..base },
+                MacroConfig { enc_v21: false, collect_history: true, ..base },
+            ),
+            (
+                "enc_v20",
+                MacroConfig { enc_v20: true, ..base },
+                MacroConfig { enc_v20: false, ..base },
+            ),
+            (
+                "v18_housing",
+                MacroConfig { v18_housing: true, ..base },
+                MacroConfig { v18_housing: false, ..base },
+            ),
+            (
+                "collect_history",
+                MacroConfig { collect_history: true, ..base },
+                MacroConfig { collect_history: false, ..base },
+            ),
+            (
+                "privileged_value",
+                MacroConfig { use_privileged_value: true, ..base },
+                MacroConfig { use_privileged_value: false, ..base },
+            ),
+        ];
+        for (name, sa, sb) in cases {
+            let mut r = MacroH2HRunner::new(
+                &games,
+                &maps,
+                UnifiedAgentSpec::Macro(sa),
+                UnifiedAgentSpec::Macro(sb),
+                20369912,
+                1,
+                64,
+                false,
+                gd,
+            );
+            let err = r
+                .set_merge_same_model(true)
+                .expect_err(&format!("mismatch on {name} must return Err"));
+            assert!(
+                err.contains(name),
+                "error for {name} mismatch should identify '{name}', got: {err}"
+            );
+            assert!(!r.merge_same_model, "merge_same_model must stay false on {name}");
+        }
+    }
+
+    #[test]
+    fn wave1_p1_value_only_defer_no_preempt_and_bounded_wait() {
+        let gd = game_data();
+        // Construct a runner with two identical specs and drive it to a state where both PolicyOnly
+        // and ValueOnly queues are non-empty, then verify exact select_next_queue prioritization.
+        let cfg = MacroConfig {
+            num_worlds: 4,
+            horizon_turns: 2,
+            max_rollout_steps: 24,
+            max_cands: 2,
+            opening_worlds: 4,
+            opening_horizon_turns: 2,
+            opening_max_cands: 2,
+            frame_scope: 2,
+            skip_p1_thresh: 0.9999,
+            turn_skip_p1_thresh: 0.9999,
+            ..MacroConfig::default()
+        };
+        let mut games = Vec::new();
+        for i in 0..24u64 {
+            games.push((20369920 + i, 0u8));
+            games.push((20369920 + i, 1u8));
+        }
+        let mut runner = MacroH2HRunner::new(
+            &games,
+            &[MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg),
+            UnifiedAgentSpec::Macro(cfg),
+            20369921,
+            2,
+            2048,
+            false,
+            gd,
+        );
+        runner.set_merge_same_model(true).unwrap();
+
+        // Advance until both PolicyOnly (k=0) and ValueOnly (k=1) are simultaneously queued
+        let mut found_dual = false;
+        for _ in 0..80 {
+            let (q_est, _) = runner.estimate_queue_sizes();
+            if q_est[0][0] > q_est[0][1] && q_est[0][1] > 0 {
+                found_dual = true;
+                break;
+            }
+            let Some((_m, kind, batch)) = runner.next_batch(gd) else {
+                break;
+            };
+            let b = batch.counts.len();
+            let n_opts: usize = batch.counts.iter().map(|&c| c as usize).sum();
+            match kind {
+                MacroBatchKind::PolicyOnly => runner.submit_evals(&vec![0.0f32; n_opts], &[], gd),
+                MacroBatchKind::ValueOnly => runner.submit_evals(&[], &vec![0.0f32; b], gd),
+                _ => unreachable!(),
+            }
+        }
+        assert!(found_dual, "expected simultaneous PolicyOnly and ValueOnly queues");
+        let (q_est, _) = runner.estimate_queue_sizes();
+        let val_sz = q_est[0][1];
+        assert!(val_sz > 0 && val_sz < q_est[0][0]);
+
+        // Case 1: ValueOnly(sz < 256, age = 1) must NOT preempt larger PolicyOnly
+        runner.queue_wait_age = [[0; 4]; 2];
+        runner.queue_wait_age[0][1] = 1;
+        let (_, k1, _) = runner.select_next_queue().unwrap();
+        assert_eq!(k1, MacroBatchKind::PolicyOnly);
+
+        // Case 2: Small ValueOnly(sz < 256, age = 8) STILL defers behind saturated PolicyOnly!
+        if val_sz < 256 {
+            runner.queue_wait_age = [[0; 4]; 2];
+            runner.queue_wait_age[0][1] = 8;
+            let (_, k8, _) = runner.select_next_queue().unwrap();
+            assert_eq!(
+                k8,
+                MacroBatchKind::PolicyOnly,
+                "small ValueOnly(sz={val_sz}, age=8) must defer behind PolicyOnly"
+            );
+        }
+
+        // Case 3: ValueOnly at age = 16 MUST dispatch (bounded starvation guarantee!)
+        runner.queue_wait_age = [[0; 4]; 2];
+        runner.queue_wait_age[0][1] = 16;
+        let (_, k16, _) = runner.select_next_queue().unwrap();
+        assert_eq!(
+            k16,
+            MacroBatchKind::ValueOnly,
+            "ValueOnly at age=16 must dispatch"
+        );
+
+        // Deterministic boundary matrix on pure kernel (#288 #P1-1 exact assertions):
+        let q_small = [[2048usize, 32, 0, 0], [0, 0, 0, 0]];
+        let q_med = [[2048usize, 256, 0, 0], [0, 0, 0, 0]];
+        let greedy = [0usize; 2];
+        // ValueOnly(sz=32, age=8) defers behind saturated PolicyOnly(2048)
+        let (_, k_s8, _) = MacroH2HRunner::select_queue_from_estimates(
+            &q_small,
+            &greedy,
+            &[[0, 8, 0, 0], [0, 0, 0, 0]],
+            0,
+            3072,
+            100,
+        )
+        .unwrap();
+        assert_eq!(k_s8, MacroBatchKind::PolicyOnly);
+        // ValueOnly(sz=32, age=16) dispatches
+        let (_, k_s16, _) = MacroH2HRunner::select_queue_from_estimates(
+            &q_small,
+            &greedy,
+            &[[0, 16, 0, 0], [0, 0, 0, 0]],
+            0,
+            3072,
+            100,
+        )
+        .unwrap();
+        assert_eq!(k_s16, MacroBatchKind::ValueOnly);
+        // ValueOnly(sz=256, age=1) MUST NOT preempt saturated PolicyOnly(2048)!
+        let (_, k_m1, _) = MacroH2HRunner::select_queue_from_estimates(
+            &q_med,
+            &greedy,
+            &[[0, 1, 0, 0], [0, 0, 0, 0]],
+            0,
+            3072,
+            100,
+        )
+        .unwrap();
+        assert_eq!(k_m1, MacroBatchKind::PolicyOnly);
+        // ValueOnly(sz=256, age=8) dispatches cleanly
+        let (_, k_m8, _) = MacroH2HRunner::select_queue_from_estimates(
+            &q_med,
+            &greedy,
+            &[[0, 8, 0, 0], [0, 0, 0, 0]],
+            0,
+            3072,
+            100,
+        )
+        .unwrap();
+        assert_eq!(k_m8, MacroBatchKind::ValueOnly);
+        // RootBelief(sz=1, age=6) still preempts with prio=2 (RT-71)
+        let q_rb = [[2048usize, 256, 0, 1], [0, 0, 0, 0]];
+        let (_, k_rb, _) = MacroH2HRunner::select_queue_from_estimates(
+            &q_rb,
+            &greedy,
+            &[[0, 16, 0, 6], [0, 0, 0, 0]],
+            0,
+            3072,
+            100,
+        )
+        .unwrap();
+        assert_eq!(k_rb, MacroBatchKind::RootBelief);
+    }
+
+    #[test]
+    fn wave1_p2a_next_batch_into_v21_parity_and_idempotent_overflow() {
+        use arknova_encode::v21::{
+            fp16_state_stride, int_i16_stride, int_u8_stride, OPT_I16_STRIDE, OPT_NUMBERS_V21,
+            OPT_U8_STRIDE, PRIV_FP16_STRIDE,
+        };
+        use arknova_encode::vocab as EV;
+
+        let gd = game_data();
+        let cfg = MacroConfig {
+            num_worlds: 2,
+            horizon_turns: 2,
+            max_rollout_steps: 24,
+            max_cands: 2,
+            opening_worlds: 2,
+            opening_horizon_turns: 2,
+            opening_max_cands: 2,
+            frame_scope: 2,
+            skip_p1_thresh: 0.9999,
+            turn_skip_p1_thresh: 0.9999,
+            enc_v21: true,
+            collect_history: true,
+            use_privileged_value: true,
+            ..MacroConfig::default()
+        };
+        let games = [(20369930, 0u8), (20369930, 1u8)];
+        let maps = [MapId::Map0];
+        let mut r_ref = MacroH2HRunner::new(
+            &games,
+            &maps,
+            UnifiedAgentSpec::Macro(cfg),
+            UnifiedAgentSpec::Macro(cfg),
+            20369931,
+            2,
+            128,
+            false,
+            gd,
+        );
+        let mut r_into = MacroH2HRunner::new(
+            &games,
+            &maps,
+            UnifiedAgentSpec::Macro(cfg),
+            UnifiedAgentSpec::Macro(cfg),
+            20369931,
+            2,
+            128,
+            false,
+            gd,
+        );
+        r_ref.set_merge_same_model(true).unwrap();
+        r_into.set_merge_same_model(true).unwrap();
+
+        let max_b = 128usize;
+        let max_pk = EV::N_SET_SLOTS_2P;
+        let max_opt = 16384usize;
+        let mut fp16_buf = vec![0u16; max_b * fp16_state_stride(max_pk)];
+        let mut u8_buf = vec![0u8; max_b * int_u8_stride(max_pk)];
+        let mut i16_buf = vec![0i16; max_b * int_i16_stride(max_pk)];
+        let mut ps_buf = vec![-321i16; max_b * EV::PRIV_SLOTS];
+        let mut pfp_buf = vec![0xFACEu16; max_b * PRIV_FP16_STRIDE];
+        let mut ofp16_buf = vec![0u16; max_opt * OPT_NUMBERS_V21];
+        let mut oi16_buf = vec![0i16; max_opt * OPT_I16_STRIDE];
+        let mut ou8_buf = vec![0u8; max_opt * OPT_U8_STRIDE];
+        let mut ocnt_buf = vec![0i32; max_b];
+        let mut oown_buf = vec![0i32; max_opt];
+
+        let mut saw_pol = 0usize;
+        let mut saw_val = 0usize;
+        let mut tested_overflow = false;
+        for _ in 0..40 {
+            let Some((m_ref, k_ref, b_ref)) = r_ref.next_batch_v21(gd).unwrap() else {
+                break;
+            };
+            let need_priv = b_ref.privileged;
+            let need_opts = !matches!(k_ref, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
+
+            // Force an idempotent BufferTooSmall overflow on the first PolicyOnly batch
+            if need_opts && !tested_overflow && b_ref.total_options > 2 {
+                tested_overflow = true;
+                let age_before = r_into.queue_wait_age;
+                let mut sb_small = PackedV21StateBuffers {
+                    fp16_slab: &mut fp16_buf,
+                    int_u8_slab: &mut u8_buf,
+                    int_i16_slab: &mut i16_buf,
+                    priv_sets: None,
+                    priv_fp16_slab: None,
+                };
+                let mut tiny_ofp = vec![0u16; OPT_NUMBERS_V21];
+                let mut tiny_oi16 = vec![0i16; OPT_I16_STRIDE];
+                let mut tiny_ou8 = vec![0u8; OPT_U8_STRIDE];
+                let mut tiny_own = vec![0i32; 1];
+                let mut ob_small = PackedV21OptionBuffers {
+                    opt_fp16: &mut tiny_ofp,
+                    opt_i16_slab: &mut tiny_oi16,
+                    opt_u8_slab: &mut tiny_ou8,
+                    opt_counts: &mut ocnt_buf,
+                    opt_owner: &mut tiny_own,
+                };
+                let err = r_into
+                    .next_batch_into_v21(&mut sb_small, Some(&mut ob_small), gd)
+                    .unwrap_err();
+                assert!(matches!(err, PpoError::BufferTooSmall(_)));
+                assert!(r_into.pending_key.is_none(), "pending_key must stay None on overflow");
+                assert_eq!(r_into.queue_wait_age, age_before, "queue_wait_age must stay unchanged on overflow");
+            }
+
+            if !need_priv {
+                ps_buf.fill(-321);
+                pfp_buf.fill(0xFACE);
+            }
+            let mut sb = PackedV21StateBuffers {
+                fp16_slab: &mut fp16_buf,
+                int_u8_slab: &mut u8_buf,
+                int_i16_slab: &mut i16_buf,
+                priv_sets: if need_priv { Some(&mut ps_buf) } else { None },
+                priv_fp16_slab: if need_priv { Some(&mut pfp_buf) } else { None },
+            };
+            let mut ob = PackedV21OptionBuffers {
+                opt_fp16: &mut ofp16_buf,
+                opt_i16_slab: &mut oi16_buf,
+                opt_u8_slab: &mut ou8_buf,
+                opt_counts: &mut ocnt_buf,
+                opt_owner: &mut oown_buf,
+            };
+            let meta = r_into
+                .next_batch_into_v21(&mut sb, if need_opts { Some(&mut ob) } else { None }, gd)
+                .unwrap()
+                .expect("into runner must emit matching batch");
+
+            assert_eq!(meta.model_id, m_ref);
+            assert_eq!(meta.kind, k_ref);
+            assert_eq!(meta.batch_size, b_ref.batch_size);
+            assert_eq!(meta.pack_len, b_ref.pack_len);
+            assert_eq!(meta.total_options, b_ref.total_options);
+            assert_eq!(meta.privileged, b_ref.privileged);
+            assert_eq!(r_into.last_batch_side_counts(), r_ref.last_batch_side_counts());
+            assert_eq!(r_into.last_value_score_centers(), r_ref.last_value_score_centers());
+            assert_eq!(&fp16_buf[..b_ref.fp16_slab.len()], &b_ref.fp16_slab[..]);
+            assert_eq!(&u8_buf[..b_ref.int_u8_slab.len()], &b_ref.int_u8_slab[..]);
+            assert_eq!(&i16_buf[..b_ref.int_i16_slab.len()], &b_ref.int_i16_slab[..]);
+            if need_priv {
+                assert_eq!(&ps_buf[..b_ref.priv_sets.len()], &b_ref.priv_sets[..]);
+                assert_eq!(&pfp_buf[..b_ref.priv_fp16_slab.len()], &b_ref.priv_fp16_slab[..]);
+            } else {
+                assert!(ps_buf.iter().all(|&x| x == -321));
+                assert!(pfp_buf.iter().all(|&x| x == 0xFACE));
+            }
+            if need_opts {
+                saw_pol += 1;
+                assert_eq!(&ofp16_buf[..b_ref.opt_fp16.len()], &b_ref.opt_fp16[..]);
+                assert_eq!(&oi16_buf[..b_ref.opt_i16_slab.len()], &b_ref.opt_i16_slab[..]);
+                assert_eq!(&ou8_buf[..b_ref.opt_u8_slab.len()], &b_ref.opt_u8_slab[..]);
+                assert_eq!(&ocnt_buf[..b_ref.batch_size], &b_ref.opt_counts[..]);
+                assert_eq!(&oown_buf[..b_ref.total_options], &b_ref.opt_owner[..]);
+                let logits = vec![0.0f32; b_ref.total_options];
+                r_ref.submit_evals(&logits, &[], gd);
+                r_into.submit_evals(&logits, &[], gd);
+            } else {
+                saw_val += 1;
+                let vals = vec![0.0f32; b_ref.batch_size];
+                r_ref.submit_evals(&[], &vals, gd);
+                r_into.submit_evals(&[], &vals, gd);
+            }
+        }
+        assert!(tested_overflow, "must test BufferTooSmall overflow path");
+        assert!(saw_pol > 0 && saw_val > 0, "must cover both PolicyOnly and ValueOnly");
+    }
+
+    #[test]
+    fn wave1_unified_sample_preserves_history_tracker_for_v21_drain() {
+        use arknova_encode::v21::{fp16_state_stride, ACTION_SLOTS_V21_DIM, SCALARS_V21_DIM};
+        use arknova_encode::public_history::PUB_HISTORY_V2_DIM;
+
+        let gd = game_data();
+        let cfg = MacroConfig {
+            num_worlds: 2,
+            horizon_turns: 2,
+            max_rollout_steps: 20,
+            max_cands: 2,
+            opening_worlds: 2,
+            opening_horizon_turns: 2,
+            opening_max_cands: 2,
+            frame_scope: 2,
+            skip_p1_thresh: 0.9999,
+            turn_skip_p1_thresh: 0.9999,
+            enc_v21: true,
+            collect_history: true,
+            ..MacroConfig::default()
+        };
+        let mut runner = MacroH2HRunner::new(
+            &[(20369940, 0u8)],
+            &[MapId::Map0],
+            UnifiedAgentSpec::Macro(cfg),
+            UnifiedAgentSpec::Macro(cfg),
+            20369941,
+            2,
+            128,
+            false,
+            gd,
+        );
+        runner.pcr_cfg = MacroPcrExportConfig {
+            record_unified: true,
+            unified_seat_mask: 0b11,
+            unified_max_samples: 500,
+            ..MacroPcrExportConfig::default()
+        };
+        // Play until at least 18 game decisions so PublicHistoryTracker accumulates non-zero events
+        let mut steps = 0usize;
+        while !runner.is_done() && steps < 300 {
+            let Some((_m, kind, batch)) = runner.next_batch_v21(gd).unwrap() else {
+                break;
+            };
+            steps += 1;
+            match kind {
+                MacroBatchKind::PolicyOnly => {
+                    runner.submit_evals(&vec![0.0f32; batch.total_options], &[], gd);
+                }
+                MacroBatchKind::ValueOnly => {
+                    runner.submit_evals(&[], &vec![0.0f32; batch.batch_size], gd);
+                }
+                _ => unreachable!(),
+            }
+            if runner.slots[0].pending_unified.len() >= 18 {
+                break;
+            }
+        }
+        let samples = &runner.slots[0].pending_unified;
+        assert!(samples.len() >= 12, "expected unified samples recorded");
+        assert!(
+            samples.iter().all(|s| s.history_tracker.is_some()),
+            "build_unified_sample must populate history_tracker"
+        );
+        let enc_cfg = EncodeConfig {
+            max_seats: 2,
+            privileged: true,
+            compact_option_cells: true,
+            omit_option_effects: true,
+            v18_housing: true,
+        };
+        let drained = encode_unified_drain_batch_with_v21(
+            samples.clone(),
+            enc_cfg,
+            true,
+            true,
+            &runner.pool,
+            gd,
+        );
+        let slabs = drained.v21_slabs.expect("enc_v21 unified drain must attach v21_slabs");
+        let stride = fp16_state_stride(slabs.pack_len);
+        let ph_off = SCALARS_V21_DIM + ACTION_SLOTS_V21_DIM;
+        let mut nz_count = 0usize;
+        for bi in 0..slabs.batch_size {
+            let row = &slabs.fp16_slab[bi * stride + ph_off..bi * stride + ph_off + PUB_HISTORY_V2_DIM];
+            if row.iter().any(|&bits| bits != 0 && bits != 0x8000) {
+                nz_count += 1;
+            }
+        }
+        assert!(
+            nz_count > 0,
+            "pub_history_v2[130] in v21 unified drain must be non-zero after midgame actions"
+        );
+    }
+
+    #[test]
+    fn rare_special_build_buckets_10_11_exempt_in_act_build_root_and_turn_macro_expansion() {
+        use arknova_core::ids::ActionKind;
+        use arknova_core::state::BuildVerb;
+
+        let gd = game_data();
+        // Build a real live Turn state where Seat 0 has Build II upgraded + $30 cash + Build at strength 5!
+        let mut st_turn = engine::new_game_with_map(20372900, MapId::Map0, gd, false);
+        let mut rng = GameRng::fast(20372901);
+        for _ in 0..40 {
+            if st_turn.over {
+                break;
+            }
+            if matches!(st_turn.stack.last(), Some(Frame::Turn { .. })) {
+                break;
+            }
+            let opts = engine::legal_options(&st_turn, gd);
+            let idx = rng.randrange(opts.len());
+            engine::step_trusted(&mut st_turn, &opts[idx], gd);
+        }
+        assert!(matches!(st_turn.stack.last(), Some(Frame::Turn { .. })));
+        let actor = engine::to_move(&st_turn) as usize;
+        st_turn.players[actor].money = 30;
+        st_turn.players[actor].set_upgraded(ActionKind::Build);
+        // Put Build at slot 4 (strength 5) so BOTH ReptileHouse (size 5) and Aviary (size 5) are 100% legal!
+        let build_pos = st_turn.players[actor]
+            .slots
+            .iter()
+            .position(|&a| a == ActionKind::Build)
+            .expect("Build must be in slots");
+        st_turn.players[actor].slots.swap(build_pos, 4);
+
+        // Step into Frame::ActBuild with strength 5 to obtain REAL legal Build-II options containing Buckets 10 & 11!
+        let turn_opts = engine::legal_options(&st_turn, gd);
+        let build_act_idx = turn_opts
+            .iter()
+            .position(|o| matches!(o, ActionKey::Act { action: ActionKind::Build, .. }))
+            .expect("Act(Build) must be legal at Turn");
+        let mut st_build = st_turn.clone();
+        engine::step_trusted(&mut st_build, &turn_opts[build_act_idx], gd);
+        assert!(matches!(st_build.stack.last(), Some(Frame::ActBuild { .. })));
+        let build_opts = engine::legal_options(&st_build, gd);
+
+        // Find real legal representatives for >= 5 regular buckets + ReptileHouse (10) + Aviary (11)
+        let mut by_bkt: [Vec<usize>; 13] = std::array::from_fn(|_| Vec::new());
+        for (i, o) in build_opts.iter().enumerate() {
+            by_bkt[act_build_bucket(o)].push(i);
+        }
+        assert!(!by_bkt[10].is_empty(), "live Build-II state must have legal ReptileHouse placements");
+        assert!(!by_bkt[11].is_empty(), "live Build-II state must have legal Aviary placements");
+        let rh_top1 = by_bkt[10][0];
+        let av_top1 = by_bkt[11][0];
+
+        // Construct realistic starved-prior logits: 5 regular buckets share ~99.8% prob,
+        // while ALL ReptileHouse get <= 0.04% (rh_top1 = 0.0004) and ALL Aviary get <= 0.05% (av_top1 = 0.0005)!
+        let build_logits_for = |opts: &[ActionKey], top_reg_prob: f32| -> Vec<f32> {
+            let mut probs = vec![1e-6f32; opts.len()];
+            let mut reg_assigned = 0usize;
+            let reg_mass = [top_reg_prob, 0.04f32, 0.03f32, 0.02f32, 0.015f32];
+            for bkt in [0usize, 1, 2, 3, 4] {
+                if let Some(i) = opts.iter().position(|o| act_build_bucket(o) == bkt) {
+                    if reg_assigned < reg_mass.len() {
+                        probs[i] = reg_mass[reg_assigned];
+                        reg_assigned += 1;
+                    }
+                }
+            }
+            if let Some(i) = opts.iter().position(|o| act_build_bucket(o) == 10) {
+                probs[i] = 0.0004;
+            }
+            if let Some(i) = opts.iter().position(|o| act_build_bucket(o) == 11) {
+                probs[i] = 0.0005;
+            }
+            probs.into_iter().map(|p| p.ln()).collect()
+        };
+
+        // --- PATH A & B: ActBuild Root Frame (v43_fast / v9_fast non-v5 path + cand_min_ratio/cand_cum_prob protection!) ---
+        for (cand_min_ratio, cand_cum_prob, top_p) in [
+            (0.0f32, 0.0f32, 0.55f32),   // v43_fast / v9_fast normal
+            (0.05f32, 0.90f32, 0.55f32), // cand_min_ratio + cand_cum_prob active
+            (0.0f32, 0.0f32, 0.985f32),  // p1 >= skip_p1_thresh=0.975 blind-skip guard!
+        ] {
+            let cfg = MacroConfig {
+                max_cands: 4,
+                min_cand_prob: 0.008,
+                skip_p1_thresh: 0.975,
+                frame_scope: 2,
+                v5_build_top2_strat: false,
+                v5_build_exact_dedup: false,
+                cand_min_ratio,
+                cand_cum_prob,
+                num_worlds: 2,
+                horizon_turns: 1,
+                max_rollout_steps: 10,
+                ..MacroConfig::default()
+            };
+            let mut ms = MacroSearch::start(&st_build, build_opts.clone(), cfg);
+            let logits = build_logits_for(&build_opts, top_p);
+            let mut det_rng = GameRng::fast(20372910);
+            ms.apply_root_policy(&logits, &mut det_rng, gd);
+            let cand_roots: Vec<usize> = ms.macro_cands.iter().map(|c| c.root_idx).collect();
+            assert!(
+                cand_roots.contains(&rh_top1),
+                "ActBuild root must retain Top-1 ReptileHouse (ratio={cand_min_ratio}, cum={cand_cum_prob}, top_p={top_p}), got {cand_roots:?}"
+            );
+            assert!(
+                cand_roots.contains(&av_top1),
+                "ActBuild root must retain Top-1 Aviary (ratio={cand_min_ratio}, cum={cand_cum_prob}, top_p={top_p}), got {cand_roots:?}"
+            );
+        }
+
+        // --- PATH C: Frame::Turn -> Act(Build) macro expansion (`apply_macro_sub_policy`, BOTH normal & sub_p >= 0.90!) ---
+        for top_sub_p in [0.55f32, 0.94f32] {
+            let cfg_t = MacroConfig {
+                max_cands: 4,
+                expand_turn_macros: 2,
+                min_cand_prob: 0.008,
+                skip_p1_thresh: 0.975,
+                turn_skip_p1_thresh: 0.988,
+                frame_scope: 2,
+                num_worlds: 2,
+                horizon_turns: 1,
+                max_rollout_steps: 10,
+                ..MacroConfig::default()
+            };
+            let mut ms_t = MacroSearch::start(&st_turn, turn_opts.clone(), cfg_t);
+            // Put Act(Build) + another action above min_cand_prob so Turn probes Act(Build)!
+            let mut t_logits = vec![-10.0f32; turn_opts.len()];
+            t_logits[build_act_idx] = 0.0;
+            let other_idx = if build_act_idx == 0 { 1 } else { 0 };
+            t_logits[other_idx] = -0.1;
+            let mut det_rng = GameRng::fast(20372920);
+            ms_t.apply_root_policy(&t_logits, &mut det_rng, gd);
+            assert_eq!(ms_t.phase, MacroPhase::NeedMacroSubPolicy);
+            let probe_i = ms_t
+                .sub_probes
+                .iter()
+                .position(|p| p.root_idx == build_act_idx)
+                .expect("Act(Build) probe must be queued");
+            let sub_logits = build_logits_for(&ms_t.sub_probes[probe_i].mid_opts, top_sub_p);
+            ms_t.apply_macro_sub_policy(probe_i, &sub_logits);
+
+            let expanded_bkts: Vec<usize> = ms_t
+                .macro_cands
+                .iter()
+                .filter(|c| c.root_idx == build_act_idx)
+                .filter_map(|c| c.sub_opt.as_ref().map(act_build_bucket))
+                .collect();
+            assert!(
+                expanded_bkts.contains(&10),
+                "Turn->Act(Build) must expand ReptileHouse (top_sub_p={top_sub_p}), got {expanded_bkts:?}"
+            );
+            assert!(
+                expanded_bkts.contains(&11),
+                "Turn->Act(Build) must expand Aviary (top_sub_p={top_sub_p}), got {expanded_bkts:?}"
+            );
+        }
+
+        // --- REVERSE: Unupgraded Build I (NO legal ReptileHouse / Aviary) -> 100% bit-identical regular selection ---
+        let mut st_build1 = st_turn.clone();
+        st_build1.players[actor].upgraded &= !ActionKind::Build.bit();
+        let t1_opts = engine::legal_options(&st_build1, gd);
+        let b1_act = t1_opts
+            .iter()
+            .position(|o| matches!(o, ActionKey::Act { action: ActionKind::Build, .. }))
+            .unwrap();
+        engine::step_trusted(&mut st_build1, &t1_opts[b1_act], gd);
+        let b1_opts = engine::legal_options(&st_build1, gd);
+        assert!(b1_opts.iter().all(|o| !is_rare_special_build_bucket(act_build_bucket(o))));
+        let cfg_b1 = MacroConfig {
+            max_cands: 3,
+            min_cand_prob: 0.008,
+            skip_p1_thresh: 0.975,
+            frame_scope: 2,
+            num_worlds: 2,
+            horizon_turns: 1,
+            max_rollout_steps: 10,
+            ..MacroConfig::default()
+        };
+        let mut ms_b1 = MacroSearch::start(&st_build1, b1_opts.clone(), cfg_b1);
+        let b1_logits = build_logits_for(&b1_opts, 0.55);
+        let mut det_rng = GameRng::fast(20372930);
+        ms_b1.apply_root_policy(&b1_logits, &mut det_rng, gd);
+        assert_eq!(ms_b1.macro_cands.len(), 3, "Build-I frame must keep exact max_cands=3 with zero extra slots");
+        // Verify no BuildVerb::Build ReptileHouse/Aviary exists
+        let _ = BuildVerb::Build;
+    }
+
+    #[test]
+    fn axis_d_semantic_sub_strat_act_cards_zero_leak_and_root_sub_diversification() {
+        use arknova_core::data::MetricSpec;
+        use arknova_core::ids::ActionKind;
+        use arknova_core::state::{AnimalPhase, BuildVerb, ProjectTarget};
+
+        let gd = game_data();
+        // 1. Live Turn state for Act(Cards) positive + negative (legacy OFF, Break, variant=2 MarineDigging) tests
+        let mut st_turn = engine::new_game_with_map(20380901, MapId::Map0, gd, false);
+        let mut rng = GameRng::fast(20380902);
+        for _ in 0..40 {
+            if st_turn.over || matches!(st_turn.stack.last(), Some(Frame::Turn { .. })) {
+                break;
+            }
+            let opts = engine::legal_options(&st_turn, gd);
+            let idx = rng.randrange(opts.len());
+            engine::step_trusted(&mut st_turn, &opts[idx], gd);
+        }
+        assert!(matches!(st_turn.stack.last(), Some(Frame::Turn { .. })));
+        let actor = engine::to_move(&st_turn) as usize;
+        // Put Cards at slot 4 (strength 5 => may_snap=true!) and ensure variant=0 and break_pos far from Break
+        let cards_pos = st_turn.players[actor]
+            .slots
+            .iter()
+            .position(|&a| a == ActionKind::Cards)
+            .expect("Cards must be in slots");
+        st_turn.players[actor].slots.swap(cards_pos, 4);
+        st_turn.players[actor].action_variants[ActionKind::Cards.idx()] = 0;
+        st_turn.break_pos = 0;
+        let orig_deck = st_turn.deck.clone();
+
+        let turn_opts = engine::legal_options(&st_turn, gd);
+        let cards_act_idx = turn_opts
+            .iter()
+            .position(|o| matches!(o, ActionKey::Act { action: ActionKind::Cards, .. }))
+            .expect("Act(Cards) must be legal");
+        let other_idx = if cards_act_idx == 0 { 1 } else { 0 };
+        let mut t_logits = vec![-10.0f32; turn_opts.len()];
+        t_logits[cards_act_idx] = 0.0;
+        t_logits[other_idx] = -0.1;
+
+        let make_turn_cfg = |sem: bool| MacroConfig {
+            max_cands: 4,
+            expand_turn_macros: 3,
+            min_cand_prob: 0.008,
+            skip_p1_thresh: 0.975,
+            turn_skip_p1_thresh: 0.988,
+            frame_scope: 2,
+            num_worlds: 2,
+            horizon_turns: 1,
+            max_rollout_steps: 10,
+            semantic_sub_strat: sem,
+            ..MacroConfig::default()
+        };
+
+        // Positive: `semantic_sub_strat=true` probes `Turn -> Act(Cards)` cleanly and expands Deck + Snap(i)
+        // with ZERO mutation of `true_state.deck`!
+        let mut ms_on = MacroSearch::start(&st_turn, turn_opts.clone(), make_turn_cfg(true));
+        let mut det_rng = GameRng::fast(20380910);
+        ms_on.apply_root_policy(&t_logits, &mut det_rng, gd);
+        assert_eq!(ms_on.phase, MacroPhase::NeedMacroSubPolicy);
+        let c_probe = ms_on
+            .sub_probes
+            .iter()
+            .position(|p| p.root_idx == cards_act_idx)
+            .expect("Act(Cards) probe must be queued when semantic_sub_strat=true");
+        assert!(matches!(
+            ms_on.sub_probes[c_probe].mid_state.stack.last(),
+            Some(Frame::ActCards { .. })
+        ));
+        assert_eq!(ms_on.sub_probes[c_probe].mid_state.deck, orig_deck, "ActCards probe must draw 0 cards");
+        assert_eq!(ms_on.true_state.deck, orig_deck, "true_state.deck must remain untouched");
+        let n_sub = ms_on.sub_probes[c_probe].mid_opts.len();
+        assert!(n_sub >= 2);
+        let sub_logits = vec![0.0f32; n_sub];
+        ms_on.apply_macro_sub_policy(c_probe, &sub_logits);
+        let expanded_cards: Vec<&ActionKey> = ms_on
+            .macro_cands
+            .iter()
+            .filter(|c| c.root_idx == cards_act_idx)
+            .filter_map(|c| c.sub_opt.as_ref())
+            .collect();
+        assert!(
+            expanded_cards.len() >= 2
+                && expanded_cards.iter().any(|o| matches!(o, ActionKey::Deck))
+                && expanded_cards.iter().any(|o| matches!(o, ActionKey::Snap(_))),
+            "Turn->Act(Cards) must expand Deck + Snap(i), got {expanded_cards:?}"
+        );
+
+        // Negative 1: `semantic_sub_strat=false` does NOT probe `Act(Cards)` (exact legacy parity)
+        let mut ms_off = MacroSearch::start(&st_turn, turn_opts.clone(), make_turn_cfg(false));
+        let mut det_rng = GameRng::fast(20380910);
+        ms_off.apply_root_policy(&t_logits, &mut det_rng, gd);
+        assert!(
+            !ms_off.sub_probes.iter().any(|p| p.root_idx == cards_act_idx),
+            "semantic_sub_strat=false must NOT probe Act(Cards)"
+        );
+
+        // Negative 2: `Act(Cards)` triggering Break MUST be rejected by `safe_det` (0 deck leak!)
+        let mut st_break = st_turn.clone();
+        st_break.break_pos = T::BREAK_TRACK_2P - 1;
+        let mut ms_brk = MacroSearch::start(&st_break, turn_opts.clone(), make_turn_cfg(true));
+        let mut det_rng = GameRng::fast(20380911);
+        ms_brk.apply_root_policy(&t_logits, &mut det_rng, gd);
+        assert!(
+            !ms_brk.sub_probes.iter().any(|p| p.root_idx == cards_act_idx),
+            "Act(Cards) triggering Break MUST NOT enter deterministic macro sub-probe"
+        );
+        assert_eq!(ms_brk.true_state.deck, orig_deck);
+
+        // Negative 3: `Act(Cards)` with Marine Worlds `variant=2` (pushes `MarineDigging`) MUST be rejected!
+        let mut st_dig = st_turn.clone();
+        st_dig.players[actor].action_variants[ActionKind::Cards.idx()] = 2;
+        let mut ms_dig = MacroSearch::start(&st_dig, turn_opts.clone(), make_turn_cfg(true));
+        let mut det_rng = GameRng::fast(20380912);
+        ms_dig.apply_root_policy(&t_logits, &mut det_rng, gd);
+        assert!(
+            !ms_dig.sub_probes.iter().any(|p| p.root_idx == cards_act_idx),
+            "Act(Cards) variant=2 (MarineDigging) MUST NOT enter deterministic macro sub-probe"
+        );
+        assert_eq!(ms_dig.true_state.deck, orig_deck);
+
+        // 2. Real legal ActAssociation: BOTH root (`per_group_k=2`) AND `Turn -> Act(Association)` (`per_group_k=1`)
+        let (pid, need_icon) = st_turn
+            .base_projects
+            .iter()
+            .copied()
+            .find_map(|p| {
+                let spec = gd.card(p).project.as_ref()?;
+                if let MetricSpec::CountIcons { tag, .. } = spec.metric {
+                    Some((p, tag))
+                } else {
+                    None
+                }
+            })
+            .expect("base_projects must include a CountIcons project");
+        let mut st_assoc_turn = st_turn.clone();
+        let assoc_pos = st_assoc_turn.players[actor]
+            .slots
+            .iter()
+            .position(|&a| a == ActionKind::Association)
+            .expect("Association must be in slots");
+        st_assoc_turn.players[actor].slots.swap(assoc_pos, 4);
+        st_assoc_turn.players[actor].action_variants[ActionKind::Association.idx()] = 0;
+        st_assoc_turn.players[actor].workers = 3;
+        st_assoc_turn.players[actor].workers_out = [0; 4];
+        st_assoc_turn.players[actor].reputation = 5;
+        st_assoc_turn.players[actor].money = 30;
+        let icon_cards: Vec<arknova_core::ids::CardId> = gd
+            .cards
+            .iter()
+            .filter(|c| c.card_type == CardType::Animal && c.printed_icons[need_icon.idx()] > 0)
+            .map(|c| c.id)
+            .take(5)
+            .collect();
+        assert_eq!(icon_cards.len(), 5);
+        st_assoc_turn.players[actor].zoo_cards.extend(icon_cards);
+
+        let mut st_assoc = st_assoc_turn.clone();
+        st_assoc.stack.push(Frame::ActAssociation {
+            player: actor as u8,
+            strength: 5,
+            remaining: 5,
+            used: 0,
+            donated: false,
+            side2: true,
+            variant: 0,
+        });
+        let assoc_opts = engine::legal_options(&st_assoc, gd);
+        let mut open_pos: Vec<u8> = assoc_opts
+            .iter()
+            .filter_map(|o| match o {
+                ActionKey::ProjectSupport {
+                    target: ProjectTarget::Card(c),
+                    pos,
+                    ..
+                } if *c == pid => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        open_pos.sort_unstable();
+        open_pos.dedup();
+        assert!(open_pos.len() >= 2, "base project must have >=2 open slot tiers, got {open_pos:?}");
+        let (pos_a, pos_b) = (open_pos[0], open_pos[1]);
+        let pos_a_idxs: Vec<usize> = assoc_opts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| match o {
+                ActionKey::ProjectSupport {
+                    target: ProjectTarget::Card(c),
+                    pos,
+                    ..
+                } if *c == pid && *pos == pos_a => Some(i),
+                _ => None,
+            })
+            .collect();
+        let pos_b_idx = assoc_opts
+            .iter()
+            .position(|o| {
+                matches!(
+                    o,
+                    ActionKey::ProjectSupport {
+                        target: ProjectTarget::Card(c),
+                        pos,
+                        ..
+                    } if *c == pid && *pos == pos_b
+                )
+            })
+            .expect("real ActAssociation must have legal second-tier project support");
+        let pz_idx = assoc_opts
+            .iter()
+            .position(|o| matches!(o, ActionKey::PartnerZoo { .. }))
+            .expect("real ActAssociation must have legal PartnerZoo");
+        assert!(pos_a_idxs.len() >= 3, "need >=3 real map cube tokens for pos_a");
+        let (t0, t1, t2) = (pos_a_idxs[0], pos_a_idxs[1], pos_a_idxs[2]);
+
+        let mut assoc_logits = vec![-20.0f32; assoc_opts.len()];
+        assoc_logits[t0] = 0.35f32.ln();
+        assoc_logits[t1] = 0.25f32.ln();
+        assoc_logits[t2] = 0.20f32.ln();
+        assoc_logits[pos_b_idx] = 0.12f32.ln();
+        assoc_logits[pz_idx] = 0.08f32.ln();
+
+        let cfg_r_off = MacroConfig {
+            max_cands: 4,
+            min_cand_prob: 0.008,
+            skip_p1_thresh: 0.975,
+            frame_scope: 2,
+            num_worlds: 2,
+            horizon_turns: 1,
+            max_rollout_steps: 10,
+            semantic_sub_strat: false,
+            ..MacroConfig::default()
+        };
+        let cfg_r_on = MacroConfig {
+            semantic_sub_strat: true,
+            ..cfg_r_off
+        };
+        let mut ms_a_off = MacroSearch::start(&st_assoc, assoc_opts.clone(), cfg_r_off);
+        let mut det_rng = GameRng::fast(20380913);
+        ms_a_off.apply_root_policy(&assoc_logits, &mut det_rng, gd);
+        let c_off: Vec<usize> = ms_a_off.macro_cands.iter().map(|c| c.root_idx).collect();
+        assert_eq!(c_off, vec![t0, t1, t2, pos_b_idx], "legacy OFF keeps raw top-4 (3 duplicate tokens)");
+
+        let mut ms_a_on = MacroSearch::start(&st_assoc, assoc_opts, cfg_r_on);
+        let mut det_rng = GameRng::fast(20380913);
+        ms_a_on.apply_root_policy(&assoc_logits, &mut det_rng, gd);
+        let c_on: Vec<usize> = ms_a_on.macro_cands.iter().map(|c| c.root_idx).collect();
+        assert_eq!(
+            c_on,
+            vec![t0, t1, pos_b_idx, pz_idx],
+            "semantic_sub_strat=true caps duplicate tokens at 2 and surfaces PartnerZoo while preserving second pos tier"
+        );
+
+        // 2b. `Turn -> Act(Association)` `apply_macro_sub_policy` (`per_group_k=1` vs raw OFF)
+        let assoc_turn_opts = engine::legal_options(&st_assoc_turn, gd);
+        let assoc_act_idx = assoc_turn_opts
+            .iter()
+            .position(|o| matches!(o, ActionKey::Act { action: ActionKind::Association, .. }))
+            .expect("Act(Association) must be legal");
+        let other_a_idx = if assoc_act_idx == 0 { 1 } else { 0 };
+        let mut at_logits = vec![-10.0f32; assoc_turn_opts.len()];
+        at_logits[assoc_act_idx] = 0.0;
+        at_logits[other_a_idx] = -0.1;
+
+        for sem in [false, true] {
+            let mut ms_at = MacroSearch::start(&st_assoc_turn, assoc_turn_opts.clone(), make_turn_cfg(sem));
+            let mut det_rng = GameRng::fast(20380916);
+            ms_at.apply_root_policy(&at_logits, &mut det_rng, gd);
+            let a_probe = ms_at
+                .sub_probes
+                .iter()
+                .position(|p| p.root_idx == assoc_act_idx)
+                .expect("Act(Association) probe must be queued");
+            let mid_opts = &ms_at.sub_probes[a_probe].mid_opts;
+            let mpa: Vec<usize> = mid_opts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, o)| match o {
+                    ActionKey::ProjectSupport {
+                        target: ProjectTarget::Card(c),
+                        pos,
+                        ..
+                    } if *c == pid && *pos == pos_a => Some(i),
+                    _ => None,
+                })
+                .collect();
+            let mpb = mid_opts
+                .iter()
+                .position(|o| {
+                    matches!(
+                        o,
+                        ActionKey::ProjectSupport {
+                            target: ProjectTarget::Card(c),
+                            pos,
+                            ..
+                        } if *c == pid && *pos == pos_b
+                    )
+                })
+                .expect("sub probe must include second pos tier");
+            let mpz = mid_opts
+                .iter()
+                .position(|o| matches!(o, ActionKey::PartnerZoo { .. }))
+                .expect("sub probe must include PartnerZoo");
+            assert!(mpa.len() >= 3);
+            let mut sl = vec![-20.0f32; mid_opts.len()];
+            sl[mpa[0]] = 0.35f32.ln();
+            sl[mpa[1]] = 0.25f32.ln();
+            sl[mpa[2]] = 0.20f32.ln();
+            sl[mpb] = 0.12f32.ln();
+            sl[mpz] = 0.08f32.ln();
+            let want_on = vec![
+                mid_opts[mpa[0]].clone(),
+                mid_opts[mpb].clone(),
+                mid_opts[mpz].clone(),
+            ];
+            let want_off = vec![
+                mid_opts[mpa[0]].clone(),
+                mid_opts[mpa[1]].clone(),
+                mid_opts[mpa[2]].clone(),
+            ];
+            ms_at.apply_macro_sub_policy(a_probe, &sl);
+            let got: Vec<ActionKey> = ms_at
+                .macro_cands
+                .iter()
+                .filter(|c| c.root_idx == assoc_act_idx)
+                .filter_map(|c| c.sub_opt.clone())
+                .collect();
+            if sem {
+                assert_eq!(got, want_on, "Turn->Act(Association) per_group_k=1 must collapse duplicate pos_a tokens and keep pos_b + PartnerZoo");
+            } else {
+                assert_eq!(got, want_off, "Turn->Act(Association) OFF must keep raw top-3 duplicate tokens");
+            }
+        }
+
+        // 3. Real legal `ActAnimals` root diversification (`per_group_k=2`)
+        let mut st_ani = st_turn.clone();
+        st_ani.players[actor].money = 50;
+        let orig_stack_len = st_ani.stack.len();
+        let map_def = gd.map(st_ani.players[actor].zoo.map_id);
+        for _ in 0..3 {
+            let spots = st_ani.players[actor].zoo.legal_placements(
+                map_def,
+                BuildingKind::Enclosure,
+                2,
+                false,
+                0,
+                0,
+                0,
+                true,
+                false,
+                false,
+            );
+            assert!(!spots.is_empty(), "must have >=3 legal size-2 enclosure placements");
+            arknova_core::effects::place_building(
+                &mut st_ani,
+                actor as u8,
+                BuildingKind::Enclosure,
+                2,
+                spots[0],
+                None,
+                0,
+                gd,
+            );
+            st_ani.stack.truncate(orig_stack_len);
+        }
+        let simple_animals: Vec<arknova_core::ids::CardId> = gd
+            .cards
+            .iter()
+            .filter(|c| {
+                c.card_type == CardType::Animal
+                    && matches!(c.standard_size, Some(1 | 2))
+                    && c.animal_reqs.is_empty()
+                    && c.enc_rock == 0
+                    && c.enc_water == 0
+                    && c.cost <= 15
+                    && c.flock_size.is_none()
+            })
+            .map(|c| c.id)
+            .take(2)
+            .collect();
+        assert_eq!(simple_animals.len(), 2);
+        let (c_a, c_b) = (simple_animals[0], simple_animals[1]);
+        st_ani.players[actor].hand = vec![c_a, c_b];
+        st_ani.stack.push(Frame::ActAnimals {
+            player: actor as u8,
+            remaining: 2,
+            played: 0,
+            phase: AnimalPhase::Play,
+            all_small: false,
+            upgraded: true,
+            variant: 0,
+            strength: 5,
+        });
+        let ani_opts = engine::legal_options(&st_ani, gd);
+        let a_idxs: Vec<usize> = ani_opts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| match o {
+                ActionKey::AnimalPlay {
+                    target: ProjectTarget::Card(c),
+                    ..
+                } if *c == c_a => Some(i),
+                _ => None,
+            })
+            .collect();
+        let b_idx = ani_opts
+            .iter()
+            .position(|o| {
+                matches!(
+                    o,
+                    ActionKey::AnimalPlay {
+                        target: ProjectTarget::Card(c),
+                        ..
+                    } if *c == c_b
+                )
+            })
+            .expect("second animal card must have legal AnimalPlay");
+        assert!(a_idxs.len() >= 3, "need >=3 legal enclosures for card A, got {}", a_idxs.len());
+        let mut ani_logits = vec![-20.0f32; ani_opts.len()];
+        ani_logits[a_idxs[0]] = 0.40f32.ln();
+        ani_logits[a_idxs[1]] = 0.30f32.ln();
+        ani_logits[a_idxs[2]] = 0.20f32.ln();
+        ani_logits[b_idx] = 0.10f32.ln();
+
+        let cfg_ani_off = MacroConfig { max_cands: 3, ..cfg_r_off };
+        let cfg_ani_on = MacroConfig { max_cands: 3, ..cfg_r_on };
+        let mut ms_ani_off = MacroSearch::start(&st_ani, ani_opts.clone(), cfg_ani_off);
+        let mut det_rng = GameRng::fast(20380914);
+        ms_ani_off.apply_root_policy(&ani_logits, &mut det_rng, gd);
+        let c_ani_off: Vec<usize> = ms_ani_off.macro_cands.iter().map(|c| c.root_idx).collect();
+        assert_eq!(c_ani_off, vec![a_idxs[0], a_idxs[1], a_idxs[2]], "ActAnimals OFF keeps 3 duplicate enclosures");
+
+        let mut ms_ani_on = MacroSearch::start(&st_ani, ani_opts, cfg_ani_on);
+        let mut det_rng = GameRng::fast(20380914);
+        ms_ani_on.apply_root_policy(&ani_logits, &mut det_rng, gd);
+        let c_ani_on: Vec<usize> = ms_ani_on.macro_cands.iter().map(|c| c.root_idx).collect();
+        assert_eq!(
+            c_ani_on,
+            vec![a_idxs[0], a_idxs[1], b_idx],
+            "ActAnimals root per_group_k=2 must cap card A enclosures at 2 and surface card B"
+        );
+
+        // 4. Real legal `FreeBuild` root diversification (`per_group_k=2` on BuildVerb::Place)
+        let mut st_fb = st_turn.clone();
+        st_fb.stack.push(Frame::FreeBuild {
+            player: actor as u8,
+            kinds: [(BuildingKind::Kiosk, 1), (BuildingKind::Pavilion, 1)]
+                .into_iter()
+                .collect(),
+            left: 1,
+        });
+        let fb_opts = engine::legal_options(&st_fb, gd);
+        let k_idxs: Vec<usize> = fb_opts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| match o {
+                ActionKey::Build {
+                    verb: BuildVerb::Place,
+                    kind: BuildingKind::Kiosk,
+                    ..
+                } => Some(i),
+                _ => None,
+            })
+            .collect();
+        let pav_idx = fb_opts
+            .iter()
+            .position(|o| {
+                matches!(
+                    o,
+                    ActionKey::Build {
+                        verb: BuildVerb::Place,
+                        kind: BuildingKind::Pavilion,
+                        ..
+                    }
+                )
+            })
+            .expect("FreeBuild must have legal Pavilion placement");
+        assert!(k_idxs.len() >= 3, "need >=3 legal Kiosk placements in FreeBuild, got {}", k_idxs.len());
+        let mut fb_logits = vec![-20.0f32; fb_opts.len()];
+        fb_logits[k_idxs[0]] = 0.40f32.ln();
+        fb_logits[k_idxs[1]] = 0.30f32.ln();
+        fb_logits[k_idxs[2]] = 0.20f32.ln();
+        fb_logits[pav_idx] = 0.10f32.ln();
+
+        let mut ms_fb_off = MacroSearch::start(&st_fb, fb_opts.clone(), cfg_ani_off);
+        let mut det_rng = GameRng::fast(20380915);
+        ms_fb_off.apply_root_policy(&fb_logits, &mut det_rng, gd);
+        let c_fb_off: Vec<usize> = ms_fb_off.macro_cands.iter().map(|c| c.root_idx).collect();
+        assert_eq!(c_fb_off, vec![k_idxs[0], k_idxs[1], k_idxs[2]], "FreeBuild OFF keeps 3 duplicate Kiosks");
+
+        let mut ms_fb_on = MacroSearch::start(&st_fb, fb_opts, cfg_ani_on);
+        let mut det_rng = GameRng::fast(20380915);
+        ms_fb_on.apply_root_policy(&fb_logits, &mut det_rng, gd);
+        let c_fb_on: Vec<usize> = ms_fb_on.macro_cands.iter().map(|c| c.root_idx).collect();
+        assert_eq!(
+            c_fb_on,
+            vec![k_idxs[0], k_idxs[1], pav_idx],
+            "FreeBuild root per_group_k=2 must cap Kiosk bucket at 2 and surface Pavilion"
         );
     }
 }

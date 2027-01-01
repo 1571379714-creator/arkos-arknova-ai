@@ -59,7 +59,13 @@ import arknova_rs
 from arknova.rl import encode
 from python.gpu_lock import gpu_heavy_lock
 from python.ppo.buffers import GpuRolloutBuffer
-from python.ppo.fit_vobs import compute_balanced_mc_weights
+from python.ppo.fit_vobs import (
+    PB_RARE_MAX,
+    compute_balanced_mc_weights,
+    compute_frame_phase_buckets,
+    fit_vobs_from_search_shards,
+)
+from python.ppo.search_rgsc_seeder import assert_no_rgsc_fragments_for_vobs
 from python.ppo.model_ppo import (
     FastArkNovaPPONet,
     ModelEMA,
@@ -1066,6 +1072,67 @@ def verify_multihead_zero_leak(
     return leaks
 
 
+def select_stratified_ring_indices(
+    phase_buckets_np: np.ndarray,
+    vobs_w_np: np.ndarray,
+    take_k: int,
+    rng: np.random.Generator,
+    *,
+    rare_max_pb: int = PB_RARE_MAX,
+) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+    """MR-4 Phase-Stratified Ring-Buffer Ingestion with Exact Horvitz-Thompson Weight Correction.
+
+    Retains 100% (`p_keep = 1.0`) of active rare simultaneous/opening frames (`pb <= rare_max_pb`:
+    `ActionDraft=0`, `SetupKeep=1`, `DiscardHand=2`, `DiscardFinal=3`) so Seat 0/1 pairs are NEVER
+    split or starved by Ring subsampling, then uniformly subsamples the remaining ring slot capacity
+    over play-turn frames (`pb >= 4`) and multiplies their `vobs_w` by exact `1 / p_keep_other`.
+    """
+    n_tot = int(len(phase_buckets_np))
+    k = min(n_tot, max(1, int(take_k)))
+    pb = np.asarray(phase_buckets_np, dtype=np.int32)
+    vw = np.asarray(vobs_w_np, dtype=np.float32)
+
+    rare_mask = (pb <= int(rare_max_pb)) & (vw > 0.0)
+    rare_idx = np.flatnonzero(rare_mask)
+    other_idx = np.flatnonzero(~rare_mask)
+
+    n_rare = int(len(rare_idx))
+    n_other = int(len(other_idx))
+    if n_rare <= k:
+        chosen_rare = rare_idx
+        p_keep_rare = 1.0
+    else:
+        chosen_rare = rng.choice(rare_idx, size=k, replace=False)
+        p_keep_rare = float(k) / float(max(1, n_rare))
+
+    rem_k = k - int(len(chosen_rare))
+    if rem_k > 0 and n_other > 0:
+        take_other = min(rem_k, n_other)
+        chosen_other = rng.choice(other_idx, size=take_other, replace=False)
+        p_keep_other = float(take_other) / float(n_other)
+    else:
+        chosen_other = np.zeros((0,), dtype=np.int64)
+        p_keep_other = 1.0
+
+    sel_idx = np.concatenate([chosen_rare, chosen_other]).astype(np.int64)
+    w_mult = np.concatenate([
+        np.full(len(chosen_rare), 1.0 / p_keep_rare, dtype=np.float32),
+        np.full(len(chosen_other), 1.0 / p_keep_other, dtype=np.float32),
+    ])
+    adj_vw = vw[sel_idx] * w_mult
+
+    perm = rng.permutation(len(sel_idx))
+    sel_idx = sel_idx[perm]
+    adj_vw = adj_vw[perm]
+    diag = {
+        "n_rare_total": float(n_rare),
+        "n_rare_kept": float(len(chosen_rare)),
+        "p_keep_rare": float(p_keep_rare),
+        "p_keep_other": float(p_keep_other),
+    }
+    return sel_idx, adj_vw, diag
+
+
 def _load_diverse_opponents(
     opp_ckpts_csv: str,
     pool_fraction: float,
@@ -1153,6 +1220,8 @@ def main() -> None:
     ap.add_argument("--asym-selfplay-prob", type=float, default=0.15)
     ap.add_argument("--asym-exclude-tier-s", action="store_true", default=False)
     ap.add_argument("--stagger-rounds", type=int, default=0, help="RT-62: default 0 with horizon>=800 avoids early-game starvation")
+    ap.add_argument("--search-shards", type=str, default="", help="Optional CSV/dir of exit_shards.py UnifiedSearchSample shards to fit pure-MC V_obs_search")
+    ap.add_argument("--search-epochs", type=int, default=3, help="Epochs over --search-shards when fitting V_obs_search")
     ap.add_argument("--no-gpu-lock", action="store_true", default=False)
     ap.add_argument(
         "--allow-python-meta-fallback",
@@ -1196,6 +1265,38 @@ def main() -> None:
             belief_dropout=args.belief_dropout,
         )
         assert net.value_head in ("mse", "hl_gauss"), f"Unsupported value_head={net.value_head!r}"
+        if args.search_shards.strip():
+            shard_list = [s.strip() for s in args.search_shards.split(",") if s.strip()]
+            res = fit_vobs_from_search_shards(
+                net,
+                shard_list,
+                device,
+                epochs=args.search_epochs,
+                minibatch_size=args.minibatch_size,
+                lr=args.lr,
+                lr_min=args.lr_min,
+                weight_decay=args.weight_decay,
+                inc_aux_coef=args.inc_aux_coef,
+                ema_decay=args.ema_decay,
+                seed=args.seed,
+                use_bf16=use_bf16,
+            )
+            out_meta = dict(meta)
+            out_meta["vobs_fitted"] = True
+            out_meta["vobs_mode"] = "search"
+            out_meta["vobs_src_ckpt"] = str(args.ckpt)
+            out_meta["vobs_frozen_drift"] = res["max_frozen_drift"]
+            out_meta["vobs_priv_leak"] = res["v_obs_priv_leak"]
+            save_ppo_checkpoint(args.out, res["ema"].ema, ema=res["ema"], optimizer=None, meta=out_meta)
+            if args.out_vobs_only.strip():
+                stripped = strip_obs_belief_to_vobs_only(res["ema"].ema, device=torch.device("cpu"))
+                save_ppo_checkpoint(args.out_vobs_only, stripped, ema=None, optimizer=None, meta=out_meta)
+            if args.out_json.strip():
+                Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.out_json).write_text(
+                    json.dumps({k: v for k, v in res.items() if k != "ema"}, indent=2), encoding="utf-8"
+                )
+            return
         is_hl = net.value_head == "hl_gauss"
 
         map_pool = parse_map_pool_arg(args.map_pool)
@@ -1391,6 +1492,16 @@ def main() -> None:
                 if rollout_buf.aux_valid_gpu is not None
                 else torch.zeros_like(td_v_all)
             )
+            fw_np = rollout_buf.context[:n_tot, 0].detach().cpu().numpy()
+            assert_no_rgsc_fragments_for_vobs(
+                is_rgsc_restart_np=(
+                    rollout_buf.is_rgsc_restart_cpu[:n_tot]
+                    if hasattr(rollout_buf, "is_rgsc_restart_cpu")
+                    else None
+                ),
+                rgsc_stats=collector.rgsc_stats() if hasattr(collector, "rgsc_stats") else None,
+                caller="fit_multihead_3b.main",
+            )
             vobs_w_all, prev_open_eps, _mc_diag = compute_balanced_mc_weights(
                 rollout_buf.episode_id_cpu[:n_tot],
                 rollout_buf.actor_cpu[:n_tot],
@@ -1399,6 +1510,12 @@ def main() -> None:
                 mc_v_all,
                 slot_ids_np=rollout_buf.slot_id_cpu[:n_tot],
                 is_turn_np=rollout_buf.is_turn_cpu[:n_tot],
+                frame_word_ids_np=fw_np,
+                is_rgsc_restart_np=(
+                    rollout_buf.is_rgsc_restart_cpu[:n_tot]
+                    if hasattr(rollout_buf, "is_rgsc_restart_cpu")
+                    else None
+                ),
                 strict_mc=strict_mc,
                 prev_open_ep_ids=prev_open_eps,
             )
@@ -1465,15 +1582,26 @@ def main() -> None:
                             ring_buf["im"] = torch.empty((cap, inc_mc_all.shape[1]), dtype=inc_mc_all.dtype, device=device)
                             ring_buf["iw"] = torch.empty((cap,) + tuple(inc_w_all.shape[1:]), dtype=inc_w_all.dtype, device=device)
                 take_k = min(n_tot, ring_slot_sz)
-                sub_idx = torch.from_numpy(rng.choice(n_tot, size=take_k, replace=False)).to(device)
+                pb_ring_np = compute_frame_phase_buckets(
+                    rollout_buf.turn_number_cpu[:n_tot],
+                    frame_word_ids_np=fw_np,
+                )
+                sub_idx_np, adj_vw_np, _ring_diag = select_stratified_ring_indices(
+                    pb_ring_np,
+                    vobs_w_all.detach().cpu().numpy(),
+                    take_k,
+                    rng,
+                )
+                sub_idx = torch.from_numpy(sub_idx_np).to(device)
+                adj_vw_t = torch.from_numpy(adj_vw_np).to(device)
                 st = ring_write_slot * ring_slot_sz
-                en = st + take_k
+                en = st + int(len(sub_idx_np))
                 ring_buf["inp"][st:en].copy_(inp_all.index_select(0, sub_idx))
                 ring_buf["tw"][st:en].copy_(tgt_win.index_select(0, sub_idx))
                 ring_buf["tm"][st:en].copy_(tgt_mgn_s.index_select(0, sub_idx))
                 ring_buf["tv"][st:en].copy_(td_v_all.index_select(0, sub_idx))
                 ring_buf["mcv"][st:en].copy_(mc_v_all.index_select(0, sub_idx))
-                ring_buf["vw"][st:en].copy_(vobs_w_all.index_select(0, sub_idx))
+                ring_buf["vw"][st:en].copy_(adj_vw_t)
                 ring_buf["vwt"][st:en].copy_(vw_teach.index_select(0, sub_idx))
                 ring_buf["rw"][st:en].copy_(ret_win_mc.index_select(0, sub_idx))
                 ring_buf["yf"][st:en].copy_(bt["y_final"].index_select(0, sub_idx))

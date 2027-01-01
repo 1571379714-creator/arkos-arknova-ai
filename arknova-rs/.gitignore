@@ -1,7 +1,4 @@
 /target/
-/py_ext/
-/py_pkg/
-/pylibs/
 *.so
 *.pyd
 *.pyc
@@ -11,4 +8,8 @@ __pycache__/
 .DS_Store
 /runs/
 *.pt
+*.pth
+*.ckpt
+*.safetensors
+*.npz
 experiments/**/*.pt

@@ -366,7 +366,9 @@ func isValidBotBudget(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "none", "fast", "standard", "deep", "low", "medium", "high", "max", "ultra",
 		"greedy", "light", "macrofast", "macropro", "v43_fast", "v43_pro", "studentt_v64",
-		"v43_titan", "titan", "gen4_titan", "v43":
+		"v43_titan", "titan", "gen4_titan", "v43",
+		"v10_light", "v10_fast", "v10_pro", "v10_apex", "v10",
+		"v10_light_mp", "v10_fast_mp", "v10_pro_mp", "v10_apex_mp":
 		return true
 	default:
 		return false
@@ -377,13 +379,13 @@ func normalizedBotBudget(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "low", "fast", "greedy", "none":
 		return "low"
-	case "medium", "light", "macrofast":
+	case "medium", "light", "macrofast", "v10_light", "v10_light_mp":
 		return "medium"
-	case "high", "standard", "macropro", "v43_fast":
+	case "high", "standard", "macropro", "v43_fast", "v10_fast", "v10_fast_mp":
 		return "high"
-	case "max", "v43_pro", "studentt_v64":
+	case "max", "v43_pro", "studentt_v64", "v10_pro", "v10_pro_mp":
 		return "max"
-	case "ultra", "deep", "v43_titan", "titan", "gen4_titan", "v43":
+	case "ultra", "deep", "v43_titan", "titan", "gen4_titan", "v43", "v10_apex", "v10_apex_mp", "v10":
 		return "ultra"
 	default:
 		// RT-31: Never silently escalate empty/unknown budget to the slowest `ultra` tier.
@@ -1209,6 +1211,7 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 				"matchStatistics": true,
 				"pythonEngine":    ws.Ready,
 				"arkos20":         true,
+				"arkos22":         true,
 				"forceUndo":       true,
 				"learnedBelief":   false,
 				"hintBudgetLink":  true,
@@ -1239,8 +1242,8 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 			"hintQueryParams":         []string{"budget", "compute", "topK", "evalOnly", "atSeq"},
 			"activeModels": map[string]any{
 				"p2MarineDraftAll25": map[string]any{
-					"id":               "arkos-2.0-4.5b-multihead",
-					"name":             "Arkos 2.0 v4 (4.5B) + MacroSearch v4.3 (DynamicSC + Clean Uniform)",
+					"id":               "arkos-2.2-1.80b-v21fp",
+					"name":             "Arkos 2.2 (1.80B v21_fp) + MacroSearch v10 (SemanticSubStrat + DynamicSC)",
 					"maxSeats":         2,
 					"maps":             "all25",
 					"supportsPromo":    true,
@@ -1251,55 +1254,57 @@ func NewStaging(cfg StagingConfig) (*Server, error) {
 					"gpuLocked":        ws.GPULocked,
 				},
 				"universal": map[string]any{
-					"id":               "arkos-1.9-universal-600m",
-					"name":             "Arkos 1.9 Universal 600M (Pure-MC V_obs) + MacroSearch v4.3 / v4.3-MP",
+					"id":               "arkos-2.2-universal-600m",
+					"name":             "Arkos 2.2 Universal 600M (v21u_fp + V_obs v2) + MacroSearch v10 / v10-MP",
 					"maxSeats":         4,
 					"maps":             "all25",
+					"supportsPromo":    true,
 					"hasVObs":          true,
 					"hasLearnedBelief": false,
-					"hasHipGraph":      false,
+					"hasHipGraph":      ws.HasHipGraph,
+					"gpuLocked":        ws.GPULocked,
 				},
 			},
 			"budgetTiers": []map[string]any{
 				{
 					"value":        "low",
 					"aliases":      []string{"none", "greedy", "fast"},
-					"arkos20Label": "low · 0-sim 直出 (Arkos 2.0 4.5B + V_obs)",
-					"u19Label":     "low · 无搜索 (Arkos 1.9 Pure-MC V_obs)",
+					"arkos20Label": "low · 0-sim 直出 (Arkos 2.2 1.80B + V_obs v2)",
+					"u19Label":     "low · 0-sim 直出 (Arkos 2.2 Universal + V_obs v2)",
 					"gpuRef":       "<0.01s/步（瞬出）",
 					"cpuRef":       "<0.05s/步（6核瞬出）",
 				},
 				{
 					"value":        "medium",
-					"aliases":      []string{"light", "macrofast"},
-					"arkos20Label": "medium · v4.3-Light (DynamicSC)",
-					"u19Label":     "medium · v4.3 / v4.3-MP Shallow",
+					"aliases":      []string{"v10_light", "v10_light_mp", "light", "macrofast"},
+					"arkos20Label": "medium · v10-Light (SemanticSubStrat)",
+					"u19Label":     "medium · v10-Light / v10-Light-MP",
 					"gpuRef":       "~0.08–0.2s/步",
 					"cpuRef":       "约 0.5–1.5s/步（6核可用）",
 				},
 				{
 					"value":        "high",
-					"aliases":      []string{"v43_fast", "standard", "macropro"},
-					"arkos20Label": "high · v4.3-Standard (GPU 2.5s / CPU 6s cap)",
-					"u19Label":     "high · v4.3 / v4.3-MP Standard",
+					"aliases":      []string{"v10_fast", "v10_fast_mp", "v43_fast", "standard", "macropro"},
+					"arkos20Label": "high · v10-Fast (GPU 2.5s / CPU 6s cap)",
+					"u19Label":     "high · v10-Fast / v10-Fast-MP (GPU 2.5s / CPU 6s cap)",
 					"gpuRef":       "~0.2–0.6s/步",
 					"cpuRef":       "约 2–6s/步（6核上限）",
 				},
 				{
 					"value":        "max",
-					"aliases":      []string{"v43_pro", "studentt_v64"},
-					"arkos20Label": "max · v4.3-Verify (DynamicSC + Student-t)",
-					"u19Label":     "max · v4.3 / v4.3-MP Verify",
+					"aliases":      []string{"v10_pro", "v10_pro_mp", "v43_pro", "studentt_v64"},
+					"arkos20Label": "max · v10-Pro (bpb=3 · 3-ply)",
+					"u19Label":     "max · v10-Pro / v10-Pro-MP（3P/4P 1-ply）",
 					"gpuRef":       "~0.4–1.0s/步",
-					"cpuRef":       "约 6–15s/步（6核）",
+					"cpuRef":       "约 6–18s/步（6核）",
 				},
 				{
 					"value":        "ultra",
-					"aliases":      []string{"v43_titan", "titan", "deep", "gen4_titan", "v43"},
-					"arkos20Label": "ultra · v4.3-Deep (4.5B 旗舰)",
-					"u19Label":     "ultra · v4.3 / v4.3-MP Deep（3P/4P 1-ply）",
-					"gpuRef":       "~0.7–1.5s/步",
-					"cpuRef":       "约 10–25s/步（6核慢棋）",
+					"aliases":      []string{"v10_apex", "v10_apex_mp", "v10", "v43_titan", "titan", "deep", "gen4_titan", "v43"},
+					"arkos20Label": "ultra · v10-Apex (1.80B 旗舰)",
+					"u19Label":     "ultra · v10-Apex / v10-Apex-MP（3P/4P 1-ply）",
+					"gpuRef":       "~0.8–1.8s/步",
+					"cpuRef":       "约 12–30s/步（6核慢棋）",
 				},
 			},
 		})
@@ -3460,7 +3465,7 @@ const stagingControlsJS = `(function () {
   };
   var POLICY_LABELS = {
     "go-h": "go-h (legacy-full R3)",
-    "python-ppo": "python-ppo (Arkos 2.0 4.5B + MacroSearch v4.3 / Arkos 1.9 Universal 600M)",
+    "python-ppo": "python-ppo (Arkos 2.2 1.80B + v10 / Arkos 2.2 Universal 600M + v10-MP)",
     "python-heuristic": "Python 启发式 Greedy（支持推广卡）",
     "go-h-bridge": "Go H 桥接（旧房间，仅部分阶段）"
   };
@@ -4005,7 +4010,7 @@ const stagingControlsJS = `(function () {
     if (!settings) return;
     var eng = currentRoom ? (currentRoom.engine || "go") : selectedEngine;
     var pol = currentRoom ? (currentRoom.botPolicy || POLICIES[eng][0]) : selectedPolicy;
-    var nextText = "当前开局引擎：" + eng.toUpperCase() + " · 机器人：" + (POLICY_LABELS[pol] || pol) + "。双人海洋轮抽全 25 图（含异图与推广卡）自动使用 Arkos 2.0 v4 (4.5B) + MacroSearch v4.3 (DynamicSC + Clean Uniform) + 零泄密 V_obs；其余 2–4 人全模式接入 Arkos 1.9 Universal 600M (Pure-MC V_obs) + MacroSearch v4.3 / v4.3-MP；训练期自动检测 .coop_locks 降级至 6 核 CPU。";
+    var nextText = "当前开局引擎：" + eng.toUpperCase() + " · 机器人：" + (POLICY_LABELS[pol] || pol) + "。双人海洋轮抽全 25 图（含异图与推广卡）自动使用 Arkos 2.2 (1.80B v21_fp) + MacroSearch v10 (SemanticSubStrat + DynamicSC) + 零泄密 V_obs v2；其余 2–4 人全模式接入 Arkos 2.2 Universal 600M (v21u_fp + V_obs v2) + MacroSearch v10 (2P) / v10-MP (3P/4P 1-ply)；训练期自动检测 .coop_locks 降级至 6 核 CPU。";
     var note = document.getElementById("ark-staging-lobby-note");
     if (!note) {
       note = document.createElement("p");

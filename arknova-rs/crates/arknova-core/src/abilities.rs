@@ -99,6 +99,7 @@ pub fn pilfer_transfer(state: &mut GameState, thief: u8, victim: u8, give_card: 
         let transferred = state.players[victim as usize].hand.remove(idx);
         // Marine: pilfered card is NOT public (`state.ruleset != "marine"` -> false)
         E::to_hand(state, thief, transferred, false);
+        crate::public_events::mark_hidden_reveal(state);
         crate::public_events::emit_if(state.probing_venom, || {
             crate::public_events::PublicEvent::PilferTransfer {
                 thief,
@@ -377,11 +378,13 @@ pub fn execute_ability(
                 if state.final_deck.is_empty() && !state.final_discard.is_empty() {
                     std::mem::swap(&mut state.final_deck, &mut state.final_discard);
                     state.rng.shuffle(&mut state.final_deck);
+                    crate::public_events::mark_hidden_reveal(state);
                     crate::public_events::emit_if(state.probing_venom, || {
                         crate::public_events::PublicEvent::FinalDeckReshuffled
                     });
                 }
                 if let Some(c) = state.final_deck.pop() {
+                    crate::public_events::mark_hidden_reveal(state);
                     crate::public_events::emit_if(state.probing_venom, || {
                         crate::public_events::PublicEvent::FinalDeckPopped
                     });
@@ -562,6 +565,7 @@ pub fn ab_resist_apply(state: &mut GameState, option: &ActionKey) {
             state.final_discard.push(c);
         }
     }
+    crate::public_events::mark_hidden_reveal(state);
     crate::public_events::emit_if(state.probing_venom, || {
         crate::public_events::PublicEvent::FinalDiscardToPile {
             player: p,

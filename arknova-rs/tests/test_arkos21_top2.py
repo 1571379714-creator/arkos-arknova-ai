@@ -5,8 +5,8 @@ Compatible with `python3 -m unittest -v`, `python3 tests/test_arkos21_top2.py`, 
 
 Hard Safety & Isolation Invariants:
   - Strictly CPU-only (`device="cpu"`, `<= 2` CPU threads), ZERO GPU usage.
-  - Strictly loads `arknova_rs` from `<repo>/arknova-rs/py_ext`.
-  - Uses checkpoint from `ARKOS_TEST_CKPT` (or default local `models/arkos-2.0/arkos_2.0_4.5b_multihead.pt`).
+  - Strictly loads `arknova_rs` from `/root/arknova-rs-v5/py_ext` (NEVER `/root/arknova-ppo/venv`).
+  - Uses real `M5-v4-20M` checkpoint `/root/arknova-rs/runs/arkos20_v4_20m_stage2_v2_local/ema_600M.pt`.
   - NEVER touches sacred holdout seeds (`20261209`, `20261219`, `20262000`).
 """
 from __future__ import annotations
@@ -30,20 +30,17 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
-V5_ROOT = Path(__file__).resolve().parents[1]
+V5_ROOT = Path("/root/arknova-rs-v5").resolve()
 PY_EXT_DIR = (V5_ROOT / "py_ext").resolve()
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str(V5_ROOT.parent / "oracle" / "python-marine-draft"),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+        "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/"
+        "research/python-marine-draft-20261114",
     )
 )
-CKPT_PATH = Path(
-    os.environ.get(
-        "ARKOS_TEST_CKPT",
-        str(V5_ROOT.parent / "models" / "arkos-2.0" / "arkos_2.0_4.5b_multihead.pt"),
-    )
-)
+CKPT_PATH = Path("/root/arknova-rs/runs/arkos20_v4_20m_stage2_v2_local/ema_600M.pt")
 
 for _p in (str(ORACLE_ROOT), str(V5_ROOT), str(PY_EXT_DIR)):
     if os.path.isdir(_p):

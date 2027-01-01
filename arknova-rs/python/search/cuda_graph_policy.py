@@ -102,6 +102,55 @@ def _resolve_effective_vsearch(model: Any, use_vsearch: bool | None, obs_only: b
     return bool(getattr(model, "use_vsearch", False)) if use_vsearch is None else bool(use_vsearch)
 
 
+class _DirectOptionArena:
+    """Reusable GPU option staging buffers eliminating 8 dynamic allocations per PolicyOnly batch."""
+
+    def __init__(self, device: torch.device, opt_num_dim: int, init_cap: int = 65536) -> None:
+        self.device = device
+        self.opt_num_dim = int(opt_num_dim)
+        self.cap = 0
+        self.counts_cap = 0
+        self.counts = torch.empty((0,), dtype=torch.int32, device=device)
+        self._alloc(max(4096, int(init_cap)))
+
+    def _alloc(self, cap: int) -> None:
+        c = ((int(cap) + 4095) // 4096) * 4096
+        d = self.device
+        self.cap = c
+        self.option_words = torch.empty((c, 3), dtype=torch.int16, device=d)
+        self.option_cards = torch.empty((c, 5), dtype=torch.int16, device=d)
+        self.option_numbers = torch.empty((c, self.opt_num_dim), dtype=torch.float32, device=d)
+        self.option_cell_ids = torch.empty((c, 5), dtype=torch.uint8, device=d)
+        self.option_packed_slots = torch.empty((c, 5), dtype=torch.int16, device=d)
+        self.option_build_cat = torch.empty((c,), dtype=torch.uint8, device=d)
+        self.owner_i32 = torch.empty((c,), dtype=torch.int32, device=d)
+
+    def stage_from_pinned(self, buf: Any, n: int, m: int) -> dict[str, torch.Tensor]:
+        if m > self.cap:
+            self._alloc(max(m, int(self.cap * 1.4)))
+        if n > self.counts_cap:
+            self.counts_cap = max(n, 4096)
+            self.counts = torch.empty((self.counts_cap,), dtype=torch.int32, device=self.device)
+        self.counts[:n].copy_(buf.counts[:n], non_blocking=True)
+        self.option_words[:m].copy_(buf.option_words[:m], non_blocking=True)
+        self.option_cards[:m].copy_(buf.option_cards[:m], non_blocking=True)
+        self.option_numbers[:m].copy_(buf.option_numbers[:m], non_blocking=True)
+        self.option_cell_ids[:m].copy_(buf.option_cell_ids[:m], non_blocking=True)
+        self.option_packed_slots[:m].copy_(buf.option_packed_slots[:m], non_blocking=True)
+        self.option_build_cat[:m].copy_(buf.option_build_cat[:m], non_blocking=True)
+        self.owner_i32[:m].copy_(buf.owner[:m], non_blocking=True)
+        return {
+            "counts": self.counts[:n],
+            "option_words": self.option_words[:m],
+            "option_cards": self.option_cards[:m],
+            "option_numbers": self.option_numbers[:m],
+            "option_cell_ids": self.option_cell_ids[:m],
+            "option_packed_slots": self.option_packed_slots[:m],
+            "option_build_cat": self.option_build_cat[:m],
+            "owner": self.owner_i32[:m],
+        }
+
+
 class CudaGraphPolicyRunner:
     """Native `torch.cuda.CUDAGraph` / HIP Graph static-bucketed wrapper for `FastArkNovaPPONet`.
 
@@ -113,8 +162,10 @@ class CudaGraphPolicyRunner:
     def __init__(
         self,
         model: Any,
-        batch_buckets: tuple[int, ...] = (16, 32, 64, 128, 256, 512, 1024, 2048),
-        pack_buckets: tuple[int, ...] = (32, 64, 96, 128, 176, 224, 288, 352),
+        batch_buckets: tuple[int, ...] = (
+            16, 32, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1280, 1536, 2048, 3072, 4096
+        ),
+        pack_buckets: tuple[int, ...] = (32, 48, 64, 80, 96, 112, 128, 176, 224, 288, 352),
         use_bf16: bool = True,
         warmup_iters: int = 3,
         allow_rocm: bool = False,
@@ -138,6 +189,7 @@ class CudaGraphPolicyRunner:
         # Shared CUDA/HIP Graph memory pool per device (avoids per-bucket intermediate scratch VRAM)
         self._graph_pools: dict[int, Any] = {}
         self._capture_streams: dict[int, torch.cuda.Stream] = {}
+        self._opt_arenas: dict[tuple[int, int], _DirectOptionArena] = {}
 
         # Policy buckets: key -> (graph, static_inputs, (cards, card_tok, state, actor_cells))
         self._buckets: dict[
@@ -297,6 +349,84 @@ class CudaGraphPolicyRunner:
             else None
         )
         return v_win, v_mgn, aux_inc, aux_bin
+
+    def _fill_static_public_from_pinned(
+        self,
+        sbuf: dict[str, torch.Tensor],
+        buf: Any,
+        b: int,
+        pk: int,
+        b_pad: int,
+        pk_pad: int,
+    ) -> None:
+        """Zero-alloc direct async H2D from `PinnedStagingBuffer` into static Graph `sbuf`."""
+        for k in ("scalars", "context", "maps_dyn", "maps_bid"):
+            src = getattr(buf, k)[:b]
+            dst = sbuf[k]
+            dst[:b].copy_(src, non_blocking=True)
+            if b < b_pad:
+                dst[b:b_pad].copy_(dst[0:1].expand(b_pad - b, *dst.shape[1:]))
+        for k in ("v20_global", "pub_history"):
+            if k in sbuf:
+                src_t = getattr(buf, k, None)
+                if src_t is not None:
+                    dst = sbuf[k]
+                    dst[:b].copy_(src_t[:b], non_blocking=True)
+                    if b < b_pad:
+                        dst[b:b_pad].copy_(dst[0:1].expand(b_pad - b, *dst.shape[1:]))
+
+        se_dim = int(buf.se_dim)
+        src_ids = buf.packed_card_ids[: b * pk].view(b, pk)
+        src_ext = buf.packed_set_extras[: b * pk * se_dim].view(b, pk, se_dim)
+        src_kind = buf.packed_slot_kind[: b * pk].view(b, pk)
+
+        dst_ids = sbuf["packed_card_ids"]
+        dst_ext = sbuf["packed_set_extras"]
+        dst_kind = sbuf["packed_slot_kind"]
+
+        dst_ids[:b, :pk].copy_(src_ids, non_blocking=True)
+        dst_ext[:b, :pk].copy_(src_ext, non_blocking=True)
+        dst_kind[:b, :pk].copy_(src_kind, non_blocking=True)
+
+        if b < b_pad:
+            rem = b_pad - b
+            dst_ids[b:b_pad, :pk].copy_(dst_ids[0:1, :pk].expand(rem, pk))
+            dst_ext[b:b_pad, :pk].copy_(dst_ext[0:1, :pk].expand(rem, pk, se_dim))
+            dst_kind[b:b_pad, :pk].copy_(dst_kind[0:1, :pk].expand(rem, pk))
+
+        if pk < pk_pad:
+            dst_ids[:, pk:pk_pad].zero_()
+            dst_ext[:, pk:pk_pad].zero_()
+            dst_kind[:, pk:pk_pad].fill_(self.pad_slot_kind)
+
+    def _fill_static_value_from_pinned(
+        self,
+        sbuf: dict[str, torch.Tensor],
+        buf: Any,
+        b: int,
+        pk: int,
+        b_pad: int,
+        pk_pad: int,
+        *,
+        include_priv: bool,
+    ) -> None:
+        self._fill_static_public_from_pinned(sbuf, buf, b, pk, b_pad, pk_pad)
+        if include_priv:
+            for k in ("priv_sets", "priv_positions", "priv_scalars"):
+                src = getattr(buf, k)[:b]
+                dst = sbuf[k]
+                dst[:b].copy_(src, non_blocking=True)
+                if b < b_pad:
+                    dst[b:b_pad].copy_(dst[0:1].expand(b_pad - b, *dst.shape[1:]))
+
+    def _get_opt_arena(self, device: torch.device, opt_num_dim: int, init_cap: int) -> _DirectOptionArena:
+        dev_idx = device.index if device.index is not None else torch.cuda.current_device()
+        akey = (dev_idx, int(opt_num_dim))
+        arena = self._opt_arenas.get(akey)
+        if arena is None:
+            arena = _DirectOptionArena(device, int(opt_num_dim), init_cap=max(65536, int(init_cap)))
+            self._opt_arenas[akey] = arena
+        return arena
 
     def _fill_static_public_bucket(
         self,
@@ -868,6 +998,109 @@ class CudaGraphPolicyRunner:
             )
         return logp
 
+    def forward_value_from_pinned(
+        self,
+        buf: Any,
+        n: int,
+        pack_len: int,
+        device: torch.device,
+        *,
+        obs_only: bool = False,
+        return_inc_aux: bool = True,
+        return_aux_binary: bool = True,
+        clone_outputs: bool = False,
+        apply_vrank: bool | None = None,
+        use_vsearch: bool | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """Zero-alloc direct-DMA pinned -> static Value Graph forward (falls back on first capture)."""
+        _assert_obs_value_supported(self.model, obs_only)
+        eff_vrank = _resolve_effective_vrank(self.model, apply_vrank, obs_only)
+        eff_vsearch = _resolve_effective_vsearch(self.model, use_vsearch, obs_only)
+        include_priv = (not obs_only) and bool(getattr(self.model, "privileged", False))
+        b = int(n)
+        pk = max(1, int(pack_len))
+        b_pad = _select_bucket(b, self.batch_buckets) if b > 0 else None
+        pk_pad = _select_bucket(pk, self.pack_buckets)
+        can_direct = (
+            device.type == "cuda"
+            and (not getattr(self.model, "training", False))
+            and ((not self._is_rocm) or self.allow_rocm)
+            and self.capture_value_graph
+            and (not self._value_graph_disabled)
+            and b_pad is not None
+            and pk_pad is not None
+            and ((not include_priv) or getattr(buf, "priv_sets", None) is not None)
+        )
+        if can_direct:
+            assert b_pad is not None and pk_pad is not None
+            cur_fb = getattr(self.model, "fixed_board_id", None)
+            allow_tf32 = (
+                bool(torch.backends.cuda.matmul.allow_tf32),
+                bool(torch.backends.cudnn.allow_tf32),
+            )
+            priv_slots = int(buf.priv_slots) if include_priv else 0
+            priv_sc_dim = int(buf.priv_scalars_dim) if include_priv else 0
+            v20_g_dim = int(buf.v20_global.shape[1]) if getattr(buf, "v20_global", None) is not None else 0
+            pub_h_dim = int(buf.pub_history.shape[1]) if getattr(buf, "pub_history", None) is not None else 0
+            key = (
+                b_pad,
+                pk_pad,
+                cur_fb,
+                allow_tf32,
+                buf.packed_set_extras.dtype,
+                int(buf.se_dim),
+                int(buf.cell_dim),
+                int(buf.n_scalars),
+                int(buf.max_seats),
+                v20_g_dim,
+                pub_h_dim,
+                bool(obs_only),
+                bool(return_inc_aux),
+                bool(return_aux_binary),
+                priv_slots,
+                priv_sc_dim,
+                bool(eff_vsearch),
+                bool(eff_vrank),
+            )
+            entry = self._value_buckets.get(key)
+            if entry is not None:
+                try:
+                    with torch.inference_mode(False), torch.no_grad():
+                        g, sbuf, static_outs = entry
+                        self._fill_static_value_from_pinned(
+                            sbuf, buf, b, pk, b_pad, pk_pad, include_priv=include_priv
+                        )
+                        g.replay()
+                        self.value_graph_hits += 1
+                        s_vw, s_vm, s_inc, s_bin = static_outs
+                        v_win = s_vw[:b]
+                        v_mgn = s_vm[:b]
+                        aux_inc = s_inc[:b] if s_inc is not None else None
+                        aux_bin = s_bin[:b] if s_bin is not None else None
+                        if clone_outputs:
+                            v_win = v_win.clone()
+                            v_mgn = v_mgn.clone()
+                            if aux_inc is not None:
+                                aux_inc = aux_inc.clone()
+                            if aux_bin is not None:
+                                aux_bin = aux_bin.clone()
+                    return v_win, v_mgn, aux_inc, aux_bin
+                except RuntimeError:
+                    pass
+        tbatch = buf.to_gpu(
+            device, n=b, m=0, pack_len=pk, include_priv=include_priv, include_options=False
+        )
+        return self.encode_value_trunk(
+            tbatch,
+            pack_len=pk,
+            obs_only=obs_only,
+            return_inc_aux=return_inc_aux,
+            return_aux_binary=return_aux_binary,
+            clone_outputs=clone_outputs,
+            apply_vrank=eff_vrank,
+            use_vsearch=eff_vsearch,
+        )
+
     def forward_policy_only_numpy(
         self,
         buf: Any,
@@ -878,16 +1111,80 @@ class CudaGraphPolicyRunner:
         *,
         style_id: int | torch.Tensor | None = None,
     ) -> np.ndarray:
-        """Zero-copy `PinnedStagingBuffer` -> CUDA/HIP Graph policy forward -> contiguous `f32`."""
+        """Zero-copy `PinnedStagingBuffer` -> direct-DMA CUDA/HIP Graph policy forward -> contiguous `f32`."""
+        b = int(n)
+        pk = max(1, int(pack_len))
+        b_pad = _select_bucket(b, self.batch_buckets) if b > 0 else None
+        pk_pad = _select_bucket(pk, self.pack_buckets)
+        can_direct = (
+            device.type == "cuda"
+            and (not getattr(self.model, "training", False))
+            and ((not self._is_rocm) or self.allow_rocm)
+            and (not self._policy_graph_disabled)
+            and (style_id is None or hasattr(self.model, "_apply_style_film"))
+            and b_pad is not None
+            and pk_pad is not None
+        )
+        if can_direct:
+            assert b_pad is not None and pk_pad is not None
+            cur_fb = getattr(self.model, "fixed_board_id", None)
+            allow_tf32 = (
+                bool(torch.backends.cuda.matmul.allow_tf32),
+                bool(torch.backends.cudnn.allow_tf32),
+            )
+            v20_g_dim = int(buf.v20_global.shape[1]) if getattr(buf, "v20_global", None) is not None else 0
+            pub_h_dim = int(buf.pub_history.shape[1]) if getattr(buf, "pub_history", None) is not None else 0
+            key = (
+                b_pad,
+                pk_pad,
+                cur_fb,
+                allow_tf32,
+                buf.packed_set_extras.dtype,
+                int(buf.se_dim),
+                int(buf.cell_dim),
+                int(buf.n_scalars),
+                int(buf.max_seats),
+                v20_g_dim,
+                pub_h_dim,
+            )
+            entry = self._buckets.get(key)
+            if entry is not None:
+                try:
+                    arena = self._get_opt_arena(device, int(buf.opt_num_dim), max(int(m), int(buf.option_cap)))
+                    with torch.inference_mode(False), torch.no_grad():
+                        g, sbuf, static_outs = entry
+                        self._fill_static_public_from_pinned(sbuf, buf, b, pk, b_pad, pk_pad)
+                        g.replay()
+                        self.graph_hits += 1
+                        static_cards, static_card_tok, static_state, static_actor_cells = static_outs
+                        opt_tbatch = arena.stage_from_pinned(buf, b, int(m))
+                        opt_tbatch["scalars"] = sbuf["scalars"][:b]
+                        opt_tbatch["context"] = sbuf["context"][:b]
+                        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                            state = static_state[:b]
+                            if hasattr(self.model, "_apply_style_film"):
+                                state = self.model._apply_style_film(state, "pol", style_id)
+                            logp, _, _ = self.model._score_options(
+                                opt_tbatch,
+                                static_cards,
+                                static_card_tok[:b],
+                                state,
+                                static_actor_cells[:b],
+                                opt_tbatch["option_packed_slots"],
+                                return_entropy=False,
+                            )
+                    return np.ascontiguousarray(logp.float().cpu().numpy(), dtype=np.float32)
+                except RuntimeError:
+                    pass
         tbatch = buf.to_gpu(
             device,
-            n=n,
-            m=m,
-            pack_len=pack_len,
+            n=b,
+            m=int(m),
+            pack_len=pk,
             include_priv=False,
             include_options=True,
         )
-        logp = self.forward_policy_only(tbatch, pack_len=pack_len, style_id=style_id)
+        logp = self.forward_policy_only(tbatch, pack_len=pk, style_id=style_id)
         return np.ascontiguousarray(logp.float().cpu().numpy(), dtype=np.float32)
 
     def forward_act(

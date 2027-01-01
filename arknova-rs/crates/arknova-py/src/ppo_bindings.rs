@@ -4,9 +4,12 @@
 //! NumPy arrays (backed by pinned PyTorch tensors) via `PyReadwriteArrayDyn`, releasing the GIL
 //! across the fused Rayon `step + encode` pass after validating non-overlapping byte ranges.
 
+use crate::ParityEnv;
 use arknova_core::data::game_data;
+use arknova_core::ids::MapId;
 use arknova_core::public_history::PUB_HISTORY_DIM;
 use arknova_encode::{PackedOptionBuffers, PackedStateBuffers, V20_GLOBAL_DIM};
+use arknova_search::ppo_env::{OppEncodedGroup, OppGroupBatch};
 use arknova_search::{
     BootstrapMeta, DelayedTerminal, FinalAuxTargets, InitialEncodeMeta, OppBreakEvent,
     OppGroupSlice, OppTurnEvent, PpoAuditGame, PpoEnvConfig, PpoError, PpoVecEnv as RustPpoVecEnv,
@@ -15,10 +18,12 @@ use arknova_search::{
 use numpy::{Element, PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadwriteArrayDyn};
 use pyo3::exceptions::{PyBufferError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyAny, PyDict, PyList};
 
 type StepTuple<'py> = (usize, usize, usize, usize, usize, usize, Bound<'py, PyDict>);
 type BootstrapTuple<'py> = (usize, usize, Bound<'py, PyDict>);
+type V21StepRet<'py> = (Bound<'py, PyDict>, Bound<'py, PyList>, Bound<'py, PyDict>);
+type V21BootRet<'py> = (Bound<'py, PyDict>, Bound<'py, PyDict>);
 
 pub(crate) fn map_ppo_err(e: PpoError) -> PyErr {
     match e {
@@ -373,6 +378,59 @@ fn opp_groups_to_pylist<'py>(
     Ok(list)
 }
 
+fn opp_encoded_groups_to_pylist<'py>(
+    py: Python<'py>,
+    groups: Vec<OppEncodedGroup>,
+) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    for g in groups {
+        let d = PyDict::new(py);
+        d.set_item("opp_id", g.opp_id)?;
+        d.set_item("encoder_version", g.encoder_version)?;
+        d.set_item("slot_indices", PyArray1::from_vec(py, g.slot_indices))?;
+        d.set_item("n_states", g.n_states)?;
+        d.set_item("n_options", g.n_options)?;
+        let batch_dict = match g.batch {
+            OppGroupBatch::V18(b18) => {
+                let bd = crate::encoded_batch_to_pydict(py, b18)?;
+                bd.set_item("encoder_version", 18u8)?;
+                bd.set_item("enc_v20", false)?;
+                bd.set_item("privileged", false)?;
+                bd
+            }
+            OppGroupBatch::V20 { batch, pub_history } => {
+                let bd =
+                    crate::search_bindings::encoded_batch_v20_to_pydict(py, batch, Some(pub_history))?;
+                // `FastArkNovaPPONet` with `enc_v20=True` keeps base `encoder_version == 18`.
+                bd.set_item("encoder_version", 18u8)?;
+                bd.set_item("enc_v20", true)?;
+                bd.set_item("opp_gen", 20u8)?;
+                bd.set_item("privileged", false)?;
+                bd
+            }
+            OppGroupBatch::V21(b21) => crate::v21_bindings::v21_batch_to_pydict(py, b21, true)?,
+        };
+        d.set_item("batch", batch_dict)?;
+        list.append(d)?;
+    }
+    Ok(list)
+}
+
+fn parse_map_id_any(obj: &Bound<'_, PyAny>) -> PyResult<MapId> {
+    if let Ok(idx) = obj.extract::<usize>() {
+        return MapId::ALL_25.get(idx).copied().ok_or_else(|| {
+            PyValueError::new_err(format!("map_id index {idx} out of range [0, 25)"))
+        });
+    }
+    if let Ok(name) = obj.extract::<String>() {
+        return MapId::parse(&name)
+            .ok_or_else(|| PyValueError::new_err(format!("unknown map name '{name}'")));
+    }
+    Err(PyTypeError::new_err(
+        "map_id must be an int in [0, 25) or a map name str",
+    ))
+}
+
 fn initial_meta_to_tuple<'py>(py: Python<'py>, m: InitialEncodeMeta) -> PyResult<StepTuple<'py>> {
     let d = PyDict::new(py);
     let n_l = m.n_l;
@@ -634,7 +692,12 @@ impl PyPpoVecEnv {
         collect_history=false,
         rgsc_selfplay_only=true,
         enc_v20=false,
-        randomize_simultaneous_order=true
+        randomize_simultaneous_order=true,
+        enc_v21=false,
+        search_rgsc_prob=0.0,
+        search_rgsc_min_turn=10,
+        search_rgsc_max_turn=28,
+        search_rgsc_max_buf=8192
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -662,6 +725,11 @@ impl PyPpoVecEnv {
         rgsc_selfplay_only: bool,
         enc_v20: bool,
         randomize_simultaneous_order: bool,
+        enc_v21: bool,
+        search_rgsc_prob: f32,
+        search_rgsc_min_turn: u16,
+        search_rgsc_max_turn: u16,
+        search_rgsc_max_buf: usize,
     ) -> PyResult<Self> {
         if n_envs == 0 {
             return Err(PyValueError::new_err("n_envs must be > 0"));
@@ -677,6 +745,19 @@ impl PyPpoVecEnv {
         if rgsc_min_turn > rgsc_max_turn {
             return Err(PyValueError::new_err(format!(
                 "rgsc_min_turn ({rgsc_min_turn}) must be <= rgsc_max_turn ({rgsc_max_turn})"
+            )));
+        }
+        if !search_rgsc_prob.is_finite() || !(0.0..=1.0).contains(&search_rgsc_prob) {
+            return Err(PyValueError::new_err(format!(
+                "search_rgsc_prob must be in [0.0, 1.0] (capped at 0.50), got {search_rgsc_prob}"
+            )));
+        }
+        if search_rgsc_max_buf == 0 {
+            return Err(PyValueError::new_err("search_rgsc_max_buf must be > 0"));
+        }
+        if search_rgsc_min_turn > search_rgsc_max_turn {
+            return Err(PyValueError::new_err(format!(
+                "search_rgsc_min_turn ({search_rgsc_min_turn}) must be <= search_rgsc_max_turn ({search_rgsc_max_turn})"
             )));
         }
         let parsed_maps = crate::parse_map_pool(map_pool)?;
@@ -724,6 +805,11 @@ impl PyPpoVecEnv {
             rgsc_selfplay_only,
             enc_v20,
             randomize_simultaneous_order,
+            enc_v21,
+            search_rgsc_prob: search_rgsc_prob.clamp(0.0, 0.50),
+            search_rgsc_min_turn,
+            search_rgsc_max_turn,
+            search_rgsc_max_buf,
         };
         let gd = game_data();
         let inner = py.detach(|| RustPpoVecEnv::new(cfg, gd));
@@ -771,6 +857,16 @@ impl PyPpoVecEnv {
 
     fn set_opp_snap_id(&mut self, opp_id: u8, snap_id: u32) {
         self.inner.set_opp_snap_id(opp_id, snap_id);
+    }
+
+    fn set_opp_encoder_version(&mut self, opp_id: u8, ver: u8) -> PyResult<()> {
+        self.inner
+            .set_opp_encoder_version(opp_id, ver)
+            .map_err(map_ppo_err)
+    }
+
+    fn opp_encoder_version(&self, opp_id: u8) -> u8 {
+        self.inner.opp_encoder_version(opp_id)
     }
 
     #[pyo3(signature = (pool_fraction, immediate=false))]
@@ -1021,6 +1117,7 @@ impl PyPpoVecEnv {
 
     fn rgsc_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let s = self.inner.rgsc_stats();
+        let ss = self.inner.search_rgsc_stats();
         let d = PyDict::new(py);
         d.set_item("enabled", s.enabled)?;
         d.set_item("restart_prob", s.restart_prob)?;
@@ -1038,7 +1135,247 @@ impl PyPpoVecEnv {
         d.set_item("turn0_t10_games", s.turn0_t10_games)?;
         d.set_item("turn0_t10_appeal_mean", s.turn0_t10_appeal_mean)?;
         d.set_item("turn0_t10_cons_mean", s.turn0_t10_cons_mean)?;
+        // Arkos 2.2 Search-RGSC summary fields exposed directly inside `rgsc_stats()` too.
+        d.set_item("search_rgsc_prob", ss.prob)?;
+        d.set_item("search_rgsc_buf_len", ss.buf_len)?;
+        d.set_item("search_rgsc_pushed", ss.pushed)?;
+        d.set_item("search_rgsc_restarts", ss.restarts)?;
+        d.set_item("search_rgsc_source_rejected", ss.source_rejected)?;
         Ok(d)
+    }
+
+    fn set_search_rgsc_prob(&mut self, prob: f32) -> PyResult<()> {
+        if !prob.is_finite() || !(0.0..=1.0).contains(&prob) {
+            return Err(PyValueError::new_err(format!(
+                "search_rgsc_prob must be in [0.0, 1.0] (capped at 0.50), got {prob}"
+            )));
+        }
+        self.inner.set_search_rgsc_prob(prob);
+        Ok(())
+    }
+
+    #[pyo3(signature = (env, priority=1.0, source_tag="v8_macro_fast", target_turn=None))]
+    fn push_search_rgsc_env(
+        &mut self,
+        env: &ParityEnv,
+        priority: f32,
+        source_tag: &str,
+        target_turn: Option<u16>,
+    ) -> PyResult<bool> {
+        let gd = game_data();
+        self.inner
+            .push_search_rgsc_state(
+                env.state.clone(),
+                env.history.clone(),
+                env.knowledge.clone(),
+                priority,
+                source_tag,
+                target_turn,
+                gd,
+            )
+            .map_err(map_ppo_err)
+    }
+
+    #[pyo3(signature = (seed, map_name, action_indices, priority=1.0, source_tag="v8_macro_fast", seat_maps=None, target_turn=None, use_py_rng=false, auto_advance_forced=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn push_search_rgsc_replay(
+        &mut self,
+        seed: u64,
+        map_name: &Bound<'_, PyAny>,
+        action_indices: Vec<usize>,
+        priority: f32,
+        source_tag: &str,
+        seat_maps: Option<(Bound<'_, PyAny>, Bound<'_, PyAny>)>,
+        target_turn: Option<u16>,
+        use_py_rng: bool,
+        auto_advance_forced: bool,
+    ) -> PyResult<bool> {
+        let sm = if let Some((m0, m1)) = seat_maps {
+            [parse_map_id_any(&m0)?, parse_map_id_any(&m1)?]
+        } else {
+            let m = parse_map_id_any(map_name)?;
+            [m, m]
+        };
+        let gd = game_data();
+        self.inner
+            .push_search_rgsc_from_replay(
+                seed,
+                sm,
+                &action_indices,
+                priority,
+                source_tag,
+                target_turn,
+                use_py_rng,
+                auto_advance_forced,
+                gd,
+            )
+            .map_err(map_ppo_err)
+    }
+
+    /// Batch-ingest Search-RGSC seed dicts (`deal_seed`, `map_id` [int|str], `actions`,
+    /// optional `target_turn`, `priority`, `source_tag`, `seat_maps`, `use_py_rng`,
+    /// `auto_advance_forced`). Fails closed immediately if any seed carries a `v7_turbo` tag!
+    fn push_search_rgsc_seeds(&mut self, seeds: Vec<Bound<'_, PyDict>>) -> PyResult<usize> {
+        let gd = game_data();
+        let mut accepted = 0usize;
+        for sd in seeds {
+            let deal_seed: u64 = if let Some(v) = sd.get_item("deal_seed")? {
+                v.extract()?
+            } else if let Some(v) = sd.get_item("seed")? {
+                v.extract()?
+            } else {
+                return Err(PyKeyError::new_err(
+                    "search_rgsc seed dict requires 'deal_seed' (or 'seed')",
+                ));
+            };
+            let sm = if let Some(sm_any) = sd.get_item("seat_maps")? {
+                if !sm_any.is_none() {
+                    let (m0, m1): (Bound<'_, PyAny>, Bound<'_, PyAny>) = sm_any.extract()?;
+                    [parse_map_id_any(&m0)?, parse_map_id_any(&m1)?]
+                } else {
+                    let m_any = sd
+                        .get_item("map_id")?
+                        .or(sd.get_item("map_name")?)
+                        .ok_or_else(|| PyKeyError::new_err("seed dict requires 'map_id'"))?;
+                    let m = parse_map_id_any(&m_any)?;
+                    [m, m]
+                }
+            } else {
+                let m_any = sd
+                    .get_item("map_id")?
+                    .or(sd.get_item("map_name")?)
+                    .ok_or_else(|| PyKeyError::new_err("seed dict requires 'map_id'"))?;
+                let m = parse_map_id_any(&m_any)?;
+                [m, m]
+            };
+            let actions: Vec<usize> = sd
+                .get_item("actions")?
+                .ok_or_else(|| PyKeyError::new_err("seed dict requires 'actions'"))?
+                .extract()?;
+            let priority: f32 = match sd.get_item("priority")? {
+                Some(v) if !v.is_none() => v.extract()?,
+                _ => 1.0,
+            };
+            let source_tag: String = match sd.get_item("source_tag")? {
+                Some(v) if !v.is_none() => v.extract()?,
+                _ => "v8_macro_fast".to_string(),
+            };
+            let target_turn: Option<u16> = match sd.get_item("target_turn")? {
+                Some(v) if !v.is_none() => Some(v.extract()?),
+                _ => None,
+            };
+            let use_py_rng: bool = match sd.get_item("use_py_rng")? {
+                Some(v) if !v.is_none() => v.extract()?,
+                _ => false,
+            };
+            let auto_advance_forced: bool = match sd.get_item("auto_advance_forced")? {
+                Some(v) if !v.is_none() => v.extract()?,
+                _ => false,
+            };
+            let ok = self
+                .inner
+                .push_search_rgsc_from_replay(
+                    deal_seed,
+                    sm,
+                    &actions,
+                    priority,
+                    &source_tag,
+                    target_turn,
+                    use_py_rng,
+                    auto_advance_forced,
+                    gd,
+                )
+                .map_err(map_ppo_err)?;
+            if ok {
+                accepted += 1;
+            }
+        }
+        Ok(accepted)
+    }
+
+    fn search_rgsc_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let ss = self.inner.search_rgsc_stats();
+        let d = PyDict::new(py);
+        d.set_item("prob", ss.prob)?;
+        d.set_item("min_turn", ss.min_turn)?;
+        d.set_item("max_turn", ss.max_turn)?;
+        d.set_item("max_buf", ss.max_buf)?;
+        d.set_item("buf_len", ss.buf_len)?;
+        d.set_item("pushed", ss.pushed)?;
+        d.set_item("popped", ss.popped)?;
+        d.set_item("restarts", ss.restarts)?;
+        d.set_item("turn0_resets", ss.turn0_resets)?;
+        d.set_item("source_rejected", ss.source_rejected)?;
+        d.set_item("map_counts", ss.map_counts.to_vec())?;
+        Ok(d)
+    }
+
+    #[pyo3(signature = (pack_len=None))]
+    fn encode_initial_v21<'py>(
+        &self,
+        py: Python<'py>,
+        pack_len: Option<usize>,
+    ) -> PyResult<V21StepRet<'py>> {
+        let gd = game_data();
+        let out = py
+            .detach(|| self.inner.encode_initial_v21(pack_len, gd))
+            .map_err(map_ppo_err)?;
+        let l_dict = crate::v21_bindings::v21_batch_to_pydict(py, out.learner_batch, true)?;
+        let opp_list = opp_encoded_groups_to_pylist(py, out.opp_groups)?;
+        let (n_l, m_l, pack_l, n_o, m_o, pack_o, meta_dict) = initial_meta_to_tuple(py, out.meta)?;
+        meta_dict.set_item("n_l", n_l)?;
+        meta_dict.set_item("m_l", m_l)?;
+        meta_dict.set_item("pack_l", pack_l)?;
+        meta_dict.set_item("n_o", n_o)?;
+        meta_dict.set_item("m_o", m_o)?;
+        meta_dict.set_item("pack_o", pack_o)?;
+        Ok((l_dict, opp_list, meta_dict))
+    }
+
+    #[pyo3(signature = (learner_actions, opp_actions=None, pack_len=None))]
+    fn step_and_encode_v21<'py>(
+        &mut self,
+        py: Python<'py>,
+        learner_actions: PyReadonlyArray1<'py, i32>,
+        opp_actions: Option<PyReadonlyArray1<'py, i32>>,
+        pack_len: Option<usize>,
+    ) -> PyResult<V21StepRet<'py>> {
+        let l_acts = learner_actions.as_slice()?.to_vec();
+        let o_acts = match opp_actions {
+            Some(a) => a.as_slice()?.to_vec(),
+            None => Vec::new(),
+        };
+        let gd = game_data();
+        let out = py
+            .detach(|| self.inner.step_and_encode_v21(&l_acts, &o_acts, pack_len, gd))
+            .map_err(map_ppo_err)?;
+        let l_dict = crate::v21_bindings::v21_batch_to_pydict(py, out.learner_batch, true)?;
+        let opp_list = opp_encoded_groups_to_pylist(py, out.opp_groups)?;
+        let (n_l, m_l, pack_l, n_o, m_o, pack_o, meta_dict) = step_meta_to_tuple(py, out.meta)?;
+        meta_dict.set_item("n_l", n_l)?;
+        meta_dict.set_item("m_l", m_l)?;
+        meta_dict.set_item("pack_l", pack_l)?;
+        meta_dict.set_item("n_o", n_o)?;
+        meta_dict.set_item("m_o", m_o)?;
+        meta_dict.set_item("pack_o", pack_o)?;
+        Ok((l_dict, opp_list, meta_dict))
+    }
+
+    #[pyo3(signature = (pack_len=None))]
+    fn encode_all_for_bootstrap_v21<'py>(
+        &self,
+        py: Python<'py>,
+        pack_len: Option<usize>,
+    ) -> PyResult<V21BootRet<'py>> {
+        let gd = game_data();
+        let (batch, meta) = py
+            .detach(|| self.inner.encode_all_for_bootstrap_v21(pack_len, gd))
+            .map_err(map_ppo_err)?;
+        let state_dict = crate::v21_bindings::v21_batch_to_pydict(py, batch, false)?;
+        let (n_envs, pk, meta_dict) = bootstrap_meta_to_tuple(py, meta)?;
+        meta_dict.set_item("n_envs", n_envs)?;
+        meta_dict.set_item("pack_len", pk)?;
+        Ok((state_dict, meta_dict))
     }
 
     fn slot_snapshot_json(&self, slot_idx: usize) -> PyResult<String> {

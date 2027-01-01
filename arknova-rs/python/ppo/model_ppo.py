@@ -893,6 +893,41 @@ class _LinearMixHopLayer(nn.Module):
             return h + self.gamma.to(h.dtype) * F.silu(msg)
         return h + F.silu(msg)
 
+    def forward_assoc_fast(
+        self,
+        h: torch.Tensor,
+        a_all: torch.Tensor,
+        w_cat: torch.Tensor,
+        bias_58: torch.Tensor,
+        n_hops: int,
+        moe_gates: torch.Tensor | None = None,
+        film_gamma: torch.Tensor | None = None,
+        film_beta: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Associative 2-GEMM inference fast-path: `sum_k A_k (X W_k) === sum_k (A_k X) W_k`.
+        Replaces 3-4 small batched GEMMs (`2698 x 58 x 58`) with 2 large contiguous 2D GEMMs."""
+        x_in = self.norm(h) if self.norm is not None else h
+        n_b = x_in.shape[0]
+        d = self.dim
+        xt = x_in.transpose(1, 2).contiguous()
+        ax_t = F.linear(xt, a_all)
+        ax = ax_t.view(n_b, d, n_hops, 58).permute(0, 3, 2, 1).reshape(n_b, 58, n_hops * d)
+        msg = F.linear(ax, w_cat) + bias_58
+        if self.w_glob is not None:
+            msg = msg + self.w_glob(x_in.mean(dim=1, keepdim=True))
+        if moe_gates is not None and self.moe_gamma is not None and self.moe_beta is not None:
+            g = moe_gates.to(h.dtype)
+            d_gamma = F.linear(g, self.moe_gamma.to(h.dtype).t()).unsqueeze(1)
+            d_beta = F.linear(g, self.moe_beta.to(h.dtype).t()).unsqueeze(1)
+            msg = msg * (1.0 + d_gamma) + d_beta
+            if self.moe_lora is not None:
+                msg = msg + self.moe_lora(x_in, g)
+        if film_gamma is not None and film_beta is not None:
+            msg = msg * (1.0 + film_gamma) + film_beta
+        if self.gamma is not None:
+            return h + self.gamma.to(h.dtype) * F.silu(msg)
+        return h + F.silu(msg)
+
 
 def log_probabilities(logits: torch.Tensor, owner: torch.Tensor, n: int) -> torch.Tensor:
     """Log-softmax of option scores grouped by `owner in [0, n)`."""
@@ -1518,6 +1553,7 @@ class FastArkNovaPPONet(nn.Module):
         self._word_worker_id = int(encode.WORD_INDEX.get("worker", -1))
         self.obs_val_dropout = float(val_dropout if obs_val_dropout is None else obs_val_dropout)
         self._compiled_cache = _TransientCompiledCache()
+        self._fast_infer_cache: dict[str, Any] | None = None
 
         self.cfg: dict[str, Any] = dict(
             max_seats=self.max_seats,
@@ -2324,6 +2360,87 @@ class FastArkNovaPPONet(nn.Module):
         if compile_gumbel:
             self._compiled_cache.sample_gumbel = torch.compile(sample_gumbel_max, dynamic=dynamic)
 
+    def train(self, mode: bool = True):
+        if mode:
+            self._fast_infer_cache = None
+        return super().train(mode)
+
+    def disable_fast_inference(self) -> None:
+        self._fast_infer_cache = None
+
+    @torch.no_grad()
+    def enable_fast_inference(self, *, use_bf16: bool = True) -> None:
+        """Precompute transient inference-only folded tables & Associative 2-GEMM HexGNN weights.
+
+        Strictly eval-only (automatically cleared on `train(True)`), adds ZERO `state_dict()` keys,
+        and leaves training / default forward 100% bit-exact untouched when not enabled.
+        """
+        if self.training:
+            raise RuntimeError("enable_fast_inference() requires model.eval() mode")
+        dev = self.card_id.weight.device
+        w_dt = self.card_id.weight.dtype
+        dt = torch.bfloat16 if (use_bf16 and dev.type == "cuda") else torch.float32
+        c_dyn = self._dyn_cell_dim
+        w = self.map_cell.weight.detach()
+        w_d = w[:, :c_dyn].to(dt).contiguous()
+        w_b_f = w[:, c_dyn:].to(w_dt)
+        bias_f = self.map_cell.bias.detach().to(w_dt) if self.map_cell.bias is not None else None
+        pos_f = self.map_cell_pos.detach().to(w_dt)
+        seat_d = self.map_seat.weight.detach().to(dt).contiguous()
+        bp_flat = (
+            F.linear(self.board_table.to(w_dt), w_b_f, bias_f) + pos_f.unsqueeze(0)
+        ).reshape(self.board_table.shape[0], -1).to(dt).contiguous()
+        cards = (
+            self.card_id.weight.detach().to(w_dt)
+            + self.card_printed(self.card_features.to(w_dt)).to(w_dt)
+        ) * self._card_nonzero_mask.to(w_dt)
+        cards = cards.to(dt).contiguous()
+
+        eye_f = torch.eye(encode.N_CELLS, device=dev, dtype=w_dt)
+        adj1_f = self.hex_adj.to(w_dt)
+        adj2_f = self.hex_adj2.to(w_dt)
+        adj3_f = self.hex_adj3.to(w_dt) if self.hex_use_3hop else None
+        hex_layers = []
+        for lyr in self.hex_gnn:
+            adjs_f = [eye_f, adj1_f, adj2_f] + ([adj3_f] if (lyr.use_3hop and adj3_f is not None) else [])
+            n_hops = len(adjs_f)
+            a_all = torch.cat(adjs_f, dim=0).to(dt).contiguous()
+            w_chunks = lyr.w_in.weight.detach().to(dt).chunk(n_hops, dim=0)
+            w_cat = torch.cat(w_chunks, dim=1).contiguous()
+            if lyr.w_in.bias is not None:
+                b_chunks = lyr.w_in.bias.detach().to(w_dt).chunk(n_hops, dim=0)
+                bias_58 = sum(
+                    a.sum(dim=1, keepdim=True) * bk.unsqueeze(0) for a, bk in zip(adjs_f, b_chunks)
+                ).unsqueeze(0).to(dt).contiguous()
+            else:
+                bias_58 = torch.zeros((1, encode.N_CELLS, lyr.dim), device=dev, dtype=dt)
+            hex_layers.append((a_all, w_cat, bias_58, n_hops))
+
+        opt_cell_w = self.opt_cell_id.weight.detach().to(dt)
+        opt_cell_w_pad0 = torch.zeros(
+            (encode.N_CELLS + 1, opt_cell_w.shape[1]), device=dev, dtype=dt
+        )
+        opt_cell_w_pad0[: encode.N_CELLS].copy_(opt_cell_w[: encode.N_CELLS])
+
+        self._fast_infer_cache = {
+            "dtype": dt,
+            "device": dev,
+            "cards": cards,
+            "w_d": w_d,
+            "bp_flat": bp_flat,
+            "seat_d": seat_d,
+            "word_w": self.word.weight.detach().to(dt).contiguous(),
+            "set_kind_w": self.set_kind.weight.detach()[: self._n_set_slices].to(dt).contiguous(),
+            "v19_board_w": (
+                self.v19_board_table.to(dt).contiguous() if self.use_v19_map_features else None
+            ),
+            "v19_mask": (
+                self._v19_scalar_mask.to(dt).contiguous() if self.use_v19_map_features else None
+            ),
+            "hex_layers": hex_layers,
+            "opt_cell_w_pad0": opt_cell_w_pad0,
+        }
+
     def sample_actions(
         self,
         logp: torch.Tensor,
@@ -2585,11 +2702,17 @@ class FastArkNovaPPONet(nn.Module):
         if bids_chk.ndim != 2 or int(bids_chk.shape[0]) != b or int(bids_chk.shape[1]) != self.max_seats:
             raise ValueError(f"maps_bid shape mismatch: got {tuple(bids_chk.shape)}, expected ({b}, {self.max_seats})")
 
-        w_d = w[:, :c_dyn].to(ad)
-        w_b = w[:, c_dyn:].to(ad)
-        bias_d = self.map_cell.bias.to(ad)
-        pos_d = self.map_cell_pos.to(ad)
-        seat_d = self.map_seat.weight.to(ad)
+        fc = self._fast_infer_cache if (not self.training) else None
+        if fc is not None and fc["dtype"] == ad and fc["device"] == dyn.device:
+            w_d = fc["w_d"]
+            seat_d = fc["seat_d"]
+        else:
+            fc = None
+            w_d = w[:, :c_dyn].to(ad)
+            w_b = w[:, c_dyn:].to(ad)
+            bias_d = self.map_cell.bias.to(ad)
+            pos_d = self.map_cell_pos.to(ad)
+            seat_d = self.map_seat.weight.to(ad)
         v19_bias = (
             self.v19_cell_proj(v19_seat.to(ad)).unsqueeze(2)
             if (v19_seat is not None and self.v19_cell_proj is not None)
@@ -2597,9 +2720,12 @@ class FastArkNovaPPONet(nn.Module):
         )
 
         if self.fixed_board_id is not None:
-            bp_fixed = (
-                F.linear(self.board_table[self.fixed_board_id].to(ad), w_b, bias_d) + pos_d
-            ).view(1, 1, encode.N_CELLS, self.map_cell_dim)
+            if fc is not None:
+                bp_fixed = fc["bp_flat"][self.fixed_board_id].view(1, 1, encode.N_CELLS, self.map_cell_dim)
+            else:
+                bp_fixed = (
+                    F.linear(self.board_table[self.fixed_board_id].to(ad), w_b, bias_d) + pos_d
+                ).view(1, 1, encode.N_CELLS, self.map_cell_dim)
             static_bias = bp_fixed + seat_d.view(1, self.max_seats, 1, -1)
             pre = F.linear(dyn, w_d) + static_bias
             if v19_bias is not None:
@@ -2607,8 +2733,12 @@ class FastArkNovaPPONet(nn.Module):
             h = F.silu(pre)
         else:
             bids = batch["maps_bid"].long().clamp_min(0)
-            bp = (F.linear(self.board_table.to(ad), w_b, bias_d) + pos_d.unsqueeze(0)).reshape(
-                self.board_table.shape[0], -1
+            bp = (
+                fc["bp_flat"]
+                if fc is not None
+                else (F.linear(self.board_table.to(ad), w_b, bias_d) + pos_d.unsqueeze(0)).reshape(
+                    self.board_table.shape[0], -1
+                )
             )
             bid_oh = F.one_hot(bids.reshape(-1), self.board_table.shape[0]).to(ad)
             layout_h = (bid_oh @ bp).view(b, self.max_seats, encode.N_CELLS, self.map_cell_dim)
@@ -2644,26 +2774,52 @@ class FastArkNovaPPONet(nn.Module):
                 for li in range(self.hex_gnn_layers)
             ]
 
-        adj1 = self.hex_adj.to(ad)
-        adj2 = self.hex_adj2.to(ad)
-        adj3 = self.hex_adj3.to(ad) if self.hex_use_3hop else None
-        if not self.assume_full_seats:
-            bids = batch["maps_bid"].long().clamp_min(0)
-            sm = (bids > 0).reshape(b * self.max_seats, 1, 1).to(ad)
-            h3 = h3 * sm
-            for li, layer in enumerate(self.hex_gnn):
-                fg = film_g_layers[li] if film_g_layers is not None else None
-                fb = film_b_layers[li] if film_b_layers is not None else None
-                h3 = layer(h3, adj1, adj2, adj3, moe_gates=g_seats, film_gamma=fg, film_beta=fb) * sm
-            if self.map_out_norm is not None:
-                h3 = self.map_out_norm(h3) * sm
+        if fc is not None:
+            hex_fc = fc["hex_layers"]
+            if not self.assume_full_seats:
+                bids = batch["maps_bid"].long().clamp_min(0)
+                sm = (bids > 0).reshape(b * self.max_seats, 1, 1).to(ad)
+                h3 = h3 * sm
+                for li, layer in enumerate(self.hex_gnn):
+                    fg = film_g_layers[li] if film_g_layers is not None else None
+                    fb = film_b_layers[li] if film_b_layers is not None else None
+                    a_all, w_cat, bias_58, n_hops = hex_fc[li]
+                    h3 = layer.forward_assoc_fast(
+                        h3, a_all, w_cat, bias_58, n_hops, moe_gates=g_seats, film_gamma=fg, film_beta=fb
+                    ) * sm
+                if self.map_out_norm is not None:
+                    h3 = self.map_out_norm(h3) * sm
+            else:
+                for li, layer in enumerate(self.hex_gnn):
+                    fg = film_g_layers[li] if film_g_layers is not None else None
+                    fb = film_b_layers[li] if film_b_layers is not None else None
+                    a_all, w_cat, bias_58, n_hops = hex_fc[li]
+                    h3 = layer.forward_assoc_fast(
+                        h3, a_all, w_cat, bias_58, n_hops, moe_gates=g_seats, film_gamma=fg, film_beta=fb
+                    )
+                if self.map_out_norm is not None:
+                    h3 = self.map_out_norm(h3)
         else:
-            for li, layer in enumerate(self.hex_gnn):
-                fg = film_g_layers[li] if film_g_layers is not None else None
-                fb = film_b_layers[li] if film_b_layers is not None else None
-                h3 = layer(h3, adj1, adj2, adj3, moe_gates=g_seats, film_gamma=fg, film_beta=fb)
-            if self.map_out_norm is not None:
-                h3 = self.map_out_norm(h3)
+            adj1 = self.hex_adj.to(ad)
+            adj2 = self.hex_adj2.to(ad)
+            adj3 = self.hex_adj3.to(ad) if self.hex_use_3hop else None
+            if not self.assume_full_seats:
+                bids = batch["maps_bid"].long().clamp_min(0)
+                sm = (bids > 0).reshape(b * self.max_seats, 1, 1).to(ad)
+                h3 = h3 * sm
+                for li, layer in enumerate(self.hex_gnn):
+                    fg = film_g_layers[li] if film_g_layers is not None else None
+                    fb = film_b_layers[li] if film_b_layers is not None else None
+                    h3 = layer(h3, adj1, adj2, adj3, moe_gates=g_seats, film_gamma=fg, film_beta=fb) * sm
+                if self.map_out_norm is not None:
+                    h3 = self.map_out_norm(h3) * sm
+            else:
+                for li, layer in enumerate(self.hex_gnn):
+                    fg = film_g_layers[li] if film_g_layers is not None else None
+                    fb = film_b_layers[li] if film_b_layers is not None else None
+                    h3 = layer(h3, adj1, adj2, adj3, moe_gates=g_seats, film_gamma=fg, film_beta=fb)
+                if self.map_out_norm is not None:
+                    h3 = self.map_out_norm(h3)
 
         h4 = h3.view(b, self.max_seats, encode.N_CELLS, self.map_cell_dim)
         pooled = torch.cat([h4.mean(dim=2), h4.amax(dim=2)], dim=-1).reshape(b, -1)
@@ -2797,8 +2953,13 @@ class FastArkNovaPPONet(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         self._check_batch_enc_meta(batch, allow_zero_pad_graft=allow_zero_pad_graft)
         ad = _act_dtype(self.card_id.weight.dtype)
-        cards = self.card_id.weight.to(ad) + self.card_printed(self.card_features.to(ad)).to(ad)
-        cards = cards * self._card_nonzero_mask.to(ad)
+        fc = self._fast_infer_cache if (not self.training) else None
+        if fc is not None and fc["dtype"] == ad and fc["device"] == self.card_id.weight.device:
+            cards = fc["cards"]
+        else:
+            fc = None
+            cards = self.card_id.weight.to(ad) + self.card_printed(self.card_features.to(ad)).to(ad)
+            cards = cards * self._card_nonzero_mask.to(ad)
 
         if "packed_card_ids" in batch:
             p_ids = batch["packed_card_ids"].long()
@@ -2836,7 +2997,8 @@ class FastArkNovaPPONet(nn.Module):
         n_sl = self._n_set_slices
         # Precompute `kind_oh` once for BOTH zero-atomic `set_kind` projection AND `_pool_packed_slices`!
         kind_oh = F.one_hot(p_kind, n_sl + 1)[..., :n_sl].to(ad)
-        kind_emb = torch.matmul(kind_oh, self.set_kind.weight[:n_sl].to(ad))
+        set_kind_w = fc["set_kind_w"] if fc is not None else self.set_kind.weight[:n_sl].to(ad)
+        kind_emb = torch.matmul(kind_oh, set_kind_w)
         tok = (
             _embed_pad0_fast(p_ids, cards)
             + self.card_context(p_ext).to(ad)
@@ -2869,7 +3031,8 @@ class FastArkNovaPPONet(nn.Module):
         ctx_t = batch["context"]
         if ctx_t.ndim != 2 or int(ctx_t.shape[0]) != b or int(ctx_t.shape[1]) != 2:
             raise ValueError(f"context shape mismatch: got {tuple(ctx_t.shape)}, expected ({b}, 2)")
-        context = F.embedding(ctx_t.long(), self.word.weight.to(ad), padding_idx=0).flatten(1)
+        word_w = fc["word_w"] if fc is not None else self.word.weight.to(ad)
+        context = F.embedding(ctx_t.long(), word_w, padding_idx=0).flatten(1)
 
         scalars_raw = batch["scalars"]
         if scalars_raw.ndim != 2 or int(scalars_raw.shape[0]) != b:
@@ -2883,9 +3046,11 @@ class FastArkNovaPPONet(nn.Module):
         v19_flat: torch.Tensor | None = None
         if self.use_v19_map_features:
             bids = batch["maps_bid"].long().clamp_min(0)
-            v19_seat = F.embedding(bids, self.v19_board_table.to(ad))
+            v19_bt = fc["v19_board_w"] if (fc is not None and fc["v19_board_w"] is not None) else self.v19_board_table.to(ad)
+            v19_sm = fc["v19_mask"] if (fc is not None and fc["v19_mask"] is not None) else self._v19_scalar_mask.to(ad)
+            v19_seat = F.embedding(bids, v19_bt)
             v19_flat = v19_seat.reshape(scalars.shape[0], -1)
-            scalars = scalars * self._v19_scalar_mask.to(ad)
+            scalars = scalars * v19_sm
 
         moe_gates: torch.Tensor | None = None
         if self.use_policy_moe:
@@ -3057,7 +3222,12 @@ class FastArkNovaPPONet(nn.Module):
     ]:
         b, l_len, d_card = card_tok.shape
         ad = cards.dtype
-        w_emb = _embed_pad0_fast(ow, self.word.weight.to(ad))
+        fc = self._fast_infer_cache if (not self.training) else None
+        if fc is not None and fc["dtype"] == ad and fc["device"] == cards.device:
+            w_emb = _embed_pad0_fast(ow, fc["word_w"])
+        else:
+            fc = None
+            w_emb = _embed_pad0_fast(ow, self.word.weight.to(ad))
         w0_emb = w_emb[:, 0]
         warg_emb = w_emb[:, 1] + w_emb[:, 2]
 
@@ -3068,9 +3238,12 @@ class FastArkNovaPPONet(nn.Module):
         in_ctx = F.embedding(where, flat_tok).reshape(-1, 5, d_card) * (pslots > 0).unsqueeze(-1).to(ad)
         card_sum = (opt_cards + in_ctx).sum(dim=1)
 
-        # Zero-atomic 5-slot cell ID projection (`one_hot @ W`, 100% bit-exact!)
-        cell_oh = F.one_hot(cell_ids, encode.N_CELLS + 1)[..., : encode.N_CELLS].sum(dim=1).to(ad)
-        cell_id_feat = F.linear(cell_oh, self.opt_cell_id.weight[: encode.N_CELLS].to(ad).t())
+        # Zero-atomic 5-slot cell ID projection (`F.embedding` pad0 fast-path or legacy `one_hot @ W`)
+        if fc is not None:
+            cell_id_feat = F.embedding(cell_ids, fc["opt_cell_w_pad0"]).sum(dim=1)
+        else:
+            cell_oh = F.one_hot(cell_ids, encode.N_CELLS + 1)[..., : encode.N_CELLS].sum(dim=1).to(ad)
+            cell_id_feat = F.linear(cell_oh, self.opt_cell_id.weight[: encode.N_CELLS].to(ad).t())
 
         # HexGNN cell feature gather via fast flat `F.embedding` (`pad_cells[:, 58]` is already 0!)
         pad_cells = F.pad(actor_cells, (0, 0, 0, 1))

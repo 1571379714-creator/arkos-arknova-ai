@@ -85,10 +85,10 @@ func main() {
 			portLabel = "正式 " + listenPort + " 对战服后端"
 		}
 		info = server.BotInfo{
-			ID:      "arkos-2.0-4.5b-and-arkos-1.9-universal",
-			Name:    "Arkos 2.0 v4（4.5B 全25图含推广 · MacroSearch v4.3 + DynamicSC + Zero-Leak V_obs）/ Arkos 1.9 Universal 600M（Pure-MC V_obs · 多人/基础/和平）",
-			SHA256:  "arkos20-45b-multihead-v43-clean-" + listenPort,
-			Warning: portLabel + "：双人海洋轮抽全 25 图标准局自动路由至 Arkos 2.0 v4 (4.5B) + MacroSearch v4.3 (Dynamic Score Center + Clean Uniform) + 零泄密 V_obs；其余 3–4 人及基础/非轮抽/和平局自动路由至 Arkos 1.9 Universal 600M (Pure-MC V_obs) + MacroSearch v4.3 / v4.3-MP；支持训练期 .coop_locks 自动 CPU 安全降级。",
+			ID:      "arkos-2.2-1.80b-and-arkos-2.2-universal",
+			Name:    "Arkos 2.2（1.80B v21_fp 全25图含推广 · MacroSearch v10）/ Arkos 2.2 Universal 600M（v21u_fp + V_obs v2 · MacroSearch v10 / v10-MP · 多人/基础/和平）",
+			SHA256:  "arkos22-180b-and-u22-600m-v10-clean-" + listenPort,
+			Warning: portLabel + "：双人海洋轮抽全 25 图标准局自动路由至 Arkos 2.2 (1.80B v21_fp, enc_v21) + MacroSearch v10 (v10-Light/Fast/Pro/Apex · SemanticSubStrat + DynamicSC) + 零泄密 V_obs v2；其余 3–4 人及基础/非轮抽/和平局自动路由至 Arkos 2.2 Universal 600M (v21u_fp, enc_v21u + RT-62 零泄密 V_obs v2) + MacroSearch v10 (2P) / v10-MP (3P/4P 1-ply)；支持训练期 .coop_locks 自动 CPU 安全降级。",
 		}
 		// RT-32: Verify legacy go-u180 binaries actually exist before advertising u180Ready=true!
 		obsExe := filepath.Join(*ppoDir, "live-observe.exe")

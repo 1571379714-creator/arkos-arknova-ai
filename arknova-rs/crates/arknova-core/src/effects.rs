@@ -202,12 +202,14 @@ pub fn reveal_until_sponsor(state: &mut GameState, p: u8, data: &GameData) {
             }
             std::mem::swap(&mut state.deck, &mut state.discard);
             state.rng.shuffle(&mut state.deck);
+            crate::public_events::mark_hidden_reveal(state);
             crate::public_events::emit_if(state.probing_venom, || {
                 crate::public_events::PublicEvent::DeckReshuffled
             });
             reshuffled = true;
         }
         let cid = state.deck.pop().unwrap();
+        crate::public_events::mark_hidden_reveal(state);
         crate::public_events::emit_if(state.probing_venom, || {
             crate::public_events::PublicEvent::DeckPopped
         });
@@ -505,12 +507,14 @@ pub fn draw_from_deck(state: &mut GameState) -> Option<CardId> {
     if state.deck.is_empty() {
         std::mem::swap(&mut state.deck, &mut state.discard);
         state.rng.shuffle(&mut state.deck);
+        crate::public_events::mark_hidden_reveal(state);
         crate::public_events::emit_if(state.probing_venom, || {
             crate::public_events::PublicEvent::DeckReshuffled
         });
     }
     let popped = state.deck.pop();
     if popped.is_some() {
+        crate::public_events::mark_hidden_reveal(state);
         crate::public_events::emit_if(state.probing_venom, || {
             crate::public_events::PublicEvent::DeckPopped
         });
@@ -1650,11 +1654,13 @@ pub fn adapt(state: &mut GameState, p: u8, count: usize) {
         if state.final_deck.is_empty() {
             std::mem::swap(&mut state.final_deck, &mut state.final_discard);
             state.rng.shuffle(&mut state.final_deck);
+            crate::public_events::mark_hidden_reveal(state);
             crate::public_events::emit_if(state.probing_venom, || {
                 crate::public_events::PublicEvent::FinalDeckReshuffled
             });
         }
         if let Some(c) = state.final_deck.pop() {
+            crate::public_events::mark_hidden_reveal(state);
             crate::public_events::emit_if(state.probing_venom, || {
                 crate::public_events::PublicEvent::FinalDeckPopped
             });
@@ -1696,6 +1702,7 @@ pub fn search_deck<F: Fn(CardId) -> bool>(
     if !misses.is_empty() {
         let above_count = state.deck.len();
         misses.reverse();
+        crate::public_events::mark_hidden_reveal(state);
         crate::public_events::emit_if(state.probing_venom, || {
             crate::public_events::PublicEvent::SearchDeckMisses {
                 misses_bottom_to_top: misses.clone(),

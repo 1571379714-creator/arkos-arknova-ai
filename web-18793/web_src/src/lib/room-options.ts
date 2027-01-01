@@ -44,25 +44,25 @@ export const U19_BUDGET_OPTIONS_CPU=[
 ] as const;
 
 export const ARKOS20_BUDGET_OPTIONS=[
- {value:'low',label:'low · 0-sim 直出 (Arkos 2.0 4.5B + V_obs)'},
- {value:'medium',label:'medium · v4.3-Light (~0.08–0.2s/步)'},
- {value:'high',label:'high · v4.3-Standard (2.5s cap) (~0.2–0.6s/步)'},
- {value:'max',label:'max · v4.3-Verify (~0.4–1.0s/步)'},
- {value:'ultra',label:'ultra · v4.3-Deep (4.5B 旗舰) (~0.7–1.5s/步)'},
+ {value:'low',label:'low · 0-sim 直出 (Arkos 2.2 1.80B + V_obs v2)'},
+ {value:'medium',label:'medium · v10-Light (~0.08–0.2s/步)'},
+ {value:'high',label:'high · v10-Fast (2.5s cap) (~0.2–0.6s/步)'},
+ {value:'max',label:'max · v10-Pro (~0.4–1.0s/步)'},
+ {value:'ultra',label:'ultra · v10-Apex (1.80B 旗舰) (~0.8–1.8s/步)'},
 ] as const;
 
 export const ARKOS20_BUDGET_OPTIONS_CPU=[
- {value:'low',label:'low · 0-sim 直出 (Arkos 2.0 4.5B + V_obs) (<0.1s/步)'},
- {value:'medium',label:'medium · v4.3-Light (约 1–3s/步 · 可用)'},
- {value:'high',label:'high · v4.3-Fast (约 8–18s/步)'},
- {value:'max',label:'max · v4.3-Pro (约 20–45s/步)'},
- {value:'ultra',label:'ultra · v4.3-Titan (约 35–80s/步 · 慢棋)'},
+ {value:'low',label:'low · 0-sim 直出 (Arkos 2.2 1.80B + V_obs v2) (<0.1s/步)'},
+ {value:'medium',label:'medium · v10-Light (约 0.5–1.5s/步 · 6核可用)'},
+ {value:'high',label:'high · v10-Fast (约 2–6s/步 · 6核上限)'},
+ {value:'max',label:'max · v10-Pro (约 6–18s/步 · 6核)'},
+ {value:'ultra',label:'ultra · v10-Apex (约 12–30s/步 · 6核慢棋)'},
 ] as const;
 
 export const STANDARD_BUDGET_OPTIONS=U19_BUDGET_OPTIONS;
 
 export const COMPUTE_MODE_OPTIONS=[
- {value:'gpu',label:'GPU boost (WSL2 RX 9070)'},
+ {value:'gpu',label:'GPU 加速（宿主机 GPU）'},
  {value:'cpu',label:'纯 CPU'},
 ] as const;
 
@@ -215,12 +215,16 @@ export function getDefaultComputeMode(meta?:RuntimeHealthMetadata|null):'gpu'|'c
 }
 
 export function isHipGraphActive(meta?:RuntimeHealthMetadata|null,eliteEligible=false,compute?:string):boolean {
- if(compute==='cpu'||isGpuLocked(meta)||!eliteEligible)return false;
+ if(compute==='cpu'||isGpuLocked(meta))return false;
  if(meta?.hasHipGraph===false)return false;
- const p2=getP2ModelInfo(meta);
- if(p2?.hasHipGraph===false)return false;
- // Fail-closed: only claim HIP Graph when the backend explicitly advertises it as active.
- return meta?.hasHipGraph===true||p2?.hasHipGraph===true;
+ if(eliteEligible) {
+  const p2=getP2ModelInfo(meta);
+  if(p2?.hasHipGraph===false)return false;
+  return meta?.hasHipGraph===true||p2?.hasHipGraph===true;
+ }
+ const uni=meta?.activeModels?.universal;
+ if(uni?.hasHipGraph===true)return true;
+ return false;
 }
 
 /**
@@ -278,9 +282,9 @@ function getP2ModelInfo(meta?:RuntimeHealthMetadata|null):StagingActiveModel|und
 
 export function isArkos20Backend(meta?:RuntimeHealthMetadata|null):boolean {
  if(!meta)return false;
- if(meta.features?.arkos20)return true;
- if(meta.backendId&&/arkos-2\.?0|18796/i.test(meta.backendId))return true;
- if(getP2ModelInfo(meta)?.id&&/arkos-2\.?0|4\.?5b|3b/i.test(getP2ModelInfo(meta)!.id))return true;
+ if(meta.features?.arkos22||meta.features?.arkos20)return true;
+ if(meta.backendId&&/arkos-2\.?[02]/i.test(meta.backendId))return true;
+ if(getP2ModelInfo(meta)?.id&&/arkos-2\.?[02]|1\.80b|v21fp|5\.5b|4\.?5b|3b/i.test(getP2ModelInfo(meta)!.id))return true;
  const haystack=[
   meta.activeModels?.model2p,
   meta.activeModels?.p2,
@@ -291,7 +295,7 @@ export function isArkos20Backend(meta?:RuntimeHealthMetadata|null):boolean {
   .filter(Boolean)
   .join(' ')
   .toLowerCase();
- return /arkos\s*2\.?0|arkos20|4\.5b|3\.0b/.test(haystack);
+ return /arkos\s*2\.?[02]|arkos2[02]|1\.80b|v21fp|5\.5b|4\.5b|3\.0b/.test(haystack);
 }
 
 function isArkos18MapId(id:string|undefined):boolean {
@@ -305,7 +309,7 @@ function isArkos20MapId(id:string|undefined):boolean {
 }
 
 /**
- * Arkos 2.0 4.5B eligibility (`18796`): standard 2P Marine Worlds Action Draft across the 25 supported maps
+ * Arkos 2.2 / 2.0 2P specialist eligibility: standard 2P Marine Worlds Action Draft across the 25 supported maps
  * (`0/A/1a-8a/1-8/T1/9-14`), with or without promo packs (excludes 3P/4P, base ruleset, peaceful, non-draft, and unsupported maps).
  */
 export function isArkos20Eligible(capacity:number,options?:GameOptions|null,state?:State|null,meta?:RuntimeHealthMetadata|null):boolean {
@@ -365,24 +369,29 @@ export function getActiveModelSummary(
   const p2Eligible=isArkos20Eligible(capacity,options,state,meta);
   if(p2Eligible) {
    const info=getP2ModelInfo(meta);
-   const rawName=info?.name||meta?.activeModels?.model2p||meta?.active_model_2p||'Arkos 2.0 v4 (4.5B) + MacroSearch v4.3';
+   const rawName=info?.name||meta?.activeModels?.model2p||meta?.active_model_2p||'Arkos 2.2 (1.80B v21_fp) + MacroSearch v10';
    const idAndName=`${info?.id||''} ${rawName}`;
+   const is22=/arkos[-_\s]*2\.?2|1\.80\s*b|v21fp/i.test(idAndName);
    const is55B=/5\.?5\s*b/i.test(idAndName);
    const is45B=/4\.?5\s*b/i.test(idAndName);
+   const defaultSearch=/macrosearch\s*v10|\bv10\b/i.test(idAndName)||is22?'MacroSearch v10':'MacroSearch v4.3';
    return {
     isArkos20:true,
-    modelLabel:is55B?'Arkos 2.0 (5.5B · 25 图)':is45B?'Arkos 2.0 v4 (4.5B · 25 图)':rawName,
-    searchLabel:meta?.activeModels?.searchEngine||meta?.search_engine||'MacroSearch v4.3',
+    modelLabel:is22?'Arkos 2.2 (1.80B · 25 图)':is55B?'Arkos 2.0 (5.5B · 25 图)':is45B?'Arkos 2.0 v4 (4.5B · 25 图)':rawName,
+    searchLabel:meta?.activeModels?.searchEngine||meta?.search_engine||defaultSearch,
     badgeText:rawName,
     is2PAllMaps:true,
    };
   }
   const uni=meta?.activeModels?.universal;
-  const name=uni?.name||meta?.activeModels?.modelMp||meta?.active_model_mp||'Arkos 1.9 Universal 600M + MacroSearch v4.3 / v4.3-MP';
+  const name=uni?.name||meta?.activeModels?.modelMp||meta?.active_model_mp||'Arkos 2.2 Universal 600M + MacroSearch v10 / v10-MP';
+  const uniIdAndName=`${uni?.id||''} ${name}`;
+  const isU22=/arkos[-_\s]*2\.?2|v21u|u22/i.test(uniIdAndName);
+  const mpSuffix=capacity>=3?'MacroSearch v10-MP (1-ply)':'MacroSearch v10';
   return {
    isArkos20:false,
-   modelLabel:'Arkos 1.9 Universal 600M',
-   searchLabel:'MacroSearch v4.3 / v4.3-MP',
+   modelLabel:isU22?'Arkos 2.2 Universal 600M':'Arkos 1.9 Universal 600M',
+   searchLabel:isU22?mpSuffix:'MacroSearch v4.3 / v4.3-MP',
    badgeText:name,
    is2PAllMaps:false,
   };
@@ -468,8 +477,8 @@ export function budgetOptionsForMode(
 export function normalizeBudgetForMode(raw:string|undefined,_gen4Eligible=true):string {
  const v=String(raw||'').trim().toLowerCase();
  if(v==='low'||v==='fast'||v==='none'||v==='greedy')return 'low';
- if(v==='medium'||v==='light'||v==='macrofast'||v==='v10_light')return 'medium';
- if(v==='high'||v==='standard'||v==='macropro'||v==='v43_fast'||v==='v10_fast')return 'high';
- if(v==='max'||v==='studentt_v64'||v==='v43_pro'||v==='v10_pro')return 'max';
+ if(v==='medium'||v==='light'||v==='macrofast'||v==='v10_light'||v==='v10_light_mp')return 'medium';
+ if(v==='high'||v==='standard'||v==='macropro'||v==='v43_fast'||v==='v10_fast'||v==='v10_fast_mp')return 'high';
+ if(v==='max'||v==='studentt_v64'||v==='v43_pro'||v==='v10_pro'||v==='v10_pro_mp')return 'max';
  return 'ultra';
 }

@@ -9,10 +9,12 @@ pub mod buckets;
 pub mod endgame;
 pub mod eval_match;
 pub mod gumbel;
+pub mod gumbel_is_mcts;
 pub mod macro_search;
 pub mod ppo_env;
 pub mod replay;
 pub mod rgsc_buffer;
+pub mod search_rgsc_seed;
 
 pub use batch_pool::{GumbelBatchPool, PoolStats, SelfPlaySample};
 pub use buckets::{
@@ -24,11 +26,18 @@ pub use endgame::{
 };
 pub use eval_match::{AgentSpec, AuditSeatStats, H2HGameResult, HeadToHeadRunner};
 pub use gumbel::{GumbelConfig, GumbelResult, GumbelSearch, SearchNode};
+pub use gumbel_is_mcts::{
+    GumbelIsMcts, SingleV8Runner, V8AgentSpec, V8BatchKind, V8Config, V8EncodedBatch,
+    V8ExportConfig, V8H2HRunner, V8Node, V8ReuseCache, V8SearchResult, V8SideTelemetry,
+    V8Telemetry, V8WorldTree,
+};
 pub use macro_search::{
-    ExitDrainBatch, MacroBatchKind, MacroConfig, MacroExportConfig, MacroGameResult,
-    MacroH2HRunner, MacroResult, MacroSearch, MacroSeatStats, MacroTelemetry, PackedMacroMeta,
-    PackedSingleMacroMeta, SiblingDrainBatch, SingleMacroRunner, UnifiedAgentSpec,
-    VSearchDrainBatch,
+    backfill_unified_samples, compute_completed_q_pi_imp, encode_unified_drain_batch, encode_unified_drain_batch_with_v21,
+    frame_kind_code, is_pcr_opening_or_upgrade, BreakIncomeTracker, ExitDrainBatch,
+    MacroBatchKind, MacroConfig, MacroExportConfig, MacroPcrExportConfig, MacroGameResult, MacroH2HRunner, MacroResult,
+    MacroSearch, MacroSeatStats, MacroSideTelemetry, MacroTelemetry, PackedMacroMeta, PackedSingleMacroMeta,
+    SiblingDrainBatch, SingleMacroRunner, UnifiedAgentSpec, UnifiedSearchDrainBatch,
+    UnifiedSearchSample, VSearchDrainBatch,
 };
 pub use ppo_env::{
     compute_opp_next_turn_targets, BootstrapMeta, DelayedTerminal, FinalAuxTargets,
@@ -37,6 +46,12 @@ pub use ppo_env::{
 };
 pub use replay::{encode_sample_refs, ReplayBuffer, SampledBatch};
 pub use rgsc_buffer::{RgscBuffer, RgscEntry, RgscStats};
+pub use search_rgsc_seed::{
+    prepare_search_rgsc_restart, reconstruct_rgsc_entry_from_seed, validate_clean_search_source,
+    SearchRgscSeedBuffer, SearchRgscSourceMeta, SearchRgscStats, SearchTrajectorySeed,
+    ALLOWED_CLEAN_SEARCH_SOURCES, SEARCH_RGSC_DEFAULT_MAX_TURN, SEARCH_RGSC_DEFAULT_MIN_TURN,
+    SEARCH_RGSC_MAX_PROB,
+};
 
 pub fn encoder_version() -> u32 {
     arknova_encode::ENCODER_V17_VERSION

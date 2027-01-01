@@ -1529,7 +1529,7 @@ def build_strategic_postgame_analysis(
     return {
         "player": seat,
         "name": player_name,
-        "method": f"Python PPO 赛后复盘（{policy_label} · 0-sim 策略与公开盘面 V_obs 评估{fb_suffix}）",
+        "method": f"Python PPO 赛后复盘（{policy_label} · 0-sim 策略与公开盘面 V_obs / 终局零泄密推演评估{fb_suffix}）",
         "fallback": bool(fallback_steps > 0),
         "fallbackSteps": int(fallback_steps),
         "fallbackModel": fallback_model if fallback_steps > 0 else None,

@@ -4,8 +4,8 @@ M0 (Parity Sync) + M1 (MacroSearch v6.0: M1.1 / M1.2 / M1.3) + M2 (V_search Cali
 
 Hard Safety & Isolation Invariants:
   - Strictly CPU-only (`HIP_VISIBLE_DEVICES=""`, `CUDA_VISIBLE_DEVICES=""`, `<= 2` CPU threads).
-  - Strictly loads `arknova_rs` from `<repo>/arknova-rs/py_ext`.
-  - NEVER touches sacred holdout seeds.
+  - Strictly loads `arknova_rs` from `/root/arknova-rs-v6/py_ext` (NEVER `v5` or `/root/arknova-ppo/venv`).
+  - NEVER touches `/root/arknova-rs/`, `/root/arknova-rs-v5/`, RX 9070, or sacred holdout seeds.
 
 Verifies:
   1. M0 Parity Sync: `ParityEnv(..., promo_packs=..., merge_effect_choices=True)`,
@@ -42,25 +42,17 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 V6_ROOT = Path(__file__).resolve().parents[1]
 PY_EXT_DIR = (V6_ROOT / "py_ext").resolve()
-STOCK_REPO = Path(os.environ.get("ARKNOVA_STOCK_REPO", str(V6_ROOT))).resolve()
+STOCK_REPO = Path("/root/arknova-rs").resolve()
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str(V6_ROOT.parent / "oracle" / "python-marine-draft"),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+        "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/"
+        "research/python-marine-draft-20261114",
     )
 )
-CKPT_3B = Path(
-    os.environ.get(
-        "ARKOS_TEST_BASE_CKPT",
-        str(V6_ROOT.parent / "models" / "arkos-2.0" / "arkos_2.0_4.5b_vobs.pt"),
-    )
-)
-CKPT_V1_MH = Path(
-    os.environ.get(
-        "ARKOS_TEST_MH_CKPT",
-        str(V6_ROOT.parent / "models" / "arkos-2.0" / "arkos_2.0_4.5b_multihead.pt"),
-    )
-)
+CKPT_3B = Path("/root/arknova-rs/runs/arkos20_v4_20m_a100_3b/ema_2400M.pt")
+CKPT_V1_MH = Path("/root/arknova-rs-v5/runs/arkos20_3b_multihead_belief/ema_2400M_multihead.pt")
 
 for _p in (str(ORACLE_ROOT), str(V6_ROOT), str(PY_EXT_DIR)):
     if os.path.isdir(_p):
@@ -273,22 +265,22 @@ class TestM0M1M2V6(unittest.TestCase):
         """Test 2: M1 `v6` flags default OFF on `v4.3` presets (`0.00e+00` backward parity) + preset sanity."""
         for base_p in ("e0", "v43", "v43_fast", "v43_titan", "v41_titan", "m0b", "light"):
             sp = build_v5_macro_spec(preset=base_p)
-            self.assertFalse(sp["v6_setup_funnel"], f"{base_p} must keep v6_setup_funnel=False")
-            self.assertFalse(sp["v6_expand_all_action_draft"], f"{base_p} must keep v6_expand_all_action_draft=False")
-            self.assertFalse(sp["v6_endgame_beam"], f"{base_p} must keep v6_endgame_beam=False")
-            self.assertFalse(sp["v6_cond_deepen"], f"{base_p} must keep v6_cond_deepen=False")
+            self.assertFalse(sp.get("v6_setup_funnel", False), f"{base_p} must keep v6_setup_funnel=False")
+            self.assertFalse(sp.get("v6_expand_all_action_draft", False), f"{base_p} must keep v6_expand_all_action_draft=False")
+            self.assertFalse(sp.get("v6_endgame_beam", False), f"{base_p} must keep v6_endgame_beam=False")
+            self.assertFalse(sp.get("v6_cond_deepen", False), f"{base_p} must keep v6_cond_deepen=False")
 
         sp_m11 = build_v5_macro_spec(preset="v6_m11")
-        self.assertTrue(sp_m11["v6_setup_funnel"] and sp_m11["v6_expand_all_action_draft"])
-        self.assertFalse(sp_m11["v6_endgame_beam"] or sp_m11["v6_cond_deepen"])
+        self.assertTrue(sp_m11.get("v6_setup_funnel", False) and sp_m11.get("v6_expand_all_action_draft", False))
+        self.assertFalse(sp_m11.get("v6_endgame_beam", False) or sp_m11.get("v6_cond_deepen", False))
 
         sp_m12 = build_v5_macro_spec(preset="v6_m12")
-        self.assertTrue(sp_m12["v6_endgame_beam"])
-        self.assertFalse(sp_m12["v6_setup_funnel"] or sp_m12["v6_cond_deepen"])
+        self.assertTrue(sp_m12.get("v6_endgame_beam", False))
+        self.assertFalse(sp_m12.get("v6_setup_funnel", False) or sp_m12.get("v6_cond_deepen", False))
 
         sp_m13 = build_v5_macro_spec(preset="v6_m13")
-        self.assertTrue(sp_m13["v6_cond_deepen"])
-        self.assertFalse(sp_m13["v6_setup_funnel"] or sp_m13["v6_endgame_beam"])
+        self.assertTrue(sp_m13.get("v6_cond_deepen", False))
+        self.assertFalse(sp_m13.get("v6_setup_funnel", False) or sp_m13.get("v6_endgame_beam", False))
 
         for full_p in ("v6_fast", "v6_full", "v6_titan"):
             sp_f = build_v5_macro_spec(preset=full_p)

@@ -1,29 +1,30 @@
-"""Persistent WSL2 ROCm HIP-Graph GPU / Pure-CPU MacroSearch v4.3 (`C*_Uniform`) worker
-for Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC, `ema_45b_multihead.pt`) and v20 checkpoints
-(`enc_v20=True`, `use_v20_public_history=True`, e.g. `ema_250M.pt`).
+"""Persistent WSL2 ROCm HIP-Graph GPU / Pure-CPU MacroSearch v10 (`SemanticSubStrat + C*_Uniform`) worker
+for Arkos 2.2 (1.80B `FastArkNovaV21FPNet`, `enc_v21`, `ema_1800M_vobs_v2_clean.pt`), with full
+backward compatibility for Arkos 2.0 `v20` (`enc_v20=True`, `use_v20_public_history=True`) and `v18` checkpoints.
 
 Uses the repository's `arknova-rs/` workspace (`py_ext/arknova_rs.*`
-+ `python/search/run_macro_v5.py` + `python/search/cuda_graph_policy.py`), serving 2-player Marine
++ `python/search/run_macro_v5.py` + `python/search/cuda_graph_arkos22.py`), serving 2-player Marine
 Worlds Action Draft across ALL 25 maps (symmetric and asymmetric per-seat matchups, with or
 without promo packs) with:
-  - Calibrated zero-leak `V_obs` + `aux_inc_obs` (`<0.5ms`, `ECE=0.0143` when `model.use_obs_value=True`)
-  - Empirically locked `C*_Uniform` search (`tam=0, soft=2, dsc=True`, BeliefFinal & BeliefHand OFF)
-  - Automatic `enc_v20` (`v20_global` + `pub_history`) detection with strict input validation
-  - ROCm HIP Graph acceleration (`allow_rocm=True, capture_value_graph=True`) when `device == "cuda"`
+  - Calibrated zero-leak `V_obs v2` + `aux_inc_obs` (`ALL Brier=0.1694, >=25 ECE=0.0088, priv_leak=0.0`)
+  - Empirically locked MacroSearch v10 (`SemanticSubStrat + C*_Uniform: tam=0, soft=2, dsc=True`, Belief OFF)
+  - Automatic `enc_v21` (`FastArkNovaV21FPNet`) / `enc_v20` (`v20_global` + `pub_history`) detection
+  - ROCm HIP Graph acceleration (`Arkos22GraphRunner` / `CudaGraphPolicyRunner`, `allow_rocm=True`) on GPU
   - Strict zero-GPU pure-CPU mode when `device == "cpu"`
 
 5-tier search ladder (aligned with HTTP `botBudget` enum `low | medium | high | max | ultra`):
-  - low    (greedy / fast / none):      0-sim Arkos 2.0 policy + zero-leak V_obs
-  - medium (light / macrofast):         V5 Light v4.3 (`C*_Uniform`)
-  - high   (v43_fast / standard):       v4.3-Fast (`C*_Uniform`, 2500ms GPU / 6000ms CPU cap)
-  - max    (v43_pro / studentt_v64):    v4.3-Pro (`C*_Uniform`, honest 2-ply)
-  - ultra  (v43_titan / v43):           v4.3-Titan (`C*_Uniform`, flagship)
+  - low    (greedy / fast / none):            0-sim Arkos 2.2 (1.80B) policy + zero-leak V_obs v2
+  - medium (v10_light / light / macrofast):   v10-Light (`SemanticSubStrat + C*_Uniform`, no K=4 halving)
+  - high   (v10_fast / v43_fast / standard):  v10-Fast (`SemanticSubStrat + C*_Uniform`, 2.5s GPU / 6s CPU cap)
+  - max    (v10_pro / v43_pro / studentt):    v10-Pro (`SemanticSubStrat + C*_Uniform`, bpb=3, 3-ply)
+  - ultra  (v10_apex / v43_titan / v43):      v10-Apex (`SemanticSubStrat + C*_Uniform`, flagship)
 
 Ops:
   - `ping`: health & capability metadata
-  - `macro_choose`: incremental ParityEnv sync -> `low` or `run_single_macro_search` + `estimate_root_vobs_winrate`
+  - `macro_choose`: incremental ParityEnv sync -> `low` or `run_single_macro_search` + zero-leak `V_obs`
     returning full `probs`, `chosen_idx`, `cands`, `cand_scores`, `v_obs`, `belief_*`, `stats`
   - `batch_eval_history`: single-pass Rust `ParityEnv` replay + batched 0-sim Policy + `V_obs` for `/analysis`
+  - `eval_vobs_perspective`: zero-leak same-head `V_obs(seat)` (direct or K-world expected after opponent turn)
 """
 from __future__ import annotations
 
@@ -54,7 +55,7 @@ _V5_PY_EXT = Path(
 )
 _DEFAULT_CKPT = os.environ.get(
     "ARKNOVA_ARKOS20_CKPT",
-    str(_REPO_ROOT / "models" / "arkos-2.0" / "arkos_2.0_4.5b_multihead.pt"),
+    str(_REPO_ROOT / "models" / "arkos-2.2" / "arkos_2.2_1.80b_vobs_v2.pt"),
 )
 
 _PRESET_ALIASES: dict[str, str] = {
@@ -65,19 +66,24 @@ _PRESET_ALIASES: dict[str, str] = {
     "medium": "medium",
     "light": "medium",
     "macrofast": "medium",
+    "v10_light": "medium",
     "high": "high",
     "standard": "high",
     "macropro": "high",
     "v43_fast": "high",
+    "v10_fast": "high",
     "max": "max",
     "studentt_v64": "max",
     "v43_pro": "max",
+    "v10_pro": "max",
     "ultra": "ultra",
     "gen4_titan": "ultra",
     "deep": "ultra",
     "v43_titan": "ultra",
     "titan": "ultra",
     "v43": "ultra",
+    "v10_apex": "ultra",
+    "v10": "ultra",
 }
 
 # Empirically locked C*_Uniform baseline (400g Confirm-1 & Confirm-2 @ 20282000..2199):
@@ -134,24 +140,18 @@ def _collate_unpacked(batches: list[dict[str, Any]]) -> tuple[dict[str, Any], in
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--checkpoint", default=_DEFAULT_CKPT)
-    ap.add_argument("--device", default="auto")
-    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--v5-repo", default=str(_V5_REPO))
-    ap.add_argument("--arknova-rs-pkg", default=str(_V5_PY_EXT))
+    ap.add_argument("--arknova-rs-pkg", default="")
     ap.add_argument("--data-dir", default="")
-    ap.add_argument("--enable-belief", action="store_true")
     ap.add_argument("--disable-belief", action="store_true")
     args = ap.parse_args()
 
     v5_repo = Path(args.v5_repo).resolve()
-    v5_ext = Path(args.arknova_rs_pkg).expanduser().resolve()
-    if not v5_ext.is_dir():
-        for cand in (v5_repo / "py_ext", v5_repo / "pylibs", v5_repo / "py_pkg"):
-            if cand.is_dir():
-                v5_ext = cand.resolve()
-                break
+    v5_ext = Path(args.arknova_rs_pkg).resolve() if args.arknova_rs_pkg else (v5_repo / "py_ext").resolve()
     os.environ["ARKNOVA_RS_ROOT"] = str(v5_repo)
-    os.environ["ARKOS_RS_V20_PKG"] = str(v5_ext)
+    os.environ["ARKNOVA_RS_V20_PKG"] = str(v5_ext)
     if args.data_dir:
         os.environ["ARKNOVA_DATA_DIR"] = str(Path(args.data_dir).resolve())
     for p in (str(v5_repo), str(v5_ext)):
@@ -165,10 +165,7 @@ def main() -> None:
         except OSError:
             pass
 
-    eff_dev = str(args.device).strip().lower()
-    if eff_dev == "auto" or (eff_dev == "cuda" and not torch.cuda.is_available()):
-        eff_dev = "cuda" if torch.cuda.is_available() else "cpu"
-    device = torch.device(eff_dev)
+    device = torch.device(args.device)
     is_cuda = device.type == "cuda"
     if not is_cuda:
         # Unlock multi-core CPU inference (previously trapped at 1 thread due to OMP_NUM_THREADS=1!)
@@ -177,19 +174,30 @@ def main() -> None:
 
     import arknova_rs
     from python.ppo.buffers import PinnedStagingBuffer
-    from python.ppo.model_ppo import configure_rocm_sdpa, load_ppo_checkpoint
+    from python.ppo.model_ppo import configure_rocm_sdpa
+    from python.search.cuda_graph_arkos22 import Arkos22GraphRunner
     from python.search.cuda_graph_policy import CudaGraphPolicyRunner
     from python.search.run_macro_v5 import (
         INTERACTIVE_TIME_BUDGET_MS,
         TITAN_BUDGET,
+        V10_APEX_BASE,
+        V10_FAST_BASE,
+        V10_LIGHT_BASE,
+        V10_PRO_BASE,
         V43_ALGO_FLAGS,
         V43_E0_BASE,
         V5_LIGHT_BASE,
         _forward_unpacked_policy_only,
         _forward_unpacked_policy_value,
+        _forward_v21_policy_only,
+        _forward_v21_policy_value,
+        _is_arkos22_model,
+        _v21_to_device,
         assert_isolated_arknova_rs,
+        blend_leaf_value,
         estimate_root_vobs_winrate,
         extract_aux_vectors,
+        load_search_checkpoint,
         run_single_macro_search,
     )
 
@@ -200,22 +208,43 @@ def main() -> None:
         except Exception:
             pass
 
-    model, _meta = load_ppo_checkpoint(str(args.checkpoint), device, use_ema=True)
+    model, _meta = load_search_checkpoint(str(args.checkpoint), device, use_ema=True)
     model.eval()
     if hasattr(model, "fixed_board_id") and getattr(model, "fixed_board_id") is not None:
         model.fixed_board_id = None
 
+    is_v21 = _is_arkos22_model(model)
+    if is_v21 and hasattr(model, "enable_fast_inference"):
+        try:
+            model.enable_fast_inference(use_bf16=is_cuda)
+        except Exception:
+            pass
+
     has_vobs = bool(getattr(model, "use_obs_value", False))
-    enc_v20 = bool(getattr(model, "enc_v20", False))
-    use_v20_hist = bool(getattr(model, "use_v20_public_history", False))
-    use_obs_hist = bool(getattr(model, "use_obs_history", False))
-    collect_hist = bool(use_v20_hist or use_obs_hist)
-    if (enc_v20 or use_v20_hist) and hasattr(model, "strict_v20_inputs"):
+    enc_v20 = bool((not is_v21) and getattr(model, "enc_v20", False))
+    use_v20_hist = bool((not is_v21) and getattr(model, "use_v20_public_history", False))
+    use_obs_hist = bool((not is_v21) and getattr(model, "use_obs_history", False))
+    collect_hist = bool(is_v21 or use_v20_hist or use_obs_hist)
+    if is_v21 and hasattr(model, "strict_v21_inputs"):
+        model.strict_v21_inputs = True
+    elif (enc_v20 or use_v20_hist) and hasattr(model, "strict_v20_inputs"):
         model.strict_v20_inputs = True
+    _ckpt_low = str(args.checkpoint).lower()
+    if is_v21:
+        model_id = (
+            "arkos-2.2-1.80b-v21fp"
+            if ("1800m" in _ckpt_low or "1.80b" in _ckpt_low or "180b" in _ckpt_low or "leg2" in _ckpt_low)
+            else "arkos-2.2-v21fp"
+        )
+    elif enc_v20 or "1000m" in _ckpt_low or "55b" in _ckpt_low or "5.5b" in _ckpt_low:
+        model_id = "arkos-2.0-5.5b-multihead"
+    else:
+        model_id = "arkos-2.0-4.5b-multihead"
     has_belief = (
-        bool(getattr(model, "use_obs_belief", False))
+        (not is_v21)
+        and bool(getattr(model, "use_obs_belief", False))
         and (not args.disable_belief)
-        and (bool(args.enable_belief) or bool(_BELIEF_FLAGS.get("use_learned_belief", False)))
+        and bool(_BELIEF_FLAGS.get("use_learned_belief", False))
     )
     belief_cfg = dict(_BELIEF_FLAGS) if has_belief else {
         "use_learned_belief": False,
@@ -225,8 +254,13 @@ def main() -> None:
         "belief_hand_beta": 0.0,
         "s2_adaptive_worlds": False,
     }
+    search_version = (
+        "v10+SemanticSubStrat+DynamicSC"
+        if is_v21
+        else ("v4.3+DynamicSC+CleanUniform" if not has_belief else "v4.3+BeliefFinal")
+    )
 
-    # Empirically validated C*_Uniform (wt-online@0e2f4c7):
+    # Empirically validated C*_Uniform (C*_Uniform verified):
     # Clean-E3: tam=0, soft=2 (+2.03 VP, p=0.0186); Clean-E4: fixed dsc=True (+1.91 VP, p=0.0552);
     # Confirm-1/2 (20282000..2199): C*_Uniform beats Legacy (+1.105 VP, close +7.09pp) & BeliefFinal.
     cstar_algo_flags: dict[str, Any] = {
@@ -236,80 +270,129 @@ def main() -> None:
         "dynamic_score_center": True,
         "legacy_nonterm_score_center_zero": False,
     }
-    v20_spec_flags: dict[str, Any] = {
-        "max_seats": 2,
-        "v18_housing": True,
-        "enc_v20": enc_v20,
-        "collect_history": collect_hist,
-    }
-
-    presets: dict[str, dict[str, Any]] = {
-        "medium": {
-            **V5_LIGHT_BASE,
-            **cstar_algo_flags,
-            **belief_cfg,
-            **v20_spec_flags,
-            "time_budget_ms": 0,
-        },
-        "high": {
-            **V43_E0_BASE,
-            **cstar_algo_flags,
-            **belief_cfg,
-            **v20_spec_flags,
-            # Interactive time budget cap on both GPU (2.5s) and CPU (6.0s) to prevent server stalls.
-            "time_budget_ms": INTERACTIVE_TIME_BUDGET_MS if is_cuda else 6000,
-        },
-        "max": {
-            **V43_E0_BASE,
-            **cstar_algo_flags,
-            **belief_cfg,
-            **v20_spec_flags,
-            "num_worlds": 20,
-            "horizon_turns": 16,
-            "max_rollout_steps": 300,
-            "max_cands": 6,
-            "opening_worlds": 32,
-            "opening_horizon_turns": 14,
-            "opening_max_cands": 10,
-            "endgame_worlds": 32,
-            "endgame_horizon_turns": 99,
-            "halving_first_worlds": 0,
-            "expand_turn_macros": 3,
-            "me_next_cands": 0,  # Honest 2-ply (removed dead `me_next_cands: 1`)
-            "verify_extra_worlds": 24,
-            "verify_stage3_worlds": 32,
-            "time_budget_ms": 0,
-        },
-        "ultra": {
-            **V43_E0_BASE,
-            **TITAN_BUDGET,
-            **cstar_algo_flags,
-            **belief_cfg,
-            **v20_spec_flags,
-            "time_budget_ms": 0,
-        },
-    }
+    if is_v21:
+        v21_spec_flags: dict[str, Any] = {
+            "max_seats": 2,
+            "v18_housing": True,
+            "enc_v20": False,
+            "enc_v21": True,
+            "collect_history": True,
+        }
+        presets: dict[str, dict[str, Any]] = {
+            "medium": {
+                **V10_LIGHT_BASE,
+                **cstar_algo_flags,
+                **belief_cfg,
+                **v21_spec_flags,
+                "time_budget_ms": 0,
+            },
+            "high": {
+                **V10_FAST_BASE,
+                **cstar_algo_flags,
+                **belief_cfg,
+                **v21_spec_flags,
+                # Interactive time budget cap on both GPU (2.5s) and CPU (6.0s) to prevent server stalls.
+                "time_budget_ms": INTERACTIVE_TIME_BUDGET_MS if is_cuda else 6000,
+            },
+            "max": {
+                **V10_PRO_BASE,
+                **cstar_algo_flags,
+                **belief_cfg,
+                **v21_spec_flags,
+                "time_budget_ms": 0,
+            },
+            "ultra": {
+                **V10_APEX_BASE,
+                **cstar_algo_flags,
+                **belief_cfg,
+                **v21_spec_flags,
+                "time_budget_ms": 0,
+            },
+        }
+    else:
+        v20_spec_flags: dict[str, Any] = {
+            "max_seats": 2,
+            "v18_housing": True,
+            "enc_v20": enc_v20,
+            "collect_history": collect_hist,
+        }
+        presets = {
+            "medium": {
+                **V5_LIGHT_BASE,
+                **cstar_algo_flags,
+                **belief_cfg,
+                **v20_spec_flags,
+                "time_budget_ms": 0,
+            },
+            "high": {
+                **V43_E0_BASE,
+                **cstar_algo_flags,
+                **belief_cfg,
+                **v20_spec_flags,
+                # Interactive time budget cap on both GPU (2.5s) and CPU (6.0s) to prevent server stalls.
+                "time_budget_ms": INTERACTIVE_TIME_BUDGET_MS if is_cuda else 6000,
+            },
+            "max": {
+                **V43_E0_BASE,
+                **cstar_algo_flags,
+                **belief_cfg,
+                **v20_spec_flags,
+                "num_worlds": 20,
+                "horizon_turns": 16,
+                "max_rollout_steps": 300,
+                "max_cands": 6,
+                "opening_worlds": 32,
+                "opening_horizon_turns": 14,
+                "opening_max_cands": 10,
+                "endgame_worlds": 32,
+                "endgame_horizon_turns": 99,
+                "halving_first_worlds": 0,
+                "expand_turn_macros": 3,
+                "me_next_cands": 0,  # Honest 2-ply (removed dead `me_next_cands: 1`)
+                "verify_extra_worlds": 24,
+                "verify_stage3_worlds": 32,
+                "time_budget_ms": 0,
+            },
+            "ultra": {
+                **V43_E0_BASE,
+                **TITAN_BUDGET,
+                **cstar_algo_flags,
+                **belief_cfg,
+                **v20_spec_flags,
+                "time_budget_ms": 0,
+            },
+        }
 
     max_bs = 2048 if is_cuda else 512
-    staging_buf = PinnedStagingBuffer(
-        max_bs,
-        encoder_version=int(getattr(model, "encoder_version", 18)),
-        max_seats=int(getattr(model, "max_seats", 2)),
-        privileged=True,
-        option_cap=max(65536, max_bs * 64),
-        pin_memory=is_cuda,
-        enc_v20=enc_v20,
-        collect_history=collect_hist,
-    )
-    cg_runner: CudaGraphPolicyRunner | None = None
+    staging_buf: PinnedStagingBuffer | None = None
+    if not is_v21:
+        staging_buf = PinnedStagingBuffer(
+            max_bs,
+            encoder_version=int(getattr(model, "encoder_version", 18)),
+            max_seats=int(getattr(model, "max_seats", 2)),
+            privileged=True,
+            option_cap=max(65536, max_bs * 64),
+            pin_memory=is_cuda,
+            enc_v20=enc_v20,
+            collect_history=collect_hist,
+        )
+    cg_runner: Arkos22GraphRunner | CudaGraphPolicyRunner | None = None
     if is_cuda:
         try:
-            cg_runner = CudaGraphPolicyRunner(
-                model,
-                use_bf16=True,
-                allow_rocm=True,
-                capture_value_graph=True,
-            )
+            if is_v21:
+                cg_runner = Arkos22GraphRunner(
+                    model,
+                    use_bf16=True,
+                    allow_rocm=True,
+                    capture_value_graph=True,
+                )
+            else:
+                cg_runner = CudaGraphPolicyRunner(
+                    model,
+                    use_bf16=True,
+                    allow_rocm=True,
+                    capture_value_graph=True,
+                )
         except Exception:
             cg_runner = None
 
@@ -447,9 +530,230 @@ def main() -> None:
             v18_housing=True,
         )
 
-    def _vobs_summary(env: Any, pre_batch: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    def _refine_endgame_vobs_batch(
+        envs_in: list[Any],
+        vw_in: np.ndarray,
+        vm_in: np.ndarray,
+        rt_in: np.ndarray | None,
+        *,
+        det_seed_base: int = 20269700,
+        k_worlds: int = 8,
+        already_determinized: bool = False,
+        seats_in: list[int] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, list[bool]]:
+        """Strictly zero-leak endgame V_obs refinement via PublicKnowledgeTracker-v2 determinized
+        0-sim policy rollout to terminal (eliminates 0-sim V_obs blind spots on heavy endgame
+        scoring cards & 1-to-3-turn deterministic bursts with ZERO private-info leakage).
+        """
+        vw_out = np.asarray(vw_in, dtype=np.float64).copy().reshape(-1)
+        vm_out = np.asarray(vm_in, dtype=np.float64).copy().reshape(-1)
+        n_items = len(envs_in)
+        refined_flags = [False] * n_items
+        if (not is_v21) or n_items == 0:
+            return vw_out, vm_out, refined_flags
+
+        _REM_T_MAX = 6.5
+        _REM_T_SPAN = 3.5
+        cand_specs: list[tuple[int, int, bool, float, float]] = []
+        for idx_i, env_i in enumerate(envs_in):
+            if env_i.is_over():
+                continue
+            et = bool(hasattr(env_i, "is_end_triggered") and env_i.is_end_triggered())
+            rt_val = (
+                float(rt_in[idx_i])
+                if (rt_in is not None and idx_i < rt_in.size and math.isfinite(float(rt_in[idx_i])))
+                else 99.0
+            )
+            if not et and rt_val > _REM_T_MAX:
+                continue
+            alpha = 1.0 if et else max(0.0, min(1.0, (_REM_T_MAX - rt_val) / _REM_T_SPAN))
+            if alpha <= 1e-6:
+                continue
+            seat_i = int(seats_in[idx_i]) if (seats_in is not None and idx_i < len(seats_in)) else int(env_i.to_move())
+            cand_specs.append((idx_i, seat_i, et, rt_val, alpha))
+
+        if not cand_specs:
+            return vw_out, vm_out, refined_flags
+
+        all_worlds: list[Any] = []
+        world_meta: list[tuple[int, int, bool, float]] = []
+        use_det_v2 = hasattr(envs_in[0], "determinize_v2")
+        eff_k = 1 if already_determinized else max(1, int(k_worlds))
+        for idx_i, seat_i, et, rt_val, _alpha in cand_specs:
+            env_i = envs_in[idx_i]
+            if already_determinized:
+                all_worlds.append(env_i.clone_env())
+                world_meta.append((idx_i, seat_i, et, rt_val))
+            else:
+                # True CRN across consecutive decisions in the same match: w_seed depends ONLY on
+                # (det_seed_base, wi), NEVER on idx_i — eliminating fake world-resampling jitter!
+                for wi in range(eff_k):
+                    w_seed = (
+                        int(det_seed_base)
+                        ^ ((wi + 1) * 0x9E3779B97F4A7C15)
+                    ) & 0xFFFFFFFFFFFFFFFF
+                    w_env = (
+                        env_i.determinize_v2(seat_i, w_seed)
+                        if use_det_v2
+                        else env_i.determinize(seat_i, w_seed)
+                    )
+                    all_worlds.append(w_env)
+                    world_meta.append((idx_i, seat_i, et, rt_val))
+
+        all_end_trig = all(et for (_, _, et, _, _) in cand_specs)
+        max_roll_steps = 28 if all_end_trig else 52
+        for _ in range(max_roll_steps):
+            active = [wi for wi, w in enumerate(all_worlds) if not w.is_over()]
+            if not active:
+                break
+            b_a = arknova_rs.encode_v21_batch_slabs(
+                [all_worlds[wi] for wi in active],
+                privileged=False,
+                pack_len=None,
+                include_options=True,
+            )
+            cnts = b_a["opt_slab"]["counts"]
+            need_idx: list[int] = []
+            for pos, wi in enumerate(active):
+                c_opt = int(cnts[pos])
+                if c_opt == 1:
+                    all_worlds[wi].step(0)
+                elif c_opt > 1:
+                    need_idx.append(wi)
+            if not need_idx:
+                continue
+            if len(need_idx) == len(active):
+                b_n, cnt_n = b_a, cnts
+            else:
+                b_n = arknova_rs.encode_v21_batch_slabs(
+                    [all_worlds[wi] for wi in need_idx],
+                    privileged=False,
+                    pack_len=None,
+                    include_options=True,
+                )
+                cnt_n = b_n["opt_slab"]["counts"]
+            with torch.inference_mode(False), torch.no_grad():
+                logits = _forward_v21_policy_only(model, b_n, device, use_bf16=is_cuda, cg_runner=None)
+            off = 0
+            for pos, wi in enumerate(need_idx):
+                c_opt = int(cnt_n[pos])
+                seg = logits[off : off + c_opt]
+                off += c_opt
+                best_a = int(np.argmax(seg)) if seg.size else 0
+                all_worlds[wi].step(best_a)
+
+        # Backup any non-terminated determinized worlds with V_world (still 100% zero-leak!)
+        non_term = [wi for wi, w in enumerate(all_worlds) if not w.is_over()]
+        nt_vw: dict[int, float] = {}
+        nt_vm: dict[int, float] = {}
+        if non_term:
+            b_nt = arknova_rs.encode_v21_batch_slabs(
+                [all_worlds[wi] for wi in non_term],
+                privileged=True,
+                pack_len=None,
+                include_options=False,
+            )
+            tb_nt = _v21_to_device(b_nt, device, strip_priv=False)
+            pk_nt = int(b_nt["pack_len"]) if "pack_len" in b_nt else None
+            with torch.inference_mode(False), torch.no_grad(), torch.amp.autocast(
+                device_type="cuda", dtype=torch.bfloat16, enabled=is_cuda, cache_enabled=False
+            ):
+                res_nt = model.forward_value_only(tb_nt, pack_len=pk_nt, value_head="rl")
+            vw_nt = res_nt["v_win"].detach().float().clamp(-1.0, 1.0).reshape(-1).cpu().numpy()
+            vm_nt = res_nt["v_mgn"].detach().float().reshape(-1).cpu().numpy()
+            for pos, wi in enumerate(non_term):
+                _, seat_i, _, _ = world_meta[wi]
+                sgn_w = 1.0 if int(all_worlds[wi].to_move()) == seat_i else -1.0
+                nt_vw[wi] = float(sgn_w * vw_nt[pos])
+                nt_vm[wi] = float(sgn_w * vm_nt[pos])
+
+        by_idx_w: dict[int, list[float]] = {idx_i: [] for idx_i, _, _, _, _ in cand_specs}
+        by_idx_m: dict[int, list[float]] = {idx_i: [] for idx_i, _, _, _, _ in cand_specs}
+        for wi, (idx_i, seat_i, et, rt_val) in enumerate(world_meta):
+            w = all_worlds[wi]
+            if w.is_over():
+                sc = list(w.scores()) if hasattr(w, "scores") else [0, 0]
+                d = float(sc[seat_i] - sc[1 - seat_i])
+                if et:
+                    sgn_d = 1.0 if d > 0.0 else (-1.0 if d < 0.0 else 0.0)
+                    # Preserve exact Bayesian outcome on clear wins/losses while smoothing razor-thin ±1..2 VP edges
+                    w_val = 0.85 * sgn_d + 0.15 * math.tanh(d / 3.0)
+                else:
+                    # Smooth remaining-turn uncertainty sigmoid prevents deterministic argmax 0%/100% cliffs
+                    sigma = 3.5 * math.sqrt(max(1.0, rt_val))
+                    w_val = math.tanh(d / sigma)
+                by_idx_w[idx_i].append(float(w_val))
+                by_idx_m[idx_i].append(d)
+            else:
+                by_idx_w[idx_i].append(nt_vw[wi])
+                by_idx_m[idx_i].append(nt_vm[wi])
+
+        for idx_i, _seat_i, _et, _rt_val, alpha in cand_specs:
+            ws = by_idx_w[idx_i]
+            ms = by_idx_m[idx_i]
+            if ws:
+                rw = float(np.mean(ws))
+                rm = float(np.mean(ms))
+                blended_w = (1.0 - alpha) * float(vw_out[idx_i]) + alpha * rw
+                blended_m = (1.0 - alpha) * float(vm_out[idx_i]) + alpha * rm
+                vw_out[idx_i] = max(-0.998, min(0.998, blended_w))
+                vm_out[idx_i] = blended_m
+                refined_flags[idx_i] = True
+
+        return vw_out, vm_out, refined_flags
+
+    def _vobs_summary(env: Any, pre_batch: dict[str, Any] | None = None, det_seed: int = 20269700) -> dict[str, Any] | None:
         if not has_vobs:
             return None
+        if is_v21:
+            batch_v21 = (
+                pre_batch
+                if (isinstance(pre_batch, dict) and "fp16_slab" in pre_batch)
+                else arknova_rs.encode_v21_batch_slabs(
+                    [env], privileged=False, pack_len=None, include_options=False
+                )
+            )
+            tb_v21 = _v21_to_device(batch_v21, device, strip_priv=True)
+            pk_v21 = int(batch_v21["pack_len"]) if "pack_len" in batch_v21 else None
+            with torch.inference_mode(False), torch.no_grad(), torch.amp.autocast(
+                device_type="cuda", dtype=torch.bfloat16, enabled=is_cuda, cache_enabled=False
+            ):
+                out_v21 = model.forward_obs_value(tb_v21, pack_len=pk_v21)
+                vw = out_v21["obs_win"].float()
+                vm = out_v21["obs_mgn"].float()
+                inc_o = out_v21.get("aux_inc_obs")
+            vw_arr = vw.detach().float().clamp(-1.0, 1.0).reshape(-1).cpu().numpy()
+            vm_arr = vm.detach().float().reshape(-1).cpu().numpy()
+            rt_np, rb_np, _ = extract_aux_vectors(inc_o, None)
+            vw_ref, vm_ref, ref_flags = _refine_endgame_vobs_batch(
+                [env],
+                vw_arr,
+                vm_arr,
+                rt_np,
+                det_seed_base=int(det_seed),
+                k_worlds=(12 if is_cuda else 8),
+                already_determinized=False,
+            )
+            vw_val = float(vw_ref[0])
+            vm_val = float(vm_ref[0])
+            v_leaf_t = blend_leaf_value(
+                torch.tensor([vw_val], dtype=torch.float32),
+                torch.tensor([vm_val], dtype=torch.float32),
+                leaf_mgn_w=0.15,
+                score_scale=20.0,
+            )
+            vl_val = float(v_leaf_t.reshape(-1)[0].item())
+            return {
+                "winrate": round(float(0.5 * (max(-1.0, min(1.0, vw_val)) + 1.0)), 5),
+                "v_win_mean": round(vw_val, 5),
+                "v_mgn_mean": round(vm_val, 3),
+                "v_leaf_mean": round(vl_val, 5),
+                "rem_turns_hat": round(float(np.mean(rt_np)), 2) if rt_np is not None else None,
+                "rem_breaks_hat": round(float(np.mean(rb_np)), 2) if rb_np is not None else None,
+                "info_gap": None,
+                "total_err": None,
+                "source": "v_obs_endgame_rollout" if ref_flags[0] else "v_obs",
+            }
         target = pre_batch if pre_batch is not None else (_encode_env(env, privileged=False) if (enc_v20 or collect_hist) else env)
         vo = estimate_root_vobs_winrate(
             model,
@@ -473,6 +777,8 @@ def main() -> None:
     def _hip_graph_active() -> bool:
         if cg_runner is None:
             return False
+        if isinstance(cg_runner, Arkos22GraphRunner):
+            return not bool(getattr(cg_runner, "_pol_graph_disabled", False))
         return not bool(getattr(cg_runner, "_policy_graph_disabled", False))
 
     def _eval_expected_vobs_after_opp(
@@ -502,28 +808,60 @@ def main() -> None:
                     continue
                 if hasattr(w, "bring_simultaneous_to_top") and w.bring_simultaneous_to_top(seat) and int(w.to_move()) == seat:
                     continue
-                b = _encode_env(w, privileged=False)
-                n_opt = int(b["counts"][0])
-                if n_opt <= 1:
-                    if n_opt == 1:
-                        w.step(0)
-                        stepped_any = True
-                    continue
-                active_idx.append(wi)
-                batches.append(b)
+                if is_v21:
+                    active_idx.append(wi)
+                else:
+                    b = _encode_env(w, privileged=False)
+                    n_opt = int(b["counts"][0])
+                    if n_opt <= 1:
+                        if n_opt == 1:
+                            w.step(0)
+                            stepped_any = True
+                        continue
+                    active_idx.append(wi)
+                    batches.append(b)
             if not active_idx:
                 if not stepped_any:
                     break
                 continue
-            col, pk = _collate_unpacked(batches)
-            logits = _forward_unpacked_policy_only(model, col, pk, device, use_bf16=is_cuda)
-            off = 0
-            for wi, b in zip(active_idx, batches):
-                n_opt = int(b["counts"][0])
-                seg = logits[off : off + n_opt]
-                off += n_opt
-                best_a = int(np.argmax(seg)) if seg.size else 0
-                worlds[wi].step(best_a)
+            if is_v21:
+                b_v21 = arknova_rs.encode_v21_batch_slabs(
+                    [worlds[wi] for wi in active_idx],
+                    privileged=False,
+                    pack_len=None,
+                    include_options=True,
+                )
+                counts_arr = b_v21["opt_slab"]["counts"]
+                need_model = any(int(counts_arr[bi]) > 1 for bi in range(len(active_idx)))
+                if not need_model:
+                    progressed = False
+                    for bi, wi in enumerate(active_idx):
+                        if int(counts_arr[bi]) == 1:
+                            worlds[wi].step(0)
+                            progressed = True
+                    if not progressed:
+                        break
+                    continue
+                logits = _forward_v21_policy_only(model, b_v21, device, use_bf16=is_cuda, cg_runner=None)
+                off = 0
+                for bi, wi in enumerate(active_idx):
+                    n_opt = int(counts_arr[bi])
+                    seg = logits[off : off + n_opt]
+                    off += n_opt
+                    if n_opt <= 0:
+                        continue
+                    best_a = 0 if n_opt == 1 else (int(np.argmax(seg)) if seg.size else 0)
+                    worlds[wi].step(best_a)
+            else:
+                col, pk = _collate_unpacked(batches)
+                logits = _forward_unpacked_policy_only(model, col, pk, device, use_bf16=is_cuda)
+                off = 0
+                for wi, b in zip(active_idx, batches):
+                    n_opt = int(b["counts"][0])
+                    seg = logits[off : off + n_opt]
+                    off += n_opt
+                    best_a = int(np.argmax(seg)) if seg.size else 0
+                    worlds[wi].step(best_a)
 
         obs_keys = ["scalars", "context", "sets", "set_extras", "maps_dyn", "maps_bid"]
         if not has_vobs:
@@ -536,6 +874,7 @@ def main() -> None:
         vm_samples: list[float] = []
         rt_samples: list[float] = []
         rb_samples: list[float] = []
+        eval_envs: list[Any] = []
         eval_batches: list[dict[str, Any]] = []
         eval_signs: list[float] = []
 
@@ -553,12 +892,51 @@ def main() -> None:
                 rb_samples.append(0.0)
             else:
                 sgn = 1.0 if int(w.to_move()) == seat else -1.0
-                eval_batches.append(_encode_env(w, privileged=(not has_vobs)))
+                if is_v21:
+                    eval_envs.append(w)
+                else:
+                    eval_batches.append(_encode_env(w, privileged=(not has_vobs)))
                 eval_signs.append(sgn)
 
-        if eval_batches:
+        if is_v21 and eval_envs:
+            b_e = arknova_rs.encode_v21_batch_slabs(
+                eval_envs, privileged=(not has_vobs), pack_len=None, include_options=False
+            )
+            tb_e = _v21_to_device(b_e, device, strip_priv=has_vobs)
+            pk_e = int(b_e["pack_len"])
+            with torch.inference_mode(False), torch.no_grad(), torch.amp.autocast(
+                device_type="cuda", dtype=torch.bfloat16, enabled=is_cuda, cache_enabled=False
+            ):
+                if has_vobs:
+                    fv_dict = model.forward_obs_value(tb_e, pack_len=pk_e)
+                    vw_t, vm_t, inc_o = fv_dict["obs_win"], fv_dict["obs_mgn"], fv_dict.get("aux_inc_obs")
+                else:
+                    fv_dict = model.forward_value_only(tb_e, pack_len=pk_e, value_head="rl")
+                    vw_t, vm_t, inc_o = fv_dict["v_win"], fv_dict["v_mgn"], fv_dict.get("aux_inc_world")
+            vw_arr = vw_t.detach().float().clamp(-1.0, 1.0).reshape(-1).cpu().numpy()
+            vm_arr = vm_t.detach().float().reshape(-1).cpu().numpy()
+            rt_np, rb_np, _ = extract_aux_vectors(inc_o, None)
+            # Align late-game post-opponent worlds with the exact same zero-leak endgame rollout
+            # (reusing the already-determinized worlds so val_before and val_after stay 1:1 smooth!).
+            vw_ref, vm_ref, _ = _refine_endgame_vobs_batch(
+                eval_envs,
+                vw_arr,
+                vm_arr,
+                rt_np,
+                det_seed_base=int(det_seed),
+                k_worlds=1,
+                already_determinized=True,
+            )
+            for idx_e, sgn in enumerate(eval_signs):
+                vw_samples.append(float(sgn * vw_ref[idx_e]))
+                vm_samples.append(float(sgn * vm_ref[idx_e]))
+                if rt_np is not None and idx_e < rt_np.size:
+                    rt_samples.append(float(rt_np[idx_e]))
+                if rb_np is not None and idx_e < rb_np.size:
+                    rb_samples.append(float(rb_np[idx_e]))
+        elif eval_batches:
             pk_e = max(1, max(int(b.get("pack_len", 1)) for b in eval_batches))
-            tb_e: dict[str, torch.Tensor] = {}
+            tb_e = {}
             for k_name in obs_keys:
                 if k_name not in eval_batches[0]:
                     continue
@@ -568,7 +946,9 @@ def main() -> None:
                     t_k = t_k.long()
                 tb_e[k_name] = t_k.to(device, non_blocking=is_cuda)
             want_inc_aux = bool(getattr(model, "use_inc_aux", False))
-            with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=is_cuda):
+            with torch.inference_mode(False), torch.no_grad(), torch.amp.autocast(
+                device_type="cuda", dtype=torch.bfloat16, enabled=is_cuda, cache_enabled=False
+            ):
                 fv_out = model.forward_value(
                     tb_e, pack_len=pk_e, obs_only=has_vobs, return_aux=False, return_inc_aux=want_inc_aux
                 )
@@ -611,15 +991,16 @@ def main() -> None:
             {
                 "ready": True,
                 "device": str(device),
-                "model": "arkos-2.0-4.5b-multihead",
+                "model": model_id,
                 "soPath": str(so_path),
                 "hasVObs": has_vobs,
+                "encV21": is_v21,
                 "encV20": enc_v20,
                 "useV20History": use_v20_hist,
                 "collectHistory": collect_hist,
                 "hasLearnedBelief": has_belief,
                 "hipGraph": _hip_graph_active(),
-                "searchVersion": "v4.3+DynamicSC+CleanUniform" if not has_belief else "v4.3+BeliefFinal",
+                "searchVersion": search_version,
                 "maps": 25,
             }
         )
@@ -639,9 +1020,10 @@ def main() -> None:
                 resp: dict[str, Any] = {
                     "ok": True,
                     "device": str(device),
-                    "model": "arkos-2.0-4.5b-multihead",
+                    "model": model_id,
                     "soPath": str(so_path),
                     "hasVObs": has_vobs,
+                    "encV21": is_v21,
                     "encV20": enc_v20,
                     "useV20History": use_v20_hist,
                     "collectHistory": collect_hist,
@@ -649,7 +1031,7 @@ def main() -> None:
                     "hipGraph": _hip_graph_active(),
                     "hipGraphStats": cg_stats,
                     "cpuThreads": int(torch.get_num_threads()) if not is_cuda else None,
-                    "searchVersion": "v4.3+DynamicSC+CleanUniform" if not has_belief else "v4.3+BeliefFinal",
+                    "searchVersion": search_version,
                 }
             elif op == "macro_choose":
                 code = str(req.get("code") or "")
@@ -718,11 +1100,17 @@ def main() -> None:
 
                 if preset == "low" or len(rs_keys) <= 1:
                     t0 = time.perf_counter()
-                    pb = _encode_env(work_env, privileged=False)
-                    ppk = int(pb["pack_len"])
-                    logits = _forward_unpacked_policy_only(model, pb, ppk, device, use_bf16=is_cuda)
+                    if is_v21:
+                        pb = arknova_rs.encode_v21_batch_slabs(
+                            [work_env], privileged=False, pack_len=None, include_options=True
+                        )
+                        logits = _forward_v21_policy_only(model, pb, device, use_bf16=is_cuda, cg_runner=None)
+                    else:
+                        pb = _encode_env(work_env, privileged=False)
+                        ppk = int(pb["pack_len"])
+                        logits = _forward_unpacked_policy_only(model, pb, ppk, device, use_bf16=is_cuda)
                     rs_probs = _softmax(logits)
-                    vobs = _vobs_summary(work_env, pre_batch=pb)
+                    vobs = _vobs_summary(work_env, pre_batch=pb, det_seed=(20269700 ^ ((int(seed) * 131) & 0xFFFFFFFFFFFFFFFF)))
                     val = float(vobs["v_win_mean"]) if vobs is not None else 0.0
                     caller_probs = [0.0] * len(caller_norm)
                     for r_i, rk in enumerate(rs_keys):
@@ -731,6 +1119,8 @@ def main() -> None:
                     resp = {
                         "ok": True,
                         "fallback": False,
+                        "model": model_id,
+                        "searchVersion": search_version,
                         "preset": "low",
                         "probs": caller_probs,
                         "chosen_idx": chosen_caller_idx,
@@ -764,11 +1154,11 @@ def main() -> None:
                         max_batch_size=max_bs,
                         obs_value=False,
                         use_bf16=is_cuda,
-                        use_packed_obs=True,
+                        use_packed_obs=(not is_v21),
                         cg_runner=cg_runner,
                         buf=staging_buf,
                     )
-                    vobs = _vobs_summary(work_env)
+                    vobs = _vobs_summary(work_env, det_seed=(20269700 ^ ((int(seed) * 131) & 0xFFFFFFFFFFFFFFFF)))
                     rs_probs = [float(x) for x in res["root_probs"]]
                     caller_probs = [0.0] * len(caller_norm)
                     for r_i, rk in enumerate(rs_keys):
@@ -793,6 +1183,8 @@ def main() -> None:
                     resp = {
                         "ok": True,
                         "fallback": False,
+                        "model": model_id,
+                        "searchVersion": search_version,
                         "preset": preset,
                         "probs": caller_probs,
                         "chosen_idx": chosen_caller_idx,
@@ -854,44 +1246,126 @@ def main() -> None:
                         c_map = {k: i for i, k in enumerate(ckeys)}
                         if len(rs_keys) != len(ckeys) or set(rs_keys) != set(ckeys):
                             continue
-                        b = _encode_env(work_env, privileged=(not has_vobs))
-                        encoded_queue.append((orig_idx, b, rs_keys, c_map))
+                        if is_v21:
+                            encoded_queue.append((orig_idx, work_env.clone_env(), rs_keys, c_map))
+                        else:
+                            b = _encode_env(work_env, privileged=(not has_vobs))
+                            encoded_queue.append((orig_idx, b, rs_keys, c_map))
                     except Exception:
                         continue
 
                 chunk_size = 32 if is_cuda else 16
+                # Collect late-game states across the entire match for one batched zero-leak endgame refinement pass
+                v21_all_envs: list[Any] = []
+                v21_all_orig: list[int] = []
+                v21_all_vw: list[float] = []
+                v21_all_vm: list[float] = []
+                v21_all_rt: list[float] = []
                 for s_i in range(0, len(encoded_queue), chunk_size):
                     chunk = encoded_queue[s_i : s_i + chunk_size]
-                    col, pk = _collate_unpacked([x[1] for x in chunk])
-                    logits, vals, _rt, _rb, _pr = _forward_unpacked_policy_value(
-                        model,
-                        col,
-                        pk,
-                        device,
-                        use_bf16=is_cuda,
-                        obs_only=has_vobs,
-                        leaf_mgn_w=0.0,
-                        score_scale=20.0,
-                        need_aux=False,
+                    if is_v21:
+                        chunk_envs = [x[1] for x in chunk]
+                        batch_v21 = arknova_rs.encode_v21_batch_slabs(
+                            chunk_envs,
+                            privileged=(not has_vobs),
+                            pack_len=None,
+                            include_options=True,
+                        )
+                        if has_vobs:
+                            with torch.inference_mode(False), torch.no_grad():
+                                logits = _forward_v21_policy_only(
+                                    model, batch_v21, device, use_bf16=is_cuda, cg_runner=None
+                                )
+                            tb_v21 = _v21_to_device(batch_v21, device, strip_priv=True)
+                            pk_v21 = int(batch_v21["pack_len"]) if "pack_len" in batch_v21 else None
+                            with torch.inference_mode(False), torch.no_grad(), torch.amp.autocast(
+                                device_type="cuda", dtype=torch.bfloat16, enabled=is_cuda, cache_enabled=False
+                            ):
+                                out_v21 = model.forward_obs_value(tb_v21, pack_len=pk_v21)
+                            vals = out_v21["obs_win"].detach().float().clamp(-1.0, 1.0).reshape(-1).cpu().numpy()
+                            mgns = out_v21["obs_mgn"].detach().float().reshape(-1).cpu().numpy()
+                            rt_c, _, _ = extract_aux_vectors(out_v21.get("aux_inc_obs"), None)
+                        else:
+                            logits, vals, _rt, _rb, _pr = _forward_v21_policy_value(
+                                model,
+                                batch_v21,
+                                device,
+                                use_bf16=is_cuda,
+                                obs_only=False,
+                                leaf_mgn_w=0.0,
+                                score_scale=20.0,
+                                cg_runner=None,
+                            )
+                            mgns = np.zeros_like(vals)
+                            rt_c = None
+                        counts_arr = batch_v21["opt_slab"]["counts"]
+                        off = 0
+                        for ci, (orig_idx, env_c, rs_keys, c_map) in enumerate(chunk):
+                            n_opt = int(counts_arr[ci])
+                            seg = logits[off : off + n_opt]
+                            off += n_opt
+                            rs_probs = _softmax(seg)
+                            caller_probs = [0.0] * len(c_map)
+                            for r_i, rk in enumerate(rs_keys):
+                                caller_probs[c_map[rk]] = rs_probs[r_i]
+                            v_ci = float(vals[ci]) if ci < vals.size else 0.0
+                            m_ci = float(mgns[ci]) if ci < mgns.size else 0.0
+                            rt_ci = float(rt_c[ci]) if (rt_c is not None and ci < rt_c.size) else 99.0
+                            results[orig_idx] = {
+                                "ok": True,
+                                "probs": caller_probs,
+                                "val": v_ci,
+                            }
+                            if has_vobs:
+                                v21_all_envs.append(env_c)
+                                v21_all_orig.append(orig_idx)
+                                v21_all_vw.append(v_ci)
+                                v21_all_vm.append(m_ci)
+                                v21_all_rt.append(rt_ci)
+                    else:
+                        col, pk = _collate_unpacked([x[1] for x in chunk])
+                        logits, vals, _rt, _rb, _pr = _forward_unpacked_policy_value(
+                            model,
+                            col,
+                            pk,
+                            device,
+                            use_bf16=is_cuda,
+                            obs_only=has_vobs,
+                            leaf_mgn_w=0.0,
+                            score_scale=20.0,
+                            need_aux=False,
+                        )
+                        off = 0
+                        for ci, (orig_idx, b, rs_keys, c_map) in enumerate(chunk):
+                            n_opt = int(b["counts"][0])
+                            seg = logits[off : off + n_opt]
+                            off += n_opt
+                            rs_probs = _softmax(seg)
+                            caller_probs = [0.0] * len(c_map)
+                            for r_i, rk in enumerate(rs_keys):
+                                caller_probs[c_map[rk]] = rs_probs[r_i]
+                            results[orig_idx] = {
+                                "ok": True,
+                                "probs": caller_probs,
+                                "val": float(vals[ci]) if ci < vals.size else 0.0,
+                            }
+                if is_v21 and has_vobs and v21_all_envs:
+                    vw_ref_all, _, ref_flags_all = _refine_endgame_vobs_batch(
+                        v21_all_envs,
+                        np.asarray(v21_all_vw, dtype=np.float64),
+                        np.asarray(v21_all_vm, dtype=np.float64),
+                        np.asarray(v21_all_rt, dtype=np.float64),
+                        det_seed_base=(20269700 ^ ((int(seed) * 131) & 0xFFFFFFFFFFFFFFFF)),
+                        k_worlds=(12 if is_cuda else 8),
+                        already_determinized=False,
                     )
-                    off = 0
-                    for ci, (orig_idx, b, rs_keys, c_map) in enumerate(chunk):
-                        n_opt = int(b["counts"][0])
-                        seg = logits[off : off + n_opt]
-                        off += n_opt
-                        rs_probs = _softmax(seg)
-                        caller_probs = [0.0] * len(c_map)
-                        for r_i, rk in enumerate(rs_keys):
-                            caller_probs[c_map[rk]] = rs_probs[r_i]
-                        results[orig_idx] = {
-                            "ok": True,
-                            "probs": caller_probs,
-                            "val": float(vals[ci]) if ci < vals.size else 0.0,
-                        }
+                    for pos_i, orig_idx in enumerate(v21_all_orig):
+                        if ref_flags_all[pos_i]:
+                            results[orig_idx]["val"] = float(vw_ref_all[pos_i])
                 resp = {
                     "ok": True,
                     "results": results,
-                    "info": {"mode": "vobs_batch", "model": "arkos-2.0-4.5b-multihead"},
+                    "info": {"mode": "vobs_batch", "model": model_id},
                 }
             elif op == "eval_vobs_perspective":
                 t_ev0 = time.perf_counter()
@@ -942,6 +1416,7 @@ def main() -> None:
                     resp = {
                         "ok": True,
                         "fallback": False,
+                        "model": model_id,
                         "val": vw_term,
                         "v_obs": {
                             "winrate": round(0.5 * (vw_term + 1.0), 5),
@@ -960,11 +1435,12 @@ def main() -> None:
                                 work_env = tmp_env
 
                     if int(work_env.to_move()) == seat:
-                        vobs = _vobs_summary(work_env)
+                        vobs = _vobs_summary(work_env, det_seed=(20269700 ^ ((int(seed) * 131) & 0xFFFFFFFFFFFFFFFF)))
                         vw_val = float(vobs["v_win_mean"]) if vobs is not None else 0.0
                         resp = {
                             "ok": True,
                             "fallback": False,
+                            "model": model_id,
                             "val": vw_val,
                             "v_obs": vobs,
                             "wall_ms": round((time.perf_counter() - t_ev0) * 1000.0, 2),
@@ -980,6 +1456,7 @@ def main() -> None:
                         resp = {
                             "ok": True,
                             "fallback": False,
+                            "model": model_id,
                             "val": float(exp_res["val"]),
                             "v_obs": exp_res["v_obs"],
                             "hipGraph": False,

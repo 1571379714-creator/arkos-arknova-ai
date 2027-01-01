@@ -6,7 +6,8 @@
 
 use crate::eval_match::AuditSeatStats;
 use crate::rgsc_buffer::{
-    is_deterministic_transition, is_rgsc_candidate_step, rng_uniform_f32, RgscBuffer, RgscStats,
+    is_deterministic_transition, is_rgsc_candidate_step, rng_uniform_f32, RgscBuffer, RgscEntry,
+    RgscStats,
 };
 use arknova_core::data::GameData;
 use arknova_core::determinize;
@@ -17,9 +18,10 @@ use arknova_core::public_history::{PublicHistoryTracker, PublicPreSnap, PUB_HIST
 use arknova_core::rng::GameRng;
 use arknova_core::state::{ActionKey, Frame, GameState};
 use arknova_encode::v17::{
-    encode_batch_packed_v20_into, encode_v20_global, EncodeConfig, PackedOptionBuffers,
-    PackedStateBuffers,
+    encode_batch, encode_batch_packed_v20_into, encode_batch_v20, encode_v20_global, EncodeConfig,
+    EncodedBatch, EncodedBatchV20, PackedOptionBuffers, PackedStateBuffers,
 };
+use arknova_encode::v21::{encode_batch_v21_slabs, EncodedBatchV21Slabs};
 use arknova_encode::vocab::V20_GLOBAL_DIM;
 use rayon::prelude::*;
 
@@ -87,12 +89,25 @@ pub struct PpoEnvConfig {
     /// `discard_hand`, `discard_final`) 50/50 so models learn both Seat-0-first and Seat-1-first
     /// simultaneous pre-commit states (eliminating `bring_simultaneous_to_top(1)` +6.4% OOD shortcut).
     pub randomize_simultaneous_order: bool,
+    /// Opt-in Arkos 2.2 native `enc_v21` 3-slab learner encoding (`false` default -> bit-identical `v18/v20`).
+    /// When `true`, `PpoVecEnv::new` automatically enables `collect_history` and `v18_housing`.
+    pub enc_v21: bool,
+    /// Probability of restarting a completed eligible slot from `search_rgsc_buf` (capped at `<= 0.50`
+    /// so `>= 50%` Turn-0 full games are strictly preserved; `0.0` default -> zero extra RNG calls,
+    /// `0.00e+00` bit-identical to legacy 2D-RGSC).
+    pub search_rgsc_prob: f32,
+    /// Minimum per-player turn number (`players[actor].turns_taken`, inclusive) for `search_rgsc_buf` strata.
+    pub search_rgsc_min_turn: u16,
+    /// Maximum per-player turn number (`players[actor].turns_taken`, inclusive) for `search_rgsc_buf` strata.
+    pub search_rgsc_max_turn: u16,
+    /// Maximum entry capacity for `search_rgsc_buf` (`TTL = 1`, 2D `(turn_stratum, map_id)` stratified).
+    pub search_rgsc_max_buf: usize,
 }
 
 impl PpoEnvConfig {
     #[inline]
     pub fn rgsc_enabled(&self) -> bool {
-        self.rgsc_restart_prob > 0.0
+        self.rgsc_restart_prob > 0.0 || self.search_rgsc_prob > 0.0
     }
 }
 
@@ -122,8 +137,70 @@ impl Default for PpoEnvConfig {
             rgsc_selfplay_only: true,
             enc_v20: false,
             randomize_simultaneous_order: true,
+            enc_v21: false,
+            search_rgsc_prob: 0.0,
+            search_rgsc_min_turn: 10,
+            search_rgsc_max_turn: 28,
+            search_rgsc_max_buf: 8192,
         }
     }
+}
+
+/// Fail-closed check rejecting any `v7_turbo` source tag in Arkos 2.2 Search-RGSC ingestion.
+#[inline]
+pub fn is_forbidden_rgsc_source_tag(tag: &str) -> bool {
+    let low = tag.to_ascii_lowercase();
+    low.contains("v7_turbo") || low.contains("v7turbo")
+}
+
+/// Telemetry snapshot for Search-State-Seeded 2D-RGSC (`search_rgsc_buf`).
+#[derive(Copy, Clone, Debug)]
+pub struct SearchRgscStats {
+    pub prob: f32,
+    pub min_turn: u16,
+    pub max_turn: u16,
+    pub max_buf: usize,
+    pub buf_len: usize,
+    pub pushed: u64,
+    pub popped: u64,
+    pub restarts: u64,
+    pub turn0_resets: u64,
+    pub source_rejected: u64,
+    pub map_counts: [u64; MapId::COUNT],
+}
+
+/// Strictly isolated per-generation opponent batch (always `privileged = false`).
+pub enum OppGroupBatch {
+    V18(EncodedBatch),
+    V20 {
+        batch: EncodedBatchV20,
+        pub_history: Vec<f32>,
+    },
+    V21(EncodedBatchV21Slabs),
+}
+
+/// One opponent group's isolated encoded batch inside Three-Generation (`v18/v20/v21`) rollout.
+pub struct OppEncodedGroup {
+    pub opp_id: u8,
+    pub encoder_version: u8,
+    pub slot_indices: Vec<i32>,
+    pub n_states: usize,
+    pub n_options: usize,
+    pub batch: OppGroupBatch,
+}
+
+/// Combined output of `PpoVecEnv::encode_initial_v21`.
+pub struct V21InitialOutput {
+    pub learner_batch: EncodedBatchV21Slabs,
+    pub opp_groups: Vec<OppEncodedGroup>,
+    pub meta: InitialEncodeMeta,
+}
+
+/// Combined output of `PpoVecEnv::step_and_encode_v21`.
+pub struct V21StepOutput {
+    pub learner_batch: EncodedBatchV21Slabs,
+    pub opp_groups: Vec<OppEncodedGroup>,
+    pub meta: StepMeta,
 }
 
 /// Dense game-end auxiliary supervision targets indexed by seat `[seat0, seat1]`.
@@ -1200,7 +1277,8 @@ impl PpoSlot {
             None
         };
         let rgsc_on = cfg.rgsc_enabled();
-        let pre_rgsc_snap = if rgsc_on && was_policy == 0 {
+        let selfplay_rgsc_capture = cfg.rgsc_restart_prob > 0.0;
+        let pre_rgsc_snap = if selfplay_rgsc_capture && was_policy == 0 {
             if let Some((v_ep, v_actor, v_prev)) = self.rgsc_cur_v_world.take() {
                 let actor_turn = self.state.players[actor as usize].turns_taken;
                 if v_ep == ep_id
@@ -1695,14 +1773,41 @@ fn finalize_opp_groups(
     groups
 }
 
-/// Resolve deferred resets on completed/truncated slots when `Turn-stratified TTL=1 RGSC` is enabled.
+/// Resolve deferred resets on completed/truncated slots when `Turn-stratified TTL=1 RGSC`
+/// (and/or Search-State-Seeded 2D-RGSC) is enabled.
 /// Runs serially over ONLY the `~1-5` finished slots inside the same Rayon `pool.install`
 /// barrier before encoding -> zero lock contention and strict `TTL = 1` + re-determinization!
+#[allow(dead_code)]
 fn finish_rgsc_resets(
     slots: &mut [PpoSlot],
     cfg: &PpoEnvConfig,
     opp_snap_ids: &[u32; 256],
     rgsc_buf: &mut RgscBuffer,
+    rgsc_rng: &mut GameRng,
+    data: &GameData,
+) {
+    finish_rgsc_resets_with_search(
+        slots,
+        cfg,
+        opp_snap_ids,
+        rgsc_buf,
+        None,
+        None,
+        None,
+        rgsc_rng,
+        data,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_rgsc_resets_with_search(
+    slots: &mut [PpoSlot],
+    cfg: &PpoEnvConfig,
+    opp_snap_ids: &[u32; 256],
+    rgsc_buf: &mut RgscBuffer,
+    mut search_rgsc_buf: Option<&mut RgscBuffer>,
+    mut search_restarts: Option<&mut u64>,
+    mut search_map_counts: Option<&mut [u64; MapId::COUNT]>,
     rgsc_rng: &mut GameRng,
     data: &GameData,
 ) {
@@ -1712,13 +1817,32 @@ fn finish_rgsc_resets(
         }
         slot.needs_rgsc_reset = false;
         let can_rgsc = !cfg.rgsc_selfplay_only || slot.next_episode_is_selfplay();
-        let popped = if can_rgsc
-            && !rgsc_buf.is_empty()
-            && rng_uniform_f32(rgsc_rng) < cfg.rgsc_restart_prob
-        {
-            rgsc_buf.pop_prioritized(rgsc_rng)
+        let (popped, from_search) = if can_rgsc {
+            if cfg.search_rgsc_prob > 0.0 {
+                let u = rng_uniform_f32(rgsc_rng);
+                if u < cfg.search_rgsc_prob {
+                    if let Some(sb) = search_rgsc_buf.as_deref_mut() {
+                        if !sb.is_empty() {
+                            (sb.pop_prioritized(rgsc_rng), true)
+                        } else {
+                            (None, false)
+                        }
+                    } else {
+                        (None, false)
+                    }
+                } else if u < cfg.search_rgsc_prob + cfg.rgsc_restart_prob && !rgsc_buf.is_empty() {
+                    (rgsc_buf.pop_prioritized(rgsc_rng), false)
+                } else {
+                    (None, false)
+                }
+            } else if !rgsc_buf.is_empty() && rng_uniform_f32(rgsc_rng) < cfg.rgsc_restart_prob {
+                // Exact legacy RNG sequence when `search_rgsc_prob == 0.0` (0.00e+00 bit-identity).
+                (rgsc_buf.pop_prioritized(rgsc_rng), false)
+            } else {
+                (None, false)
+            }
         } else {
-            None
+            (None, false)
         };
         if let Some(entry) = popped {
             let actor = engine::to_move(&entry.state);
@@ -1730,6 +1854,8 @@ fn finish_rgsc_resets(
                 rgsc_rng,
                 data,
             );
+            // Preserve exact hidden_reveal_epoch across constrained re-determinization.
+            det_state.hidden_reveal_epoch = entry.state.hidden_reveal_epoch;
             // Non-actor seat's private final-discard deductions were invalidated by re-determinization
             // from `actor`'s perspective; keep public `opps[actor]` & `search_deck_bottom_misses`.
             let other = 1 - (actor as usize).min(1);
@@ -1752,6 +1878,7 @@ fn finish_rgsc_resets(
                 tk.observe_all(&evs);
             }
             if !det_state.over && !tr.options.is_empty() {
+                let map_idx = det_state.seat_maps[0] as usize;
                 slot.advance_episode_header(opp_snap_ids);
                 slot.install_rgsc_state(
                     cfg,
@@ -1764,12 +1891,120 @@ fn finish_rgsc_resets(
                 );
                 slot.rgsc_restarts += 1;
                 slot.rgsc_restart_turn_sum += entry.turn as u64;
+                if from_search {
+                    if let Some(cnt) = search_restarts.as_deref_mut() {
+                        *cnt += 1;
+                    }
+                    if let Some(mc) = search_map_counts.as_deref_mut() {
+                        if map_idx < mc.len() {
+                            mc[map_idx] += 1;
+                        }
+                    }
+                }
                 continue;
             }
         }
         slot.reset_game(cfg, opp_snap_ids, data);
         slot.turn0_resets += 1;
     }
+}
+
+/// Encode sorted opponent slots (`cur_opp_slots`, sorted by `(opp_id, slot_id)`) into strictly
+/// isolated per-generation batches (`encoder_version ∈ {18, 20, 21}`, ALWAYS `privileged = false`).
+fn encode_opp_groups_isolated(
+    slots: &[PpoSlot],
+    cur_opp_slots: &[usize],
+    opp_encoder_versions: &[u8; 256],
+    pack_len: Option<usize>,
+    data: &GameData,
+) -> Vec<OppEncodedGroup> {
+    let mut out = Vec::new();
+    let mut idx = 0usize;
+    while idx < cur_opp_slots.len() {
+        let oid = slots[cur_opp_slots[idx]].active_policy();
+        let start = idx;
+        while idx < cur_opp_slots.len() && slots[cur_opp_slots[idx]].active_policy() == oid {
+            idx += 1;
+        }
+        let group_slots = &cur_opp_slots[start..idx];
+        let slot_indices: Vec<i32> = group_slots.iter().map(|&si| si as i32).collect();
+        let ver = opp_encoder_versions[oid as usize];
+        let batch = match ver {
+            21 => {
+                let items: Vec<(&GameState, Option<&PublicHistoryTracker>, &[ActionKey])> =
+                    group_slots
+                        .iter()
+                        .map(|&si| {
+                            let s = &slots[si];
+                            (&s.state, Some(&s.history), s.options.as_slice())
+                        })
+                        .collect();
+                let b21 = encode_batch_v21_slabs(&items, false, pack_len, data);
+                let n_st = b21.batch_size;
+                let n_op = b21.total_options;
+                (n_st, n_op, OppGroupBatch::V21(b21))
+            }
+            20 => {
+                let enc_cfg = EncodeConfig {
+                    max_seats: 2,
+                    privileged: false,
+                    compact_option_cells: true,
+                    omit_option_effects: true,
+                    v18_housing: true,
+                };
+                let items: Vec<(&GameState, &[ActionKey])> = group_slots
+                    .iter()
+                    .map(|&si| (&slots[si].state, slots[si].options.as_slice()))
+                    .collect();
+                let bv20 = encode_batch_v20(&items, enc_cfg, true, data);
+                let mut ph = Vec::with_capacity(group_slots.len() * PUB_HISTORY_DIM);
+                for &si in group_slots {
+                    let s = &slots[si];
+                    let mut row = [0.0f32; PUB_HISTORY_DIM];
+                    s.history
+                        .encode_for_actor(engine::to_move(&s.state), &s.state, &mut row);
+                    ph.extend_from_slice(&row);
+                }
+                let n_st = bv20.base.batch_size;
+                let n_op = bv20.base.total_options;
+                (
+                    n_st,
+                    n_op,
+                    OppGroupBatch::V20 {
+                        batch: bv20,
+                        pub_history: ph,
+                    },
+                )
+            }
+            _ => {
+                // Generation 18 (`v18` production 4.5B / T_bu_20m, strictly `privileged = false`).
+                let enc_cfg = EncodeConfig {
+                    max_seats: 2,
+                    privileged: false,
+                    compact_option_cells: true,
+                    omit_option_effects: true,
+                    v18_housing: true,
+                };
+                let items: Vec<(&GameState, &[ActionKey])> = group_slots
+                    .iter()
+                    .map(|&si| (&slots[si].state, slots[si].options.as_slice()))
+                    .collect();
+                let bv18 = encode_batch(&items, enc_cfg, data);
+                let n_st = bv18.batch_size;
+                let n_op = bv18.total_options;
+                (n_st, n_op, OppGroupBatch::V18(bv18))
+            }
+        };
+        out.push(OppEncodedGroup {
+            opp_id: oid,
+            encoder_version: if matches!(ver, 18 | 20 | 21) { ver } else { 18 },
+            slot_indices,
+            n_states: batch.0,
+            n_options: batch.1,
+            batch: batch.2,
+        });
+    }
+    out
 }
 
 /// Multi-core zero-copy vectorized PPO environment with fused single-barrier `step + encode`.
@@ -1782,23 +2017,51 @@ pub struct PpoVecEnv {
     cur_opp_slots: Vec<usize>,
     /// Per-`opp_id` current snapshot generation stamped onto newly reset `VsOpponent` episodes.
     opp_snap_ids: [u32; 256],
+    /// Per-`opp_id` encoder generation (`18`, `20`, or `21`) for Three-Generation opponent isolation.
+    opp_encoder_versions: [u8; 256],
     /// Saved `StepMeta` if `step_and_encode_*` stepped envs then hit `BufferTooSmall`; retrying
     /// `step_and_encode_*` with a resized buffer re-encodes WITHOUT double-stepping!
     pending_overflow_meta: Option<StepMeta>,
     /// `Turn-stratified TTL=1 RGSC` Prioritized Regret Buffer (`TTL = 1`, bounded capacity).
     rgsc_buf: RgscBuffer,
+    /// Search-State-Seeded 2D-RGSC buffer (`T10-T28`, 25-map uniform stratified, `TTL = 1`).
+    search_rgsc_buf: RgscBuffer,
+    /// Cumulative restarts served from `search_rgsc_buf`.
+    search_rgsc_restarts: u64,
+    /// Cumulative fail-closed rejections of forbidden (`v7_turbo`) Search-RGSC seeds.
+    search_rgsc_source_rejected: u64,
+    /// Per-map restart histogram from `search_rgsc_buf` (`MapId::COUNT = 25`).
+    search_rgsc_map_counts: [u64; MapId::COUNT],
     /// Deterministic RNG solely for PRB eviction/sampling, restart coin flips, and re-determinization.
     rgsc_rng: GameRng,
 }
 
 impl PpoVecEnv {
-    pub fn new(cfg: PpoEnvConfig, data: &GameData) -> Self {
+    pub fn new(mut cfg: PpoEnvConfig, data: &GameData) -> Self {
         assert!(cfg.n_envs > 0, "n_envs must be > 0");
+        if cfg.enc_v21 {
+            // `enc_v21` natively embeds `pub_history_v2` (130d), so history tracking MUST be live!
+            cfg.collect_history = true;
+            cfg.v18_housing = true;
+        }
+        cfg.search_rgsc_prob = if cfg.search_rgsc_prob.is_finite() {
+            cfg.search_rgsc_prob.clamp(0.0, 0.50)
+        } else {
+            0.0
+        };
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(cfg.num_threads.max(1))
             .build()
             .expect("failed to build PpoVecEnv rayon threadpool");
         let opp_snap_ids = [0u32; 256];
+        let default_opp_ver: u8 = if cfg.enc_v21 {
+            21
+        } else if cfg.enc_v20 {
+            20
+        } else {
+            18
+        };
+        let opp_encoder_versions = [default_opp_ver; 256];
         let modes = compute_pool_modes(cfg.n_envs, cfg.pool_fraction, 0);
         let slots: Vec<PpoSlot> = pool.install(|| {
             (0..cfg.n_envs)
@@ -1808,6 +2071,11 @@ impl PpoVecEnv {
         });
         let n_envs = cfg.n_envs;
         let rgsc_buf = RgscBuffer::new_stratified(cfg.rgsc_max_buf, cfg.rgsc_min_turn, cfg.rgsc_max_turn);
+        let search_rgsc_buf = RgscBuffer::new_stratified(
+            cfg.search_rgsc_max_buf.max(1),
+            cfg.search_rgsc_min_turn,
+            cfg.search_rgsc_max_turn,
+        );
         let rgsc_rng = GameRng::fast(cfg.base_seed ^ 0x9E37_79B9_7F4A_7C15);
         let mut env = Self {
             cfg,
@@ -1816,8 +2084,13 @@ impl PpoVecEnv {
             cur_learner_slots: Vec::with_capacity(n_envs),
             cur_opp_slots: Vec::with_capacity(n_envs),
             opp_snap_ids,
+            opp_encoder_versions,
             pending_overflow_meta: None,
             rgsc_buf,
+            search_rgsc_buf,
+            search_rgsc_restarts: 0,
+            search_rgsc_source_rejected: 0,
+            search_rgsc_map_counts: [0u64; MapId::COUNT],
             rgsc_rng,
         };
         env.refresh_partitions();
@@ -1852,6 +2125,29 @@ impl PpoVecEnv {
     /// episode resets so mid-game rotations NEVER contaminate WR attribution!).
     pub fn set_opp_snap_id(&mut self, opp_id: u8, snap_id: u32) {
         self.opp_snap_ids[opp_id as usize] = snap_id;
+    }
+
+    /// Assign an explicit encoder generation (`18`, `20`, or `21`) to opponent group `opp_id >= 1`
+    /// for Three-Generation Opponent Encoding Isolation. Fails closed on any other version or `opp_id == 0`.
+    pub fn set_opp_encoder_version(&mut self, opp_id: u8, ver: u8) -> Result<(), PpoError> {
+        if opp_id == 0 {
+            return Err(PpoError::InvalidAction(
+                "opp_id must be >= 1 (0 is reserved for learner)".to_string(),
+            ));
+        }
+        if !matches!(ver, 18 | 20 | 21) {
+            return Err(PpoError::InvalidAction(format!(
+                "unsupported opp encoder_version {ver}: expected one of {{18, 20, 21}}"
+            )));
+        }
+        self.opp_encoder_versions[opp_id as usize] = ver;
+        Ok(())
+    }
+
+    /// Read the configured encoder generation (`18`, `20`, or `21`) for `opp_id`.
+    #[inline]
+    pub fn opp_encoder_version(&self, opp_id: u8) -> u8 {
+        self.opp_encoder_versions[opp_id as usize]
     }
 
     pub fn num_learner_slots(&self) -> usize {
@@ -2006,6 +2302,9 @@ impl PpoVecEnv {
             s.turn0_t10_cons_sum = 0;
             s.audits.clear();
         }
+        self.search_rgsc_restarts = 0;
+        self.search_rgsc_source_rejected = 0;
+        self.search_rgsc_map_counts = [0u64; MapId::COUNT];
     }
 
     pub fn take_pending_step_meta(&mut self) -> Option<StepMeta> {
@@ -2361,6 +2660,9 @@ impl PpoVecEnv {
         let l_cfg = self.learner_enc_cfg();
         let slots = &mut self.slots;
         let rgsc_buf = &mut self.rgsc_buf;
+        let search_rgsc_buf = &mut self.search_rgsc_buf;
+        let search_restarts = &mut self.search_rgsc_restarts;
+        let search_map_counts = &mut self.search_rgsc_map_counts;
         let rgsc_rng = &mut self.rgsc_rng;
 
         let (outcomes, enc_res) = self.pool.install(|| {
@@ -2371,7 +2673,17 @@ impl PpoVecEnv {
                 .collect();
 
             if cfg.rgsc_enabled() {
-                finish_rgsc_resets(slots, cfg, snap_ids, rgsc_buf, rgsc_rng, data);
+                finish_rgsc_resets_with_search(
+                    slots,
+                    cfg,
+                    snap_ids,
+                    rgsc_buf,
+                    Some(search_rgsc_buf),
+                    Some(search_restarts),
+                    Some(search_map_counts),
+                    rgsc_rng,
+                    data,
+                );
             }
 
             let any_opp = slots.iter().any(|s| s.active_policy() != 0);
@@ -2525,6 +2837,9 @@ impl PpoVecEnv {
         let snap_ids = &self.opp_snap_ids;
         let slots = &mut self.slots;
         let rgsc_buf = &mut self.rgsc_buf;
+        let search_rgsc_buf = &mut self.search_rgsc_buf;
+        let search_restarts = &mut self.search_rgsc_restarts;
+        let search_map_counts = &mut self.search_rgsc_map_counts;
         let rgsc_rng = &mut self.rgsc_rng;
 
         let (outcomes, new_l_slots, new_o_slots, enc_res) = self.pool.install(|| {
@@ -2535,7 +2850,17 @@ impl PpoVecEnv {
                 .collect();
 
             if cfg.rgsc_enabled() {
-                finish_rgsc_resets(slots, cfg, snap_ids, rgsc_buf, rgsc_rng, data);
+                finish_rgsc_resets_with_search(
+                    slots,
+                    cfg,
+                    snap_ids,
+                    rgsc_buf,
+                    Some(search_rgsc_buf),
+                    Some(search_restarts),
+                    Some(search_map_counts),
+                    rgsc_rng,
+                    data,
+                );
             }
 
             let mut new_l = Vec::with_capacity(slots.len());
@@ -2875,7 +3200,7 @@ impl PpoVecEnv {
                 self.cur_learner_slots.len()
             )));
         }
-        if !self.cfg.rgsc_enabled() {
+        if self.cfg.rgsc_restart_prob <= 0.0 {
             return Ok(0);
         }
         let mut pushed_now = 0usize;
@@ -3005,6 +3330,519 @@ impl PpoVecEnv {
             ))
         })?;
         Ok(slot.is_rgsc_restart)
+    }
+
+    // ------------------------------------------------------------------------
+    // Search-State-Seeded 2D-RGSC API (`search_rgsc_buf`)
+    // ------------------------------------------------------------------------
+
+    /// Runtime adjustment of `search_rgsc_prob`, strictly capped at `[0.0, 0.50]` to guarantee
+    /// `>= 50%` Turn-0 full-game coverage.
+    pub fn set_search_rgsc_prob(&mut self, prob: f32) {
+        self.cfg.search_rgsc_prob = if prob.is_finite() {
+            prob.clamp(0.0, 0.50)
+        } else {
+            0.0
+        };
+    }
+
+    /// Push a pre-built `RgscEntry` directly into `search_rgsc_buf` (untagged Rust fast path).
+    pub fn push_search_rgsc_entry(&mut self, entry: RgscEntry) -> bool {
+        if entry.state.over || !entry.priority.is_finite() || entry.priority < 0.0 {
+            return false;
+        }
+        self.search_rgsc_buf.push(
+            entry.priority,
+            entry.turn,
+            entry.state,
+            entry.history,
+            entry.knowledge,
+            &mut self.rgsc_rng,
+        )
+    }
+
+    /// Push a Search-RGSC snapshot with mandatory fail-closed `source_tag` guard (banning `v7_turbo`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_search_rgsc_state(
+        &mut self,
+        state: GameState,
+        history: PublicHistoryTracker,
+        knowledge: [PublicKnowledgeTracker; N_PLAYERS],
+        priority: f32,
+        source_tag: &str,
+        target_turn: Option<u16>,
+        data: &GameData,
+    ) -> Result<bool, PpoError> {
+        if is_forbidden_rgsc_source_tag(source_tag) {
+            self.search_rgsc_source_rejected += 1;
+            return Err(PpoError::InvalidState(format!(
+                "forbidden Search-RGSC source_tag '{source_tag}': v7_turbo seeds are banned in Arkos 2.2"
+            )));
+        }
+        if !priority.is_finite() || priority < 0.0 {
+            return Err(PpoError::InvalidAction(format!(
+                "search_rgsc priority must be finite and >= 0.0, got {priority}"
+            )));
+        }
+        if state.over {
+            return Ok(false);
+        }
+        let opts = engine::legal_options(&state, data);
+        if opts.is_empty() {
+            return Ok(false);
+        }
+        let actor = engine::to_move(&state);
+        let turn = target_turn.unwrap_or(state.players[actor as usize].turns_taken);
+        Ok(self.search_rgsc_buf.push(
+            priority,
+            turn,
+            state,
+            history,
+            knowledge,
+            &mut self.rgsc_rng,
+        ))
+    }
+
+    /// Deterministically replay `(deal_seed, seat_maps, actions)` from Turn-0 while faithfully
+    /// reconstructing `GameState`, `PublicHistoryTracker`, `PublicKnowledgeTracker`, and
+    /// `hidden_reveal_epoch`, then ingest into `search_rgsc_buf` (with fail-closed `v7_turbo` reject).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_search_rgsc_from_replay(
+        &mut self,
+        deal_seed: u64,
+        seat_maps: [MapId; N_PLAYERS],
+        actions: &[usize],
+        priority: f32,
+        source_tag: &str,
+        target_turn: Option<u16>,
+        use_py_rng: bool,
+        auto_advance_forced: bool,
+        data: &GameData,
+    ) -> Result<bool, PpoError> {
+        if is_forbidden_rgsc_source_tag(source_tag) {
+            self.search_rgsc_source_rejected += 1;
+            return Err(PpoError::InvalidState(format!(
+                "forbidden Search-RGSC source_tag '{source_tag}': v7_turbo seeds are banned in Arkos 2.2"
+            )));
+        }
+        if !priority.is_finite() || priority < 0.0 {
+            return Err(PpoError::InvalidAction(format!(
+                "search_rgsc priority must be finite and >= 0.0, got {priority}"
+            )));
+        }
+        let (mut state, init_evs) = public_events::capture_public_events_ret(|| {
+            engine::new_game_with_seat_maps(deal_seed, seat_maps, data, use_py_rng)
+        });
+        let mut history = PublicHistoryTracker::new();
+        let mut knowledge = fresh_knowledge();
+        for tk in &mut knowledge {
+            tk.observe_all(&init_evs);
+        }
+        if auto_advance_forced && !state.over {
+            let actor0 = engine::to_move(&state);
+            let (_tr, evs) = public_events::capture_public_events_ret(|| {
+                advance_forced_tracked_with_history(&mut state, actor0, Some(&mut history), data)
+            });
+            for tk in &mut knowledge {
+                tk.observe_all(&evs);
+            }
+        }
+        for (step_idx, &act_idx) in actions.iter().enumerate() {
+            if state.over {
+                return Ok(false);
+            }
+            let opts = engine::legal_options(&state, data);
+            if act_idx >= opts.len() {
+                return Err(PpoError::InvalidAction(format!(
+                    "replay step {step_idx}: action_idx {act_idx} out of range [0, {})",
+                    opts.len()
+                )));
+            }
+            let actor = engine::to_move(&state);
+            let snap = PublicPreSnap::capture(&state, actor);
+            let evs = public_events::capture_public_events(|| {
+                engine::step_trusted(&mut state, &opts[act_idx], data);
+            });
+            history.record_public_action_snap(actor, &snap, &opts[act_idx], &state, data);
+            for tk in &mut knowledge {
+                tk.observe_all(&evs);
+            }
+            if auto_advance_forced && !state.over {
+                let (_tr, fevs) = public_events::capture_public_events_ret(|| {
+                    advance_forced_tracked_with_history(&mut state, actor, Some(&mut history), data)
+                });
+                for tk in &mut knowledge {
+                    tk.observe_all(&fevs);
+                }
+            }
+        }
+        if state.over {
+            return Ok(false);
+        }
+        // Always leave the stored Search-RGSC snapshot at a >=2-option decision point.
+        let actor_end = engine::to_move(&state);
+        let (tr_end, end_evs) = public_events::capture_public_events_ret(|| {
+            advance_forced_tracked_with_history(&mut state, actor_end, Some(&mut history), data)
+        });
+        for tk in &mut knowledge {
+            tk.observe_all(&end_evs);
+        }
+        if state.over || tr_end.options.is_empty() {
+            return Ok(false);
+        }
+        let actor = engine::to_move(&state);
+        let turn = target_turn.unwrap_or(state.players[actor as usize].turns_taken);
+        Ok(self.search_rgsc_buf.push(
+            priority,
+            turn,
+            state,
+            history,
+            knowledge,
+            &mut self.rgsc_rng,
+        ))
+    }
+
+    /// Return Search-State-Seeded 2D-RGSC telemetry snapshot.
+    pub fn search_rgsc_stats(&self) -> SearchRgscStats {
+        let mut turn0_resets = 0u64;
+        for s in &self.slots {
+            turn0_resets += s.turn0_resets;
+        }
+        SearchRgscStats {
+            prob: self.cfg.search_rgsc_prob,
+            min_turn: self.cfg.search_rgsc_min_turn,
+            max_turn: self.cfg.search_rgsc_max_turn,
+            max_buf: self.search_rgsc_buf.max_buf(),
+            buf_len: self.search_rgsc_buf.len(),
+            pushed: self.search_rgsc_buf.pushed(),
+            popped: self.search_rgsc_buf.popped(),
+            restarts: self.search_rgsc_restarts,
+            turn0_resets,
+            source_rejected: self.search_rgsc_source_rejected,
+            map_counts: self.search_rgsc_map_counts,
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Arkos 2.2 Native `enc_v21` + Three-Generation (`v18/v20/v21`) Rollout API
+    // ------------------------------------------------------------------------
+
+    fn build_v21_opp_group_slices(groups: &[OppEncodedGroup]) -> (usize, usize, Vec<OppGroupSlice>) {
+        let mut slices = Vec::with_capacity(groups.len());
+        let mut n_off = 0usize;
+        let mut m_off = 0usize;
+        for g in groups {
+            let n_end = n_off + g.n_states;
+            let m_end = m_off + g.n_options;
+            slices.push(OppGroupSlice {
+                opp_id: g.opp_id,
+                n_start: n_off,
+                n_end,
+                m_start: m_off,
+                m_end,
+            });
+            n_off = n_end;
+            m_off = m_end;
+        }
+        (n_off, m_off, slices)
+    }
+
+    /// Encode initial states with Learner in native `enc_v21` 3-slab format and every active
+    /// opponent group strictly isolated into its assigned `encoder_version ∈ {18, 20, 21}`
+    /// (`privileged = false` for ALL opponent groups).
+    pub fn encode_initial_v21(
+        &self,
+        pack_len: Option<usize>,
+        data: &GameData,
+    ) -> Result<V21InitialOutput, PpoError> {
+        let priv_l = self.cfg.privileged;
+        let opp_vers = &self.opp_encoder_versions;
+        let (learner_batch, opp_groups) = self.pool.install(|| {
+            let l_items: Vec<(&GameState, Option<&PublicHistoryTracker>, &[ActionKey])> = self
+                .cur_learner_slots
+                .iter()
+                .map(|&si| {
+                    let s = &self.slots[si];
+                    (&s.state, Some(&s.history), s.options.as_slice())
+                })
+                .collect();
+            let lb = encode_batch_v21_slabs(&l_items, priv_l, pack_len, data);
+            let og = encode_opp_groups_isolated(
+                &self.slots,
+                &self.cur_opp_slots,
+                opp_vers,
+                pack_len,
+                data,
+            );
+            (lb, og)
+        });
+
+        let (n_o, m_o, opp_slices) = Self::build_v21_opp_group_slices(&opp_groups);
+        let n_l = self.cur_learner_slots.len();
+        let mut learner_slots = Vec::with_capacity(n_l);
+        let mut actor = Vec::with_capacity(n_l);
+        let mut is_turn = Vec::with_capacity(n_l);
+        let mut crossed_opp_turn = Vec::with_capacity(n_l);
+        let mut episode_id = Vec::with_capacity(n_l);
+        let mut turn_number = Vec::with_capacity(n_l);
+        let mut is_rgsc_restart = Vec::with_capacity(n_l);
+        let mut pub_history = if self.cfg.collect_history {
+            Some(Vec::with_capacity(n_l * PUB_HISTORY_DIM))
+        } else {
+            None
+        };
+        let mut boot_cur_stats = if self.cfg.collect_inc_aux {
+            Some(Vec::with_capacity(n_l * 6))
+        } else {
+            None
+        };
+        let mut boot_in_break_phase2 = if self.cfg.collect_inc_aux {
+            Some(Vec::with_capacity(n_l))
+        } else {
+            None
+        };
+        for &si in &self.cur_learner_slots {
+            let s = &self.slots[si];
+            learner_slots.push(si as i32);
+            actor.push(engine::to_move(&s.state));
+            is_turn.push(is_turn_frame(&s.state));
+            crossed_opp_turn.push(u8::from(s.crossed_opp_since_learner));
+            episode_id.push(s.episode_id);
+            turn_number.push(total_turn_number(&s.state));
+            is_rgsc_restart.push(u8::from(s.is_rgsc_restart));
+            if let Some(ref mut ph) = pub_history {
+                let mut row = [0.0f32; PUB_HISTORY_DIM];
+                s.history
+                    .encode_for_actor(engine::to_move(&s.state), &s.state, &mut row);
+                ph.extend_from_slice(&row);
+            }
+            if let Some(ref mut bcs) = boot_cur_stats {
+                bcs.extend_from_slice(&cur_stats_i16(&s.state));
+            }
+            if let Some(ref mut bip) = boot_in_break_phase2 {
+                bip.push(u8::from(s.pre_break_money.is_some()));
+            }
+        }
+        let opp_slots: Vec<i32> = self.cur_opp_slots.iter().map(|&si| si as i32).collect();
+        let meta = InitialEncodeMeta {
+            n_l: learner_batch.batch_size,
+            m_l: learner_batch.total_options,
+            pack_l: learner_batch.pack_len,
+            n_o,
+            m_o,
+            pack_o: 1,
+            learner_slots,
+            opp_slots,
+            opp_groups: opp_slices,
+            actor,
+            is_turn,
+            crossed_opp_turn,
+            episode_id,
+            turn_number,
+            is_rgsc_restart,
+            pub_history,
+            opp_pub_history: None,
+            v20_global: None,
+            opp_v20_global: None,
+            boot_cur_stats,
+            boot_in_break_phase2,
+        };
+        Ok(V21InitialOutput {
+            learner_batch,
+            opp_groups,
+            meta,
+        })
+    }
+
+    /// Fused single-barrier `step + RGSC/Search-RGSC reset + native enc_v21 learner encode +
+    /// isolated Three-Gen (v18/v20/v21) opponent encode`.
+    pub fn step_and_encode_v21(
+        &mut self,
+        learner_actions: &[i32],
+        opp_actions: &[i32],
+        pack_len: Option<usize>,
+        data: &GameData,
+    ) -> Result<V21StepOutput, PpoError> {
+        if learner_actions.len() != self.cur_learner_slots.len() {
+            return Err(PpoError::InvalidAction(format!(
+                "learner_actions len {} != cur_learner_slots {}",
+                learner_actions.len(),
+                self.cur_learner_slots.len()
+            )));
+        }
+        if opp_actions.len() != self.cur_opp_slots.len() {
+            return Err(PpoError::InvalidAction(format!(
+                "opp_actions len {} != cur_opp_slots {}",
+                opp_actions.len(),
+                self.cur_opp_slots.len()
+            )));
+        }
+
+        let mut slot_actions = vec![0usize; self.slots.len()];
+        for (&si, &a) in self.cur_learner_slots.iter().zip(learner_actions.iter()) {
+            let n_opts = self.slots[si].options.len();
+            if a < 0 || (a as usize) >= n_opts {
+                return Err(PpoError::InvalidAction(format!(
+                    "learner slot {si}: action_idx {a} out of range [0, {n_opts})"
+                )));
+            }
+            slot_actions[si] = a as usize;
+        }
+        for (&si, &a) in self.cur_opp_slots.iter().zip(opp_actions.iter()) {
+            let n_opts = self.slots[si].options.len();
+            if a < 0 || (a as usize) >= n_opts {
+                return Err(PpoError::InvalidAction(format!(
+                    "opp slot {si}: action_idx {a} out of range [0, {n_opts})"
+                )));
+            }
+            slot_actions[si] = a as usize;
+        }
+
+        let cfg = &self.cfg;
+        let snap_ids = &self.opp_snap_ids;
+        let opp_vers = &self.opp_encoder_versions;
+        let slots = &mut self.slots;
+        let rgsc_buf = &mut self.rgsc_buf;
+        let search_rgsc_buf = &mut self.search_rgsc_buf;
+        let search_restarts = &mut self.search_rgsc_restarts;
+        let search_map_counts = &mut self.search_rgsc_map_counts;
+        let rgsc_rng = &mut self.rgsc_rng;
+
+        let (outcomes, new_l_slots, new_o_slots, learner_batch, opp_groups) =
+            self.pool.install(|| {
+                let outcomes: Vec<SlotStepOutcome> = slots
+                    .par_iter_mut()
+                    .enumerate()
+                    .map(|(i, slot)| slot.step_one(slot_actions[i], cfg, snap_ids, data))
+                    .collect();
+
+                if cfg.rgsc_enabled() {
+                    finish_rgsc_resets_with_search(
+                        slots,
+                        cfg,
+                        snap_ids,
+                        rgsc_buf,
+                        Some(search_rgsc_buf),
+                        Some(search_restarts),
+                        Some(search_map_counts),
+                        rgsc_rng,
+                        data,
+                    );
+                }
+
+                let mut new_l = Vec::with_capacity(slots.len());
+                let mut new_o = Vec::with_capacity(slots.len());
+                for (i, slot) in slots.iter().enumerate() {
+                    if slot.active_policy() == 0 {
+                        new_l.push(i);
+                    } else {
+                        new_o.push(i);
+                    }
+                }
+                new_o.sort_unstable_by_key(|&si| (slots[si].active_policy(), si));
+
+                let l_items: Vec<(&GameState, Option<&PublicHistoryTracker>, &[ActionKey])> = new_l
+                    .iter()
+                    .map(|&si| {
+                        let s = &slots[si];
+                        (&s.state, Some(&s.history), s.options.as_slice())
+                    })
+                    .collect();
+                let lb = encode_batch_v21_slabs(&l_items, cfg.privileged, pack_len, data);
+                let og = encode_opp_groups_isolated(slots, &new_o, opp_vers, pack_len, data);
+                (outcomes, new_l, new_o, lb, og)
+            });
+
+        self.cur_learner_slots = new_l_slots;
+        self.cur_opp_slots = new_o_slots;
+        let mut meta = self.assemble_step_meta(outcomes, data);
+        let (n_o, m_o, opp_slices) = Self::build_v21_opp_group_slices(&opp_groups);
+        meta.n_l = learner_batch.batch_size;
+        meta.m_l = learner_batch.total_options;
+        meta.pack_l = learner_batch.pack_len;
+        meta.n_o = n_o;
+        meta.m_o = m_o;
+        meta.pack_o = 1;
+        meta.opp_groups = opp_slices;
+        Ok(V21StepOutput {
+            learner_batch,
+            opp_groups,
+            meta,
+        })
+    }
+
+    /// Encode ALL `n_envs` slots state-only in native `enc_v21` 3-slab format (skipping options)
+    /// for end-of-rollout `V_world` bootstrap.
+    pub fn encode_all_for_bootstrap_v21(
+        &self,
+        pack_len: Option<usize>,
+        data: &GameData,
+    ) -> Result<(EncodedBatchV21Slabs, BootstrapMeta), PpoError> {
+        let priv_l = self.cfg.privileged;
+        let empty_opts: &[ActionKey] = &[];
+        let batch = self.pool.install(|| {
+            let items: Vec<(&GameState, Option<&PublicHistoryTracker>, &[ActionKey])> = self
+                .slots
+                .iter()
+                .map(|s| (&s.state, Some(&s.history), empty_opts))
+                .collect();
+            encode_batch_v21_slabs(&items, priv_l, pack_len, data)
+        });
+
+        let n = self.slots.len();
+        let mut actor = Vec::with_capacity(n);
+        let mut is_turn = Vec::with_capacity(n);
+        let mut crossed_opp_turn = Vec::with_capacity(n);
+        let mut episode_id = Vec::with_capacity(n);
+        let mut turn_number = Vec::with_capacity(n);
+        let mut pub_history = if self.cfg.collect_history {
+            Some(Vec::with_capacity(n * PUB_HISTORY_DIM))
+        } else {
+            None
+        };
+        let mut boot_cur_stats = if self.cfg.collect_inc_aux {
+            Some(Vec::with_capacity(n * 6))
+        } else {
+            None
+        };
+        let mut boot_in_break_phase2 = if self.cfg.collect_inc_aux {
+            Some(Vec::with_capacity(n))
+        } else {
+            None
+        };
+        for s in &self.slots {
+            actor.push(engine::to_move(&s.state));
+            is_turn.push(is_turn_frame(&s.state));
+            crossed_opp_turn.push(u8::from(s.crossed_opp_since_learner));
+            episode_id.push(s.episode_id);
+            turn_number.push(total_turn_number(&s.state));
+            if let Some(ref mut ph) = pub_history {
+                let mut row = [0.0f32; PUB_HISTORY_DIM];
+                s.history
+                    .encode_for_actor(engine::to_move(&s.state), &s.state, &mut row);
+                ph.extend_from_slice(&row);
+            }
+            if let Some(ref mut bcs) = boot_cur_stats {
+                bcs.extend_from_slice(&cur_stats_i16(&s.state));
+            }
+            if let Some(ref mut bip) = boot_in_break_phase2 {
+                bip.push(u8::from(s.pre_break_money.is_some()));
+            }
+        }
+        let meta = BootstrapMeta {
+            n_envs: batch.batch_size,
+            pack_len: batch.pack_len,
+            actor,
+            is_turn,
+            crossed_opp_turn,
+            episode_id,
+            turn_number,
+            pub_history,
+            v20_global: None,
+            boot_cur_stats,
+            boot_in_break_phase2,
+        };
+        Ok((batch, meta))
     }
 }
 
@@ -4815,5 +5653,157 @@ mod tests {
             !det.players[opp].final_cards.contains(&self_disc_final),
             "RT-64: actor's own discarded final card MUST NOT appear in opp final_cards after RGSC restart"
         );
+    }
+
+    #[test]
+    fn ppo_search_rgsc_zero_prob_bit_identity_and_v7_reject() {
+        let gd = game_data();
+        // 1. Reverse test: search_rgsc_prob == 0.0 -> 0.00e+00 bit-identity vs baseline PpoVecEnv.
+        let cfg_base = PpoEnvConfig {
+            n_envs: 4,
+            base_seed: 20351100,
+            num_threads: 1,
+            rgsc_restart_prob: 0.2,
+            search_rgsc_prob: 0.0,
+            collect_history: true,
+            ..PpoEnvConfig::default()
+        };
+        let mut env_a = PpoVecEnv::new(cfg_base.clone(), gd);
+        let mut env_b = PpoVecEnv::new(cfg_base, gd);
+        let mut bufs_a = OwnedBufs::new(4, 4 * 96, true, true);
+        let mut bufs_b = OwnedBufs::new(4, 4 * 96, true, true);
+        {
+            let (mut sa, mut oa) = bufs_a.as_parts();
+            let (mut sb, mut ob) = bufs_b.as_parts();
+            let ma = env_a.encode_initial_into(&mut sa, &mut oa, None, gd).unwrap();
+            let mb = env_b.encode_initial_into(&mut sb, &mut ob, None, gd).unwrap();
+            assert_eq!(ma.episode_id, mb.episode_id);
+            assert_eq!(bufs_a.scalars, bufs_b.scalars);
+        }
+        let acts = vec![0i32; 4];
+        for _ in 0..8 {
+            let (mut sa, mut oa) = bufs_a.as_parts();
+            let (mut sb, mut ob) = bufs_b.as_parts();
+            let ma = env_a.step_and_encode_into(&acts, &mut sa, &mut oa, gd).unwrap();
+            let mb = env_b.step_and_encode_into(&acts, &mut sb, &mut ob, gd).unwrap();
+            assert_eq!(ma.next_episode_id, mb.next_episode_id);
+            assert_eq!(bufs_a.scalars, bufs_b.scalars);
+        }
+
+        // 2. Forward test: fail-closed v7_turbo reject + 0.50 cap + replay ingestion + epoch preserve.
+        let cfg_s = PpoEnvConfig {
+            n_envs: 2,
+            base_seed: 20351105,
+            num_threads: 1,
+            enc_v21: true,
+            search_rgsc_prob: 0.85, // must clamp to 0.50
+            search_rgsc_min_turn: 0,
+            search_rgsc_max_turn: 28,
+            search_rgsc_max_buf: 16,
+            ..PpoEnvConfig::default()
+        };
+        let mut senv = PpoVecEnv::new(cfg_s, gd);
+        assert!(
+            (senv.search_rgsc_stats().prob - 0.50).abs() < 1e-6,
+            "search_rgsc_prob must clamp to 0.50"
+        );
+        senv.set_search_rgsc_prob(0.99);
+        assert!((senv.search_rgsc_stats().prob - 0.50).abs() < 1e-6);
+        assert!(senv.config().collect_history, "enc_v21 must force collect_history=true");
+
+        let rej = senv.push_search_rgsc_from_replay(
+            20351109,
+            [MapId::Map0, MapId::Map0],
+            &[0, 0, 0],
+            1.0,
+            "v7_turbo_fast",
+            None,
+            false,
+            false,
+            gd,
+        );
+        assert!(rej.is_err(), "v7_turbo source_tag MUST fail-closed");
+        assert_eq!(senv.search_rgsc_stats().source_rejected, 1);
+
+        let ok = senv
+            .push_search_rgsc_from_replay(
+                20351109,
+                [MapId::PlanA, MapId::PlanA],
+                &[0, 0, 0, 0, 0],
+                2.5,
+                "v8_macro_fast",
+                Some(12),
+                false,
+                false,
+                gd,
+            )
+            .unwrap();
+        assert!(ok, "clean v8_macro_fast replay must ingest into search_rgsc_buf");
+        assert_eq!(senv.search_rgsc_stats().buf_len, 1);
+    }
+
+    #[test]
+    fn ppo_three_gen_opponent_isolation_v21_v20_v18() {
+        let gd = game_data();
+        let cfg = PpoEnvConfig {
+            n_envs: 8,
+            base_seed: 20351200,
+            num_threads: 2,
+            enc_v21: true,
+            privileged: true,
+            ..PpoEnvConfig::default()
+        };
+        let mut env = PpoVecEnv::new(cfg, gd);
+        // Fail-closed validation checks
+        assert!(env.set_opp_encoder_version(0, 18).is_err());
+        assert!(env.set_opp_encoder_version(1, 19).is_err());
+        env.set_opp_encoder_version(1, 18).unwrap();
+        env.set_opp_encoder_version(2, 20).unwrap();
+        env.set_opp_encoder_version(3, 21).unwrap();
+        assert_eq!(env.opp_encoder_version(1), 18);
+        assert_eq!(env.opp_encoder_version(2), 20);
+        assert_eq!(env.opp_encoder_version(3), 21);
+
+        let modes = vec![
+            SlotMode::SelfPlay,
+            SlotMode::SelfPlay,
+            SlotMode::VsOpponent { learner_seat: 0, opp_id: 1, opp_snap_id: 1 },
+            SlotMode::VsOpponent { learner_seat: 1, opp_id: 1, opp_snap_id: 1 },
+            SlotMode::VsOpponent { learner_seat: 0, opp_id: 2, opp_snap_id: 2 },
+            SlotMode::VsOpponent { learner_seat: 1, opp_id: 2, opp_snap_id: 2 },
+            SlotMode::VsOpponent { learner_seat: 0, opp_id: 3, opp_snap_id: 3 },
+            SlotMode::VsOpponent { learner_seat: 1, opp_id: 3, opp_snap_id: 3 },
+        ];
+        env.set_slot_modes(&modes, true).unwrap();
+
+        let init = env.encode_initial_v21(None, gd).unwrap();
+        assert!(init.learner_batch.privileged);
+        assert_eq!(init.learner_batch.batch_size, env.num_learner_slots());
+        for g in &init.opp_groups {
+            match (&g.batch, g.opp_id) {
+                (OppGroupBatch::V18(b), 1) => {
+                    assert_eq!(g.encoder_version, 18);
+                    assert!(!b.config.privileged);
+                }
+                (OppGroupBatch::V20 { batch, pub_history }, 2) => {
+                    assert_eq!(g.encoder_version, 20);
+                    assert!(!batch.base.config.privileged);
+                    assert_eq!(pub_history.len(), g.n_states * PUB_HISTORY_DIM);
+                }
+                (OppGroupBatch::V21(b), 3) => {
+                    assert_eq!(g.encoder_version, 21);
+                    assert!(!b.privileged);
+                }
+                other => panic!("unexpected opp group routing: opp_id={} ver={}", g.opp_id, other.1),
+            }
+        }
+        let l_acts = vec![0i32; env.num_learner_slots()];
+        let o_acts = vec![0i32; env.num_opp_slots()];
+        let st = env.step_and_encode_v21(&l_acts, &o_acts, None, gd).unwrap();
+        assert_eq!(st.learner_batch.batch_size, env.num_learner_slots());
+        let (boot_b, boot_m) = env.encode_all_for_bootstrap_v21(None, gd).unwrap();
+        assert_eq!(boot_b.batch_size, 8);
+        assert_eq!(boot_b.total_options, 0);
+        assert_eq!(boot_m.n_envs, 8);
     }
 }

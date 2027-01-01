@@ -39,18 +39,63 @@ from python.ppo.model_ppo import (
     FastArkNovaPPONet,
     ModelEMA,
     configure_rocm_sdpa,
+    encode,
     hl_gauss_targets,
     graft_v20,
     load_ppo_checkpoint,
     save_ppo_checkpoint,
 )
+from python.ppo.exit_shards import SlidingWindowShardSampler, assert_safe_seed
+from python.ppo.search_rgsc_seeder import assert_no_rgsc_fragments_for_vobs
 from python.ppo.train_ppo import PipelinedPpoCollector, mem_available_gib, parse_map_pool_arg
 
 import arknova_rs
 
 configure_rocm_sdpa()
 
-_OBS_PREFIXES = ("obs_value_trunk", "obs_val_v20_side", "obs_val_head", "obs_mgn_head", "aux_inc_obs")
+_OBS_PREFIXES = (
+    "obs_value_trunk", "obs_val_v20_side", "obs_val_head", "obs_mgn_head", "aux_inc_obs",
+    "obs_phase_proj", "obs_in", "obs_blocks", "obs_out", "obs_win_head", "obs_belief_final_head",
+)
+
+# MR-4: Canonical simultaneous-phase bucket IDs (pb=0..3) strictly separated from play turns (pb>=4)
+WORD_ACTION_DRAFT = int(encode.WORD_INDEX.get("action_draft", 143))
+WORD_SETUP_KEEP = int(encode.WORD_INDEX.get("setup_keep", 134))
+WORD_DISCARD_HAND = int(encode.WORD_INDEX.get("discard_hand", 21))
+WORD_DISCARD_FINAL = int(encode.WORD_INDEX.get("discard_final", 20))
+
+PB_ACTION_DRAFT = 0
+PB_SETUP_KEEP = 1
+PB_DISCARD_HAND = 2
+PB_DISCARD_FINAL = 3
+PB_PLAY_OFFSET = 4
+PB_RARE_MAX = PB_DISCARD_FINAL
+
+
+def compute_frame_phase_buckets(
+    turn_num_np: np.ndarray,
+    *,
+    frame_word_ids_np: np.ndarray | None = None,
+    is_setup_np: np.ndarray | None = None,
+) -> np.ndarray:
+    """Assign exact MR-4 phase bucket IDs (`0..63`, 6-bit safe):
+      - `pb=0`: `ActionDraft` (or pre-Turn-1 fallback when `frame_word_ids_np is None`)
+      - `pb=1`: `SetupKeep`
+      - `pb=2`: `DiscardHand`
+      - `pb=3`: `DiscardFinal`
+      - `pb=4 + min(max(turn, 0) // 2, 59)`: play turns (`4..63`).
+    """
+    trn = np.asarray(turn_num_np, dtype=np.int32)
+    setup_mask = (np.asarray(is_setup_np, dtype=bool) if is_setup_np is not None else (trn == 0))
+    play_pb = PB_PLAY_OFFSET + np.minimum(np.maximum(trn, 0) // 2, 63 - PB_PLAY_OFFSET)
+    pb = np.where(setup_mask, PB_ACTION_DRAFT, play_pb).astype(np.int32)
+    if frame_word_ids_np is not None:
+        fw = np.asarray(frame_word_ids_np, dtype=np.int32)
+        pb = np.where(fw == WORD_ACTION_DRAFT, PB_ACTION_DRAFT, pb)
+        pb = np.where(fw == WORD_SETUP_KEEP, PB_SETUP_KEEP, pb)
+        pb = np.where(fw == WORD_DISCARD_HAND, PB_DISCARD_HAND, pb)
+        pb = np.where(fw == WORD_DISCARD_FINAL, PB_DISCARD_FINAL, pb)
+    return pb.astype(np.int32)
 
 
 def _compute_bucket_cal(
@@ -115,27 +160,30 @@ def compute_balanced_mc_weights(
     *,
     slot_ids_np: np.ndarray | None = None,
     is_turn_np: np.ndarray | None = None,
+    frame_word_ids_np: np.ndarray | None = None,
+    is_rgsc_restart_np: np.ndarray | None = None,
     strict_mc: bool = True,
     prev_open_ep_ids: set[int] | None = None,
 ) -> tuple[torch.Tensor, set[int], dict[str, float]]:
-    """RT-62: Compute phase-turn-seat balanced (`1 / N_frames(uid, phase_bucket, seat)`) MC weights with complete-episode gating.
+    """RT-62 + MR-4: Compute phase-turn-seat balanced (`1 / N_frames(uid, phase_bucket, seat)`) MC weights.
 
     1. Uses pool-safe composite episode UID `(slot_id << 40) | ep_id` whenever `slot_ids_np` is provided
-       so `DualPoolCollector(num_pools>=2)` pools (which independently start `episode_id` at `1..envs_per_pool`)
-       never collide on raw `episode_id`.
+       so `DualPoolCollector(num_pools>=2)` pools never collide on raw `episode_id`.
     2. Excludes partial carryover tails from previous rollouts (`uid in prev_open_ep_ids` or
-       `min_turn_in_rollout(uid) > 0`) whenever complete finished episodes exist in this rollout,
-       preventing late-game over-representation and early-game (`t==0`, `SetupKeep`, `ActionDraft`) starvation.
-    3. Applies exact `1 / N_frames(uid, phase_bucket, seat)` weighting (separating pre-Turn-1 setup
-       `ActionDraft + SetupKeep` as `phase_bucket=0` from play turns `1 + min(turn // 2, 62)`, with each
-       episode's final tail clamped to its largest shared two-seat bucket). Unlike coarse episode-level
-       `1 / N(uid, seat)` — which achieves 50/50 globally only by under-weighting winners on fixed-count
-       early phases (`ActionDraft / SetupKeep`) by `N_lose / N_win ≈ 0.94 -> 96.3%` — phase-turn-seat
-       balancing guarantees EXACT `50.00% / 50.00%` (`sum = 100.00%`) at `ActionDraft + SetupKeep`,
-       every play turn bucket (`Turn 1..6`, `7..14`, `15..24`, `>=25`), AND globally!
-    4. Gracefully falls back on short CPU smoke horizons where no complete game finishes.
+       `min_turn_in_rollout(uid) > 0`) whenever complete finished episodes exist in this rollout.
+    3. Fail-closed RT-62 RGSC guard: rejects any batch containing `is_rgsc_restart_np > 0` fragments!
+    4. MR-4 exact simultaneous-phase split: separates `ActionDraft (pb=0)`, `SetupKeep (pb=1)`,
+       `DiscardHand (pb=2)`, and `DiscardFinal (pb=3)` from play turns `4 + min(turn // 2, 59)`,
+       and applies `max_shared` tail clamping STRICTLY to play-turn buckets (`pb >= 4`), keeping
+       simultaneous buckets `pb=0..3` exact per-episode Seat 0/1 pairs (`50.00% / 50.00%`).
+    5. Gracefully falls back on short CPU smoke horizons where no complete game finishes.
     """
     n = int(td_valid_t.shape[0])
+    if is_rgsc_restart_np is not None:
+        assert_no_rgsc_fragments_for_vobs(
+            is_rgsc_restart_np=np.asarray(is_rgsc_restart_np)[:n],
+            caller="fit_vobs.compute_balanced_mc_weights",
+        )
     if n == 0:
         return torch.zeros((0,), dtype=torch.float32, device=td_valid_t.device), set(), {
             "complete_frac": 0.0,
@@ -150,6 +198,7 @@ def compute_balanced_mc_weights(
         uid_arr = ep_arr & np.uint64((1 << 40) - 1)
     act_arr = np.asarray(actor_np[:n], dtype=np.uint64)
     trn_arr = np.asarray(turn_num_np[:n], dtype=np.int32)
+    fw_arr = np.asarray(frame_word_ids_np[:n], dtype=np.int32) if frame_word_ids_np is not None else None
     td_np = td_valid_t.detach().cpu().numpy() > 0.5
     mc_np = mc_valid_t.detach().cpu().numpy() > 0.5
     open_mask = td_np & (~mc_np)
@@ -161,7 +210,6 @@ def compute_balanced_mc_weights(
         complete_mask = np.zeros(n, dtype=bool)
         n_complete_eps = 0
         if np.any(fin_mask):
-            # Vectorized per-episode minimum turn number across all frames in this rollout
             uniq_uids, ep_inv = np.unique(uid_arr, return_inverse=True)
             ep_min_turn = np.full(len(uniq_uids), 1_000_000, dtype=np.int32)
             np.minimum.at(ep_min_turn, ep_inv, trn_arr)
@@ -190,6 +238,7 @@ def compute_balanced_mc_weights(
         a_uid = uid_arr[a_idx]
         a_act = act_arr[a_idx]
         a_trn = trn_arr[a_idx]
+        a_fw = fw_arr[a_idx] if fw_arr is not None else None
         uniq_au, u_inv = np.unique(a_uid, return_inverse=True)
         if is_turn_np is not None:
             a_it = np.asarray(is_turn_np[:n])[a_idx] > 0.5
@@ -200,19 +249,22 @@ def compute_balanced_mc_weights(
             is_setup = a_idx < first_turn[u_inv]
         else:
             is_setup = a_trn == 0
-        pb = np.where(is_setup, 0, 1 + np.minimum(np.maximum(a_trn, 0) // 2, 62)).astype(np.int32)
-        # Clamp each episode's tail phase_bucket to its largest bucket shared by both seat 0 and seat 1
+        pb = compute_frame_phase_buckets(a_trn, frame_word_ids_np=a_fw, is_setup_np=is_setup)
+
+        # MR-4: Apply `max_shared` tail clamping STRICTLY to play-turn buckets (`pb >= 4`),
+        # leaving simultaneous phases (`pb=0..3`: ActionDraft/SetupKeep/DiscardHand/DiscardFinal) untouched!
+        is_play = pb >= PB_PLAY_OFFSET
         max_s0 = np.full(len(uniq_au), -1, dtype=np.int32)
         max_s1 = np.full(len(uniq_au), -1, dtype=np.int32)
-        m0 = a_act == 0
-        m1 = a_act == 1
-        if np.any(m0):
-            np.maximum.at(max_s0, u_inv[m0], pb[m0])
-        if np.any(m1):
-            np.maximum.at(max_s1, u_inv[m1], pb[m1])
+        m0_play = (a_act == 0) & is_play
+        m1_play = (a_act == 1) & is_play
+        if np.any(m0_play):
+            np.maximum.at(max_s0, u_inv[m0_play], pb[m0_play])
+        if np.any(m1_play):
+            np.maximum.at(max_s1, u_inv[m1_play], pb[m1_play])
         max_shared = np.minimum(max_s0, max_s1)
-        has_shared = max_shared >= 0
-        pb = np.where(has_shared[u_inv], np.minimum(pb, max_shared[u_inv]), pb)
+        has_shared = max_shared >= PB_PLAY_OFFSET
+        pb = np.where(is_play & has_shared[u_inv], np.minimum(pb, max_shared[u_inv]), pb)
 
         pair_key = (
             (u_inv.astype(np.uint64) << np.uint64(8))
@@ -236,6 +288,198 @@ def compute_balanced_mc_weights(
         "n_complete_eps": float(n_complete_eps),
     }
     return w_t, next_open, diag
+
+
+def _is_v21_obs_shard_net(net: Any, batch: dict[str, Any]) -> bool:
+    """Return True when `net` + `batch` must route through `forward_obs_value(nest_v21_slab_batch(batch))`
+    rather than legacy `FastArkNovaPPONet._encode_state(batch)`.
+
+    Critical for `FastArkNovaV21FPNet`, which subclasses `FastArkNovaPPONet` (so `hasattr(net, "_encode_state")`
+    is True even though `encoder_version == 21` expects native 3-slab `forward_obs_value`).
+    """
+    if not hasattr(net, "forward_obs_value"):
+        return False
+    if int(getattr(net, "encoder_version", 18)) == 21:
+        return True
+    if "fp16_slab" in batch:
+        return True
+    return not hasattr(net, "_encode_state")
+
+
+def fit_vobs_from_search_shards(
+    net: FastArkNovaPPONet,
+    shard_paths: list[str] | list[Path],
+    device: torch.device,
+    *,
+    epochs: int = 2,
+    minibatch_size: int = 2048,
+    lr: float = 3.0e-4,
+    lr_min: float = 3.0e-5,
+    weight_decay: float = 1.0e-2,
+    inc_aux_coef: float = 0.20,
+    ema_decay: float = 0.95,
+    seed: int = 20351000,
+    use_bf16: bool = False,
+) -> dict[str, Any]:
+    """Pure-MC, zero-leak `V_obs_search` fitter streaming directly from `exit_shards.py` search shards.
+
+    Hard guarantees:
+      - Reads shards with `include_priv=False` (physically zero `priv_*` ever loaded!).
+      - Pure MC (`distill_weight == 0.0`) on realized search outcomes (`z_win_search`, `z_mgn_search`)
+        with exact MR-4 `compute_balanced_mc_weights(...)` across all phases (`pb=0..3` and `pb>=4`).
+      - 100% frozen encoder/policy/V_world (`max_frozen_drift == 0.0` asserted!).
+    """
+    assert_safe_seed(seed, span=1, name="seed")
+    if getattr(net, "obs_value_trunk", None) is None and not hasattr(net, "forward_obs_value"):
+        raise ValueError("Model must have `obs_value_trunk` or `forward_obs_value` before fitting V_obs_search!")
+    for name, p in net.named_parameters():
+        p.requires_grad_(name.startswith(_OBS_PREFIXES))
+    frozen_snap = {
+        n: p.detach().clone() for n, p in net.named_parameters() if not n.startswith(_OBS_PREFIXES)
+    }
+    obs_named = [(n, p) for n, p in net.named_parameters() if n.startswith(_OBS_PREFIXES)]
+    opt_groups: list[dict[str, Any]] = []
+    obs_decay = [p for _, p in obs_named if p.ndim >= 2]
+    obs_nodecay = [p for _, p in obs_named if p.ndim < 2]
+    if obs_decay:
+        opt_groups.append({"params": obs_decay, "weight_decay": float(weight_decay)})
+    if obs_nodecay:
+        opt_groups.append({"params": obs_nodecay, "weight_decay": 0.0})
+    # Standard AdamW (NO fused AdamW for ROCm compatibility)
+    optimizer = torch.optim.AdamW(opt_groups, lr=float(lr), eps=1e-5)
+    ema = ModelEMA(net, decay=float(ema_decay))
+    is_hl = getattr(net, "value_head", "mse") == "hl_gauss"
+    train_inc_obs = bool(
+        getattr(net, "use_inc_aux", False)
+        and getattr(net, "aux_inc_obs", None) is not None
+        and float(inc_aux_coef) > 0.0
+    )
+
+    sampler_tr = SlidingWindowShardSampler(shard_paths, split="train", seed=seed)
+    total_steps = 0
+    loss_v_sum = 0.0
+    loss_m_sum = 0.0
+    try:
+        for ep in range(max(1, int(epochs))):
+            frac = float(ep) / float(max(1, int(epochs)))
+            cur_lr = float(lr_min) + 0.5 * (float(lr) - float(lr_min)) * (1.0 + math.cos(math.pi * frac))
+            for pg in optimizer.param_groups:
+                pg["lr"] = cur_lr
+            for batch, tgts, meta in sampler_tr.iter_sequential(
+                minibatch_size, device=device, include_priv=False, include_options=False
+            ):
+                bsz = int(batch["counts"].shape[0])
+                if bsz < 2:
+                    continue
+                for k in batch.keys():
+                    assert not k.startswith("priv_"), f"PRIV LEAK in V_obs_search batch: {k!r}"
+                td_v = torch.ones((bsz,), dtype=torch.float32, device=device)
+                fw_np = meta.get("frame_word_id", meta.get("frame_kind"))
+                vobs_w, _, _ = compute_balanced_mc_weights(
+                    meta["game_id"],
+                    meta["seat"],
+                    meta["turn_pp"],
+                    td_v,
+                    td_v,
+                    frame_word_ids_np=fw_np,
+                    strict_mc=False,
+                )
+                vobs_den = vobs_w.sum().clamp_min(1.0)
+                ret_win = tgts["z_win_search"].float()
+                ret_mgn = tgts["z_mgn_search"].float()
+
+                use_v21_obs_path = _is_v21_obs_shard_net(net, batch)
+                net.eval()
+                with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and device.type == "cuda")):
+                    if (not use_v21_obs_path) and hasattr(net, "_encode_state"):
+                        _, _, inputs, _, _ = net._encode_state(batch)
+                    else:
+                        inputs = None
+
+                _set_obs_train_mode(net, True)
+                optimizer.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and device.type == "cuda")):
+                    ov_out: dict[str, torch.Tensor] | None = None
+                    if use_v21_obs_path:
+                        from python.ppo.exit_shards import nest_v21_slab_batch
+
+                        nbatch = nest_v21_slab_batch(batch)
+                        assert "priv_slab" not in nbatch and not any(k.startswith("priv_") for k in nbatch), (
+                            "PRIV LEAK in V_obs_search nested batch!"
+                        )
+                        ov_out = net.forward_obs_value(nbatch)
+                        ov_l = ov_out["obs_val_logits"].float()
+                        om_l = ov_out["obs_mgn_logits"].float()
+                        inc_pred = ov_out.get("aux_inc_obs")
+                    else:
+                        assert inputs is not None
+                        o_h = net._run_obs_value_trunk(inputs.detach(), batch=batch)
+                        ov_l = net.obs_val_head(o_h).float()
+                        om_l = net.obs_mgn_head(o_h).float()
+                        inc_pred = net.aux_inc_obs(o_h).float() if (train_inc_obs and net.aux_inc_obs is not None) else None
+
+                    if not is_hl:
+                        if use_v21_obs_path and ov_out is not None and "obs_win" in ov_out:
+                            ov_p = ov_out["obs_win"].float()
+                        else:
+                            ov_p = ov_l.squeeze(-1)
+                            if getattr(net, "vp_skip", None) is not None and hasattr(net, "_vp_lead_tanh"):
+                                ov_p = ov_p + net.vp_skip.detach().clamp_min(0.0) * net._vp_lead_tanh(batch)
+                        om_p = om_l.squeeze(-1)
+                        lv = 0.5 * ((ov_p - ret_win).pow(2) * vobs_w).sum() / vobs_den
+                        lm = 0.5 * ((om_p - ret_mgn * 0.05).pow(2) * vobs_w).sum() / vobs_den
+                    else:
+                        tw = hl_gauss_targets(
+                            ret_win,
+                            num_bins=net.val_bins,
+                            vmin=net.val_min,
+                            vmax=net.val_max,
+                            sigma_ratio=net.val_sigma_ratio,
+                            edges=net.val_edges,
+                        )
+                        tm = hl_gauss_targets(
+                            ret_mgn,
+                            num_bins=net.margin_bins,
+                            vmin=net.margin_min,
+                            vmax=net.margin_max,
+                            sigma_ratio=net.margin_sigma_ratio,
+                            edges=net.mgn_edges,
+                        )
+                        lv = (-(tw * F.log_softmax(ov_l, dim=-1)).sum(dim=-1) * vobs_w).sum() / vobs_den
+                        lm = (-(tm * F.log_softmax(om_l, dim=-1)).sum(dim=-1) * vobs_w).sum() / vobs_den
+                    loss = lv + 0.5 * lm
+                    if train_inc_obs and inc_pred is not None and "inc_aux_12" in tgts and "inc_aux_valid" in tgts:
+                        iv = tgts["inc_aux_valid"].float() * vobs_w
+                        iv_den = iv.sum().clamp_min(1.0)
+                        l_inc = (
+                            F.smooth_l1_loss(inc_pred.float(), tgts["inc_aux_12"].float(), reduction="none").mean(dim=-1)
+                            * iv
+                        ).sum() / iv_den
+                        loss = loss + float(inc_aux_coef) * l_inc
+
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_([p for _, p in obs_named], 1.0)
+                optimizer.step()
+                ema.update(net)
+                total_steps += 1
+                loss_v_sum += float(lv.item())
+                loss_m_sum += float(lm.item())
+    finally:
+        sampler_tr.close()
+
+    max_frozen_drift = 0.0
+    for n, snap in frozen_snap.items():
+        cur = dict(net.named_parameters())[n].detach()
+        max_frozen_drift = max(max_frozen_drift, float((cur - snap).abs().max().item()))
+    assert max_frozen_drift == 0.0, f"FROZEN DRIFT DETECTED in V_obs_search: {max_frozen_drift}"
+    return {
+        "steps": total_steps,
+        "loss_v": loss_v_sum / max(1, total_steps),
+        "loss_m": loss_m_sum / max(1, total_steps),
+        "max_frozen_drift": max_frozen_drift,
+        "v_obs_priv_leak": 0.0,
+        "ema": ema,
+    }
 
 
 def _build_vobs_model(
@@ -273,14 +517,29 @@ def _set_obs_train_mode(net: FastArkNovaPPONet, training: bool) -> None:
     """Keep frozen encoder/policy/V_world strictly in `.eval()`; toggle ONLY `obs_*` / `aux_inc_obs` heads!"""
     net.eval()
     if training:
-        assert net.obs_value_trunk is not None and net.obs_val_head is not None and net.obs_mgn_head is not None
-        net.obs_value_trunk.train()
-        if getattr(net, "obs_val_v20_side", None) is not None:
-            net.obs_val_v20_side.train()
-        net.obs_val_head.train()
-        net.obs_mgn_head.train()
-        if getattr(net, "aux_inc_obs", None) is not None:
-            net.aux_inc_obs.train()
+        if getattr(net, "obs_value_trunk", None) is not None:
+            assert net.obs_val_head is not None and net.obs_mgn_head is not None
+            net.obs_value_trunk.train()
+            if getattr(net, "obs_val_v20_side", None) is not None:
+                net.obs_val_v20_side.train()
+            net.obs_val_head.train()
+            net.obs_mgn_head.train()
+            if getattr(net, "aux_inc_obs", None) is not None:
+                net.aux_inc_obs.train()
+        else:
+            for attr in (
+                "obs_phase_proj",
+                "obs_in",
+                "obs_blocks",
+                "obs_out",
+                "obs_win_head",
+                "obs_mgn_head",
+                "aux_inc_obs",
+                "obs_belief_final_head",
+            ):
+                mod = getattr(net, attr, None)
+                if mod is not None:
+                    mod.train()
 
 
 @torch.no_grad()
@@ -483,6 +742,8 @@ def main() -> None:
     ap.add_argument("--asym-exclude-tier-s", action="store_true", default=False, help="Keep map0/plana 100%% mirror when asym_selfplay_prob > 0")
     ap.add_argument("--inc-aux-coef", type=float, default=0.20, help="Joint SmoothL1 weight for detached aux_inc_obs distillation+MC when checkpoint has use_inc_aux=True")
     ap.add_argument("--stagger-rounds", type=int, default=0, help="RT-62: default 0 with horizon>=800 avoids early-game starvation (optional stagger only for short horizons)")
+    ap.add_argument("--search-shards", type=str, default="", help="Optional CSV/dir of exit_shards.py UnifiedSearchSample shards to fit pure-MC V_obs_search")
+    ap.add_argument("--search-epochs", type=int, default=3, help="Epochs over --search-shards when fitting V_obs_search")
     ap.add_argument("--out-json", type=str, default="", help="Optional JSON calibration & gate summary output path")
     args = ap.parse_args()
 
@@ -508,6 +769,35 @@ def main() -> None:
             args.ckpt, device, use_ema=(not args.no_ema), val_dropout=args.val_dropout
         )
         assert net.value_head in ("mse", "hl_gauss"), f"Unsupported value_head={net.value_head!r}"
+        if args.search_shards.strip():
+            shard_list = [s.strip() for s in args.search_shards.split(",") if s.strip()]
+            res = fit_vobs_from_search_shards(
+                net,
+                shard_list,
+                device,
+                epochs=args.search_epochs,
+                minibatch_size=args.minibatch_size,
+                lr=args.lr,
+                lr_min=args.lr_min,
+                weight_decay=args.weight_decay,
+                inc_aux_coef=args.inc_aux_coef,
+                ema_decay=args.ema_decay,
+                seed=args.seed,
+                use_bf16=use_bf16,
+            )
+            out_meta = dict(meta)
+            out_meta["vobs_fitted"] = True
+            out_meta["vobs_mode"] = "search"
+            out_meta["vobs_src_ckpt"] = str(args.ckpt)
+            out_meta["vobs_frozen_drift"] = res["max_frozen_drift"]
+            out_meta["vobs_priv_leak"] = res["v_obs_priv_leak"]
+            save_ppo_checkpoint(args.out, res["ema"].ema, ema=res["ema"], optimizer=None, meta=out_meta)
+            if args.out_json.strip():
+                Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.out_json).write_text(
+                    json.dumps({k: v for k, v in res.items() if k != "ema"}, indent=2), encoding="utf-8"
+                )
+            return
         is_hl = net.value_head == "hl_gauss"
         map_pool = parse_map_pool_arg(args.map_pool)
         map_weights: list[float] | None = None
@@ -687,6 +977,15 @@ def main() -> None:
                 else torch.zeros_like(td_v_all)
             )
             mc_cov = float((td_v_all * mc_v_all).sum().item()) / max(1.0, float(td_v_all.sum().item()))
+            assert_no_rgsc_fragments_for_vobs(
+                is_rgsc_restart_np=(
+                    rollout_buf.is_rgsc_restart_cpu[:n_tot]
+                    if hasattr(rollout_buf, "is_rgsc_restart_cpu")
+                    else None
+                ),
+                rgsc_stats=collector.rgsc_stats() if hasattr(collector, "rgsc_stats") else None,
+                caller="fit_vobs.main",
+            )
             vobs_w_all, prev_open_eps, _mc_diag = compute_balanced_mc_weights(
                 rollout_buf.episode_id_cpu[:n_tot],
                 rollout_buf.actor_cpu[:n_tot],
@@ -695,6 +994,12 @@ def main() -> None:
                 mc_v_all,
                 slot_ids_np=rollout_buf.slot_id_cpu[:n_tot],
                 is_turn_np=rollout_buf.is_turn_cpu[:n_tot],
+                frame_word_ids_np=rollout_buf.context[:n_tot, 0].detach().cpu().numpy(),
+                is_rgsc_restart_np=(
+                    rollout_buf.is_rgsc_restart_cpu[:n_tot]
+                    if hasattr(rollout_buf, "is_rgsc_restart_cpu")
+                    else None
+                ),
                 strict_mc=strict_mc,
                 prev_open_ep_ids=prev_open_eps,
             )

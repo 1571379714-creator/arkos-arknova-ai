@@ -704,8 +704,8 @@ fn building_animal_cap(b: &Building) -> u8 {
     match b.kind {
         BuildingKind::Enclosure => b.capacity(),
         BuildingKind::PettingZoo => b.size,
-        // Marine Worlds exact rule (`animals.rs:205`): Reptile House capacity is 7!
-        BuildingKind::ReptileHouse => 7,
+        // Official rules & Marine Worlds exact rule (`animals.rs`): Reptile House capacity is 5 (`b.size`)!
+        BuildingKind::ReptileHouse => b.size,
         BuildingKind::Aviary => b.size,
         BuildingKind::SmallAquarium => 2,
         BuildingKind::LargeAquarium => 5,
@@ -946,7 +946,7 @@ pub fn encode_v20_global(state: &GameState, _data: &GameData, out: &mut [f32]) {
         out[4 + i] = (opp.workers_out[i] as f32) / 2.0;
     }
 
-    // [8..20]: Special-enclosure (used/cap, rem/cap) for PettingZoo(3), ReptileHouse(7), Aviary(5)
+    // [8..20]: Special-enclosure (used/cap, rem/cap) for PettingZoo(3), ReptileHouse(5), Aviary(5)
     let write_special = |pl: &Player, dst: &mut [f32]| {
         for b in &pl.zoo.buildings {
             if b.cells == 0 {
@@ -954,7 +954,7 @@ pub fn encode_v20_global(state: &GameState, _data: &GameData, out: &mut [f32]) {
             }
             let (slot, cap) = match b.kind {
                 BuildingKind::PettingZoo => (0usize, 3.0f32),
-                BuildingKind::ReptileHouse => (2usize, 7.0f32),
+                BuildingKind::ReptileHouse => (2usize, 5.0f32),
                 BuildingKind::Aviary => (4usize, 5.0f32),
                 _ => continue,
             };

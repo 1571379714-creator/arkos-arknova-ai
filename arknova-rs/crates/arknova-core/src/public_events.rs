@@ -142,6 +142,36 @@ pub fn is_active() -> bool {
     SINK_ACTIVE.with(Cell::get) && SINK_PAUSED.with(Cell::get) == 0
 }
 
+impl PublicEvent {
+    /// Returns `true` iff this event reveals or shuffles hidden-zone information that
+    /// invalidates determinized intra-turn MCTS subtrees (`CB-4`).
+    #[inline]
+    pub fn is_hidden_reveal(&self) -> bool {
+        matches!(
+            self,
+            PublicEvent::DeckPopped
+                | PublicEvent::DeckReshuffled
+                | PublicEvent::SearchDeckMisses { .. }
+                | PublicEvent::RevealAllHand { .. }
+                | PublicEvent::PouchRelease { .. }
+                | PublicEvent::PilferTransfer { .. }
+                | PublicEvent::FinalDiscardToBottom { .. }
+                | PublicEvent::FinalDiscardToPile { .. }
+                | PublicEvent::FinalDeckPopped
+                | PublicEvent::FinalDeckReshuffled
+        )
+    }
+}
+
+/// Increment `state.hidden_reveal_epoch` on any hidden-info-revealing transition
+/// (`CB-4`), strictly ignoring venom lookahead probes (`state.probing_venom == true`).
+#[inline]
+pub fn mark_hidden_reveal(state: &mut crate::state::GameState) {
+    if !state.probing_venom {
+        state.hidden_reveal_epoch = state.hidden_reveal_epoch.wrapping_add(1);
+    }
+}
+
 /// Zero-cost conditional event emission. The closure `f` is never evaluated unless capture is active
 /// and `!probing_venom`.
 #[inline]

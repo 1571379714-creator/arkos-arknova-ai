@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 import copy
 import gc
 import inspect
@@ -59,7 +60,19 @@ if _PY_EXT_DIR.is_dir():
 import arknova_rs
 from arknova.rl import encode
 from python.gpu_lock import gpu_heavy_lock
-from python.ppo.buffers import GpuRolloutBuffer, GpuStagingBuffer, PinnedStagingBuffer, StratifiedPFSPLeague
+from python.ppo.buffers import (
+    GpuRolloutBuffer,
+    GpuStagingBuffer,
+    PinnedStagingBuffer,
+    StratifiedPFSPLeague,
+    V21GpuRolloutBuffer,
+    slice_v21_slab_to_legacy_batch,
+)
+from python.ppo.search_rgsc_seeder import (
+    SearchRgscSeedPool,
+    assert_valid_combined_rgsc_probs,
+    assert_valid_search_rgsc_prob,
+)
 from python.ppo.eval_ladder import eval_rust_h2h, eval_vs_rung, format_eval_line
 from python.ppo.cuda_graph_rollout import CudaGraphRolloutRunner
 from python.ppo.gae import apply_delayed_terminals, apply_opp_break_events, compute_turn_gae
@@ -67,6 +80,7 @@ from python.ppo.model_ppo import (
     FastArkNovaPPONet,
     INC_AUX_DIM,
     ModelEMA,
+    V20_SIDE_HIDDEN,
     V20_SIDE_PREFIXES,
     align_pack_len,
     apply_upg_explore_mask_to_logp,
@@ -205,7 +219,8 @@ def compute_clutch_turn_weights(
     alpha_lo = torch.where(d_min < 0.0, (1.0 - float(w_min)) / (-d_min).clamp_min(1e-12), one)
     alpha_hi = torch.where(d_max > 0.0, (float(w_max) - 1.0) / d_max.clamp_min(1e-12), one)
     alpha = torch.minimum(one, torch.minimum(alpha_lo, alpha_hi)).clamp(0.0, 1.0)
-    return 1.0 + alpha * delta
+    w = 1.0 + alpha * delta
+    return torch.where((raw.max() - raw.min()) <= 1e-6, torch.ones_like(raw), w)
 
 
 def compute_hl_critic_warmup_schedule(
@@ -908,6 +923,22 @@ def _apply_opp_turn_events(
     return patched, ignored
 
 
+def _default_search_rgsc_watermark(pool_len: int, buf_cap_per_pool: int) -> int:
+    """Compute per-pool low-watermark for Search-RGSC auto-refill.
+
+    Targets `max(512, pool_len // 4)` (e.g. `512` for a 2,000-seed pool with 4,096/pool Rust
+    capacity -> `512 + 2,000 = 2,512 <= 4,096`, zero drops), clamped to
+    `<= min(pool_len // 2, buf_cap_per_pool // 2)` so small pools or custom caps maintain
+    >= 50% hysteresis without thrashing every update.
+    """
+    n = int(pool_len)
+    if n <= 1:
+        return 1
+    target = max(512, n // 4)
+    cap_upper = max(1, min(n // 2, max(1, int(buf_cap_per_pool)) // 2))
+    return max(1, min(target, cap_upper))
+
+
 class PipelinedPpoCollector:
     """2x double-buffered pure-Rust `PpoVecEnv` rollout collector with 100% CPU/GPU overlap."""
 
@@ -937,6 +968,10 @@ class PipelinedPpoCollector:
         rgsc_max_turn: int = 30,
         rgsc_max_buf: int = 16384,
         rgsc_selfplay_only: bool = True,
+        search_rgsc_prob: float = 0.0,
+        search_rgsc_min_turn: int = 10,
+        search_rgsc_max_turn: int = 28,
+        search_rgsc_max_buf: int = 8192,
         collect_history: bool = False,
         enc_v20: bool = False,
     ):
@@ -961,9 +996,18 @@ class PipelinedPpoCollector:
         self.rgsc_max_turn = int(rgsc_max_turn)
         self.rgsc_max_buf = max(1, int(rgsc_max_buf))
         self.rgsc_selfplay_only = bool(rgsc_selfplay_only)
+        self.search_rgsc_prob = assert_valid_search_rgsc_prob(float(search_rgsc_prob))
+        self.search_rgsc_min_turn = int(search_rgsc_min_turn)
+        self.search_rgsc_max_turn = int(search_rgsc_max_turn)
+        self.search_rgsc_max_buf = max(1, int(search_rgsc_max_buf))
         self.collect_history = bool(collect_history)
         self.enc_v20 = bool(enc_v20)
         rgsc_buf_per_pool = max(1, self.rgsc_max_buf // max(1, self.num_pools))
+        search_rgsc_buf_per_pool = max(1, self.search_rgsc_max_buf // max(1, self.num_pools))
+        self._search_rgsc_buf_per_pool: int = int(search_rgsc_buf_per_pool)
+        self.search_rgsc_refills: int = 0
+        self._search_rgsc_pool_refills: list[int] = [0] * self.num_pools
+        self.search_rgsc_refill_pushed: int = 0
         use_v18 = (self.encoder_version >= 18) or self.enc_v20
         init_frac = self.pool_fraction if init_pool_active else 0.0
         self._pool_fracs = self._compute_pool_fracs(init_frac)
@@ -997,22 +1041,33 @@ class PipelinedPpoCollector:
             )
             hist_kw = dict(collect_history=self.collect_history)
             v20_kw = dict(rgsc_selfplay_only=self.rgsc_selfplay_only, enc_v20=self.enc_v20)
+            srgsc_kw = dict(
+                search_rgsc_prob=self.search_rgsc_prob,
+                search_rgsc_min_turn=self.search_rgsc_min_turn,
+                search_rgsc_max_turn=self.search_rgsc_max_turn,
+                search_rgsc_max_buf=search_rgsc_buf_per_pool,
+            )
             try:
-                return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw, **hist_kw, **v20_kw)
+                return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw, **hist_kw, **v20_kw, **srgsc_kw)
             except TypeError:
-                if self.enc_v20:
+                if self.search_rgsc_prob > 0.0:
                     raise
                 try:
-                    return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw, **hist_kw)
+                    return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw, **hist_kw, **v20_kw)
                 except TypeError:
-                    if self.collect_history:
+                    if self.enc_v20:
                         raise
                     try:
-                        return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw)
+                        return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw, **hist_kw)
                     except TypeError:
-                        if self.rgsc_restart_prob > 0.0:
+                        if self.collect_history:
                             raise
-                        return arknova_rs.PpoVecEnv(**base_kw)
+                        try:
+                            return arknova_rs.PpoVecEnv(**base_kw, **rgsc_kw)
+                        except TypeError:
+                            if self.rgsc_restart_prob > 0.0:
+                                raise
+                            return arknova_rs.PpoVecEnv(**base_kw)
 
         self.pools = [_make_pool(p) for p in range(self.num_pools)]
         self._has_rgsc = bool(self.pools and hasattr(self.pools[0], "record_v_world") and hasattr(self.pools[0], "rgsc_stats"))
@@ -1683,6 +1738,11 @@ class PipelinedPpoCollector:
                     is_turn_np=np.asarray(meta["is_turn"], dtype=np.uint8),
                     crossed_opp_np=np.asarray(meta["crossed_opp_turn"], dtype=np.uint8),
                     turn_number_np=np.asarray(meta["turn_number"], dtype=np.int16),
+                    is_rgsc_restart_np=(
+                        np.asarray(meta["is_rgsc_restart"], dtype=np.uint8)
+                        if "is_rgsc_restart" in meta
+                        else None
+                    ),
                 )
             else:
                 act_l_np = np.empty((0,), dtype=np.int32)
@@ -2075,6 +2135,98 @@ class PipelinedPpoCollector:
             for pool in self.pools:
                 pool.set_rgsc_restart_prob(self.rgsc_restart_prob)
 
+    def set_search_rgsc_prob(self, prob: float) -> None:
+        self.search_rgsc_prob = assert_valid_search_rgsc_prob(float(prob))
+        for pool in self.pools:
+            if hasattr(pool, "set_search_rgsc_prob"):
+                pool.set_search_rgsc_prob(self.search_rgsc_prob)
+            elif self.search_rgsc_prob > 0.0:
+                raise RuntimeError("PpoVecEnv does not expose set_search_rgsc_prob() in this .so build!")
+
+    def inject_search_rgsc_pool(
+        self,
+        seed_pool: SearchRgscSeedPool,
+        *,
+        prob: float | None = None,
+        max_seeds: int | None = None,
+        base_seed: int | None = None,
+    ) -> int:
+        eff_prob = self.search_rgsc_prob if prob is None else assert_valid_search_rgsc_prob(float(prob))
+        self.search_rgsc_prob = eff_prob
+        cap_pp = max(1, int(self._search_rgsc_buf_per_pool))
+        per_pool_max = (
+            min(cap_pp, max(1, int(max_seeds) // max(1, self.num_pools)))
+            if max_seeds is not None
+            else min(len(seed_pool), cap_pp)
+        )
+        pushed = 0
+        for p_idx, pool in enumerate(self.pools):
+            shuf = (
+                ((int(base_seed) + p_idx * 1009) & 0x7FFF_FFFF_FFFF_FFFF)
+                if base_seed is not None
+                else None
+            )
+            pushed += int(
+                seed_pool.inject_into_ppo_env(
+                    pool,
+                    prob=eff_prob,
+                    max_seeds=per_pool_max,
+                    shuffle_seed=shuf,
+                )
+            )
+        return pushed
+
+    def refill_search_rgsc_if_low(
+        self,
+        seed_pool: SearchRgscSeedPool | None,
+        *,
+        prob: float | None = None,
+        watermark: int | None = None,
+        base_seed: int = 0,
+    ) -> tuple[int, int]:
+        """Per-pool low-watermark auto-refill preventing TTL=1 Search-RGSC buffer starvation.
+
+        Strictly gated on `eff_prob > 0.0` and non-empty `seed_pool` (`0.00e+00` zero-touch no-op
+        whenever `search_rgsc_prob == 0.0` or `seed_pool is None`).
+        """
+        eff_prob = self.search_rgsc_prob if prob is None else assert_valid_search_rgsc_prob(float(prob))
+        if seed_pool is None or eff_prob <= 0.0 or len(seed_pool) == 0 or not self._has_rgsc:
+            return 0, 0
+        pool_n = len(seed_pool)
+        cap_pp = max(1, int(self._search_rgsc_buf_per_pool))
+        if watermark is None:
+            eff_wm = _default_search_rgsc_watermark(pool_n, cap_pp)
+        else:
+            eff_wm = max(1, min(int(watermark), pool_n, cap_pp))
+        per_pool_max = min(pool_n, cap_pp)
+        refills_now = 0
+        pushed_now = 0
+        for p_idx, pool in enumerate(self.pools):
+            st = pool.rgsc_stats()
+            cur_len = int(st.get("search_rgsc_buf_len", 0))
+            if cur_len < eff_wm:
+                refill_idx = self._search_rgsc_pool_refills[p_idx] + 1
+                refill_seed = (int(base_seed) + p_idx * 1009 + refill_idx * 10007) & 0x7FFF_FFFF_FFFF_FFFF
+                n_p = int(
+                    seed_pool.inject_into_ppo_env(
+                        pool,
+                        prob=eff_prob,
+                        max_seeds=per_pool_max,
+                        shuffle_seed=refill_seed,
+                    )
+                )
+                if n_p <= 0:
+                    raise RuntimeError(
+                        f"Search-RGSC auto-refill pushed 0 seeds into pool {p_idx} "
+                        f"(cur_len={cur_len}, watermark={eff_wm}, pool_n={pool_n})!"
+                    )
+                self._search_rgsc_pool_refills[p_idx] = refill_idx
+                self.search_rgsc_refills += 1
+                self.search_rgsc_refill_pushed += n_p
+                refills_now += 1
+                pushed_now += n_p
+        return refills_now, pushed_now
+
     def rgsc_stats(self) -> dict[str, Any]:
         if not self._has_rgsc:
             return {
@@ -2091,8 +2243,14 @@ class PipelinedPpoCollector:
                 "turn0_t10_games": 0,
                 "turn0_t10_appeal_mean": 0.0,
                 "turn0_t10_cons_mean": 0.0,
+                "search_rgsc_prob": float(self.search_rgsc_prob),
+                "search_rgsc_buf_len": 0,
+                "search_rgsc_pushed": 0,
+                "search_rgsc_restarts": 0,
+                "search_rgsc_refills": int(self.search_rgsc_refills),
             }
         prb_len = pushed = popped = det_skipped = restarts = turn0_resets = t10_games = 0
+        srgsc_buf_len = srgsc_pushed = srgsc_restarts = 0
         rst_turn_num = 0.0
         prio_num = 0.0
         t10_ap_num = 0.0
@@ -2113,8 +2271,11 @@ class PipelinedPpoCollector:
             t10_games += tg
             t10_ap_num += float(st.get("turn0_t10_appeal_mean", 0.0)) * float(tg)
             t10_co_num += float(st.get("turn0_t10_cons_mean", 0.0)) * float(tg)
+            srgsc_buf_len += int(st.get("search_rgsc_buf_len", 0))
+            srgsc_pushed += int(st.get("search_rgsc_pushed", 0))
+            srgsc_restarts += int(st.get("search_rgsc_restarts", 0))
         return {
-            "enabled": bool(self.rgsc_restart_prob > 0.0),
+            "enabled": bool(self.rgsc_restart_prob > 0.0 or self.search_rgsc_prob > 0.0),
             "restart_prob": float(self.rgsc_restart_prob),
             "prb_len": prb_len,
             "pushed": pushed,
@@ -2127,6 +2288,11 @@ class PipelinedPpoCollector:
             "turn0_t10_games": t10_games,
             "turn0_t10_appeal_mean": (t10_ap_num / float(t10_games)) if t10_games > 0 else 0.0,
             "turn0_t10_cons_mean": (t10_co_num / float(t10_games)) if t10_games > 0 else 0.0,
+            "search_rgsc_prob": float(self.search_rgsc_prob),
+            "search_rgsc_buf_len": srgsc_buf_len,
+            "search_rgsc_pushed": srgsc_pushed,
+            "search_rgsc_restarts": srgsc_restarts,
+            "search_rgsc_refills": int(self.search_rgsc_refills),
         }
 
 
@@ -3078,6 +3244,3265 @@ def ppo_update(
     }
 
 
+# ============================================================================
+# Arkos 2.2-ES (`--arch arkos22_es`, Native `enc_v21` 3-Slab) PPO Trainer
+# ============================================================================
+
+ARKOS22_ARCH_PRESETS: dict[str, dict[str, int]] = {
+    "base": {
+        "hex_layers": 2,
+        "pol_blocks": 3,
+        "pol_hidden": 1024,
+        "pol_inner": 768,
+        "val_hidden": 640,
+        "val_inner": 480,
+        "obs_hidden": 640,
+        "obs_inner": 480,
+    },
+    "wide_trunk": {
+        "hex_layers": 2,
+        "pol_blocks": 4,
+        "pol_hidden": 1280,
+        "pol_inner": 960,
+        "val_hidden": 768,
+        "val_inner": 576,
+        "obs_hidden": 768,
+        "obs_inner": 576,
+    },
+    "deep_hex": {
+        "hex_layers": 3,
+        "pol_blocks": 4,
+        "pol_hidden": 1280,
+        "pol_inner": 960,
+        "val_hidden": 768,
+        "val_inner": 576,
+        "obs_hidden": 768,
+        "obs_inner": 576,
+    },
+}
+
+# Exact Arkos 2.2-ES parameter ownership splits:
+# - RL critic & shared privileged value trunk (active during Critic-Only Warmup + PPO)
+# - Search-calibrated V_search & isolated V_obs heads (strictly frozen during on-policy PPO!)
+ARKOS22_VAL_RL_ONLY_PREFIXES: tuple[str, ...] = (
+    "val_in",
+    "val_shared_blocks",
+    "v_rl_",
+    "priv_",
+    "aux_inc_world",
+    "aux_binary",
+)
+ARKOS22_FROZEN_IN_PPO_PREFIXES: tuple[str, ...] = (
+    "v_search_",
+    "obs_",
+    "aux_inc_obs",
+)
+
+
+def _is_arkos22_val_rl_param(name: str) -> bool:
+    return name.startswith(ARKOS22_VAL_RL_ONLY_PREFIXES)
+
+
+def _is_arkos22_frozen_ppo_param(name: str) -> bool:
+    return name.startswith(ARKOS22_FROZEN_IN_PPO_PREFIXES)
+
+
+def _is_v21_fp_model(model: Any) -> bool:
+    return str(getattr(model, "arch_name", "")) == "v21_fp" or (
+        hasattr(model, "v21_fp_cfg") and int(getattr(model, "encoder_version", 18)) == 21
+    )
+
+
+def _is_v21_val_rl_param(model: Any, name: str) -> bool:
+    if _is_v21_fp_model(model):
+        from python.ppo.model_v21_fp import is_v21_fp_val_rl_param
+
+        return is_v21_fp_val_rl_param(name)
+    return _is_arkos22_val_rl_param(name)
+
+
+def _is_v21_frozen_ppo_param(model: Any, name: str) -> bool:
+    if _is_v21_fp_model(model):
+        from python.ppo.model_v21_fp import is_v21_fp_frozen_ppo_param
+
+        return is_v21_fp_frozen_ppo_param(name)
+    return _is_arkos22_frozen_ppo_param(name)
+
+
+def _get_v21_val_enc_grad_scale(model: Any) -> float:
+    cfg = getattr(model, "cfg", None)
+    if isinstance(cfg, dict):
+        return float(getattr(model, "val_enc_grad_scale", cfg.get("val_enc_grad_scale", 0.50)))
+    return float(getattr(cfg, "val_enc_grad_scale", 0.08))
+
+
+def _set_v21_val_enc_grad_scale(model: Any, value: float) -> None:
+    v = float(value)
+    cfg = getattr(model, "cfg", None)
+    if isinstance(cfg, dict):
+        model.val_enc_grad_scale = v
+        cfg["val_enc_grad_scale"] = v
+        base_cfg = getattr(model, "base_ppo_cfg", None)
+        if isinstance(base_cfg, dict):
+            base_cfg["val_enc_grad_scale"] = v
+    elif cfg is not None:
+        cfg.val_enc_grad_scale = v
+
+
+def _get_v21_arch_name(model: Any) -> str:
+    return "v21_fp" if _is_v21_fp_model(model) else "arkos22_es"
+
+
+def _get_v21_arch_preset(model: Any) -> str:
+    if _is_v21_fp_model(model):
+        return str(getattr(model, "arch_preset", f"v21_fp_eb{int(getattr(model, 'extra_pol_blocks', 0))}"))
+    return _infer_arkos22_preset_name(model.cfg)
+
+
+def _get_v21_vrl_head_type(model: Any) -> str:
+    if _is_v21_fp_model(model):
+        return str(getattr(model, "vrl_head_type", "mse"))
+    return str(getattr(model.cfg, "vrl_head_type", "hl_gauss"))
+
+
+def _infer_arkos22_preset_name(cfg: Any) -> str:
+    cfg_d = cfg.to_dict() if hasattr(cfg, "to_dict") else dict(cfg)
+    for preset_name, dims in ARKOS22_ARCH_PRESETS.items():
+        if all(int(cfg_d.get(k, -1)) == int(v) for k, v in dims.items()):
+            return preset_name
+    return "custom"
+
+
+def build_arkos22_es_model(
+    preset: str = "wide_trunk",
+    *,
+    val_enc_grad_scale: float = 0.08,
+    strict_v21_inputs: bool = True,
+    vrl_head_type: str = "hl_gauss",
+) -> Any:
+    """Build native `Arkos22ESNet` from preset (`base` / `wide_trunk` / `deep_hex`)."""
+    from python.ppo import model_arkos22 as m22
+
+    p_key = str(preset).strip().lower()
+    if p_key not in ARKOS22_ARCH_PRESETS:
+        raise ValueError(f"Unknown Arkos 2.2 preset={preset!r}; expected one of {tuple(ARKOS22_ARCH_PRESETS)}")
+    vrl_ht = str(vrl_head_type).strip().lower()
+    if vrl_ht not in ("hl_gauss", "mse"):
+        raise ValueError(f"Unknown Arkos 2.2 vrl_head_type={vrl_head_type!r}; expected 'hl_gauss' or 'mse'")
+    if hasattr(m22, "arkos22_config_from_preset"):
+        cfg = m22.arkos22_config_from_preset(
+            p_key,
+            val_enc_grad_scale=float(val_enc_grad_scale),
+            strict_v21_inputs=bool(strict_v21_inputs),
+            vrl_head_type=vrl_ht,
+        )
+    elif hasattr(m22.Arkos22Config, "from_preset"):
+        cfg = m22.Arkos22Config.from_preset(
+            p_key,
+            val_enc_grad_scale=float(val_enc_grad_scale),
+            strict_v21_inputs=bool(strict_v21_inputs),
+            vrl_head_type=vrl_ht,
+        )
+    else:
+        cfg = m22.Arkos22Config(
+            **ARKOS22_ARCH_PRESETS[p_key],
+            val_enc_grad_scale=float(val_enc_grad_scale),
+            strict_v21_inputs=bool(strict_v21_inputs),
+            vrl_head_type=vrl_ht,
+        )
+    return m22.Arkos22ESNet(cfg)
+
+
+_ARKOS22_VRL_HEAD_PREFIXES: tuple[str, ...] = ("v_rl_win_head.", "v_rl_mgn_head.")
+
+
+def load_arkos22_init_from_ckpt(
+    path: str | Path,
+    device: torch.device,
+    *,
+    target_vrl_head_type: str = "hl_gauss",
+    val_enc_grad_scale: float = 0.08,
+    use_ema: bool = True,
+) -> tuple[Any, dict[str, Any], list[str]]:
+    """Load an `Arkos22ESNet` `--init-from` checkpoint with strict fail-closed `v_rl` head migration.
+
+    - If source `vrl_head_type == target_vrl_head_type`: exact `strict=True` load (0.00e+00 change).
+    - If migrating (`hl_gauss <-> mse`): strictly skips ONLY `v_rl_win_head.*` / `v_rl_mgn_head.*`
+      so the target `v_rl` head starts cleanly small-initialized, while asserting 100% exact key
+      & shape parity on EVERY other encoder/policy/aux/obs/v_search/critic-trunk tensor!
+    """
+    from python.ppo import model_arkos22 as m22
+
+    tgt_ht = str(target_vrl_head_type).strip().lower()
+    if tgt_ht not in ("hl_gauss", "mse"):
+        raise ValueError(f"Unsupported target_vrl_head_type={target_vrl_head_type!r}; expected 'hl_gauss' or 'mse'")
+
+    src_model, init_meta = load_arkos22_train_ckpt(path, torch.device("cpu"), use_ema=use_ema)
+    src_ht = str(getattr(src_model.cfg, "vrl_head_type", "hl_gauss")).strip().lower()
+    if src_ht == tgt_ht:
+        src_model.cfg.val_enc_grad_scale = float(val_enc_grad_scale)
+        return src_model.to(device), init_meta, []
+
+    cfg_d = src_model.cfg.to_dict()
+    cfg_d["vrl_head_type"] = tgt_ht
+    cfg_d["val_enc_grad_scale"] = float(val_enc_grad_scale)
+    cfg_d["strict_v21_inputs"] = True
+    dst_model = m22.Arkos22ESNet(m22.Arkos22Config.from_dict(cfg_d))
+
+    src_sd = src_model.state_dict()
+    dst_sd = dst_model.state_dict()
+    expected_skip = sorted(k for k in dst_sd.keys() if k.startswith(_ARKOS22_VRL_HEAD_PREFIXES))
+    if not expected_skip:
+        raise RuntimeError("Arkos22ESNet v_rl head migration found no v_rl_{win,mgn}_head.* keys to re-init!")
+
+    filtered_sd: dict[str, torch.Tensor] = {}
+    for k, v in src_sd.items():
+        if k.startswith(_ARKOS22_VRL_HEAD_PREFIXES):
+            continue
+        if k not in dst_sd:
+            raise ValueError(f"Strict Arkos22 v_rl migration failed: unexpected non-v_rl key {k!r} in {path}")
+        if tuple(v.shape) != tuple(dst_sd[k].shape):
+            raise ValueError(
+                f"Strict Arkos22 v_rl migration failed: shape mismatch on non-v_rl key {k!r}: "
+                f"src={tuple(v.shape)} vs dst={tuple(dst_sd[k].shape)}"
+            )
+        filtered_sd[k] = v
+
+    missing, unexpected = dst_model.load_state_dict(filtered_sd, strict=False)
+    if sorted(missing) != expected_skip or len(unexpected) != 0:
+        raise ValueError(
+            f"Strict Arkos22 v_rl migration key audit failed: missing={sorted(missing)}, "
+            f"expected_skip={expected_skip}, unexpected={unexpected}"
+        )
+    return dst_model.to(device), init_meta, expected_skip
+
+
+def save_arkos22_train_ckpt(
+    path: str | Path,
+    model: Any,
+    *,
+    ema: ModelEMA | None = None,
+    optimizer: torch.optim.Optimizer | None = None,
+    meta: dict[str, Any] | None = None,
+) -> None:
+    """Save canonical `Arkos22ESNet` or `FastArkNovaV21FPNet` checkpoint."""
+    from python.ppo import model_arkos22 as m22
+
+    out_p = Path(path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    extra_meta = dict(meta or {})
+    if _is_v21_fp_model(model):
+        from python.ppo.model_v21_fp import save_v21_fp_checkpoint
+
+        extra_meta.setdefault("arch_preset", _get_v21_arch_preset(model))
+        if ema is not None and hasattr(ema, "slice_updates"):
+            extra_meta["ema_slice_updates"] = int(getattr(ema, "slice_updates", 0))
+        save_v21_fp_checkpoint(
+            out_p,
+            model,
+            ema_model=ema,
+            optimizer=optimizer,
+            extra=extra_meta,
+        )
+        return
+    preset_lbl = extra_meta.setdefault("arch_preset", _infer_arkos22_preset_name(model.cfg))
+    if hasattr(m22, "save_arkos22_checkpoint"):
+        m22.save_arkos22_checkpoint(
+            out_p,
+            model,
+            ema_model=ema,
+            optimizer=optimizer,
+            extra=extra_meta,
+        )
+        return
+    payload: dict[str, Any] = {
+        "arch": "arkos22_es",
+        "arch_preset": str(preset_lbl),
+        "encoder_version": int(getattr(model, "encoder_version", 21)),
+        "strict_v21_inputs": bool(getattr(model, "strict_v21_inputs", True)),
+        "cfg": model.cfg.to_dict(),
+        "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+        "meta": extra_meta,
+    }
+    if ema is not None:
+        ema_mod = ema.ema if hasattr(ema, "ema") else ema
+        payload["ema"] = {k: v.detach().cpu() for k, v in ema_mod.state_dict().items()}
+        payload["ema_updates"] = int(getattr(ema, "updates", 0))
+    if optimizer is not None:
+        payload["optimizer"] = optimizer.state_dict()
+    tmp_p = out_p.with_suffix(out_p.suffix + ".tmp")
+    torch.save(payload, tmp_p)
+    tmp_p.replace(out_p)
+
+
+def load_arkos22_train_ckpt(
+    path: str | Path,
+    device: torch.device,
+    *,
+    use_ema: bool = True,
+    return_raw: bool = False,
+) -> Any:
+    """Load canonical `FastArkNovaV21FPNet` (`arch='v21_fp'`) or `Arkos22ESNet` (`arch='arkos22_es'`) checkpoint."""
+    from python.ppo import model_arkos22 as m22
+    from python.ppo.model_v21_fp import is_v21_fp_checkpoint, load_v21_fp_checkpoint
+
+    if is_v21_fp_checkpoint(path):
+        return load_v21_fp_checkpoint(
+            path,
+            device=device,
+            use_ema=use_ema,
+            strict_v21_inputs=True,
+            return_raw=return_raw,
+        )
+    if hasattr(m22, "load_arkos22_checkpoint"):
+        return m22.load_arkos22_checkpoint(
+            path,
+            device=device,
+            use_ema=use_ema,
+            strict_v21_inputs=True,
+            return_raw=return_raw,
+        )
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    if str(ckpt.get("arch", "")) != "arkos22_es" and "v_rl_win_head.net.0.weight" not in ckpt.get("model", {}):
+        raise ValueError(f"Checkpoint {path} is not an Arkos22ESNet (`arch='arkos22_es'`) checkpoint!")
+    cfg_d = dict(ckpt.get("cfg", {}))
+    valid_fields = set(m22.Arkos22Config.__dataclass_fields__.keys())
+    cfg = m22.Arkos22Config(**{k: v for k, v in cfg_d.items() if k in valid_fields})
+    cfg.strict_v21_inputs = True
+    model = m22.Arkos22ESNet(cfg)
+    state_key = "ema" if (use_ema and "ema" in ckpt) else "model"
+    model.load_state_dict(ckpt[state_key], strict=True)
+    model = model.to(device)
+    meta = dict(ckpt.get("meta", {}))
+    if "arch_preset" not in meta:
+        meta["arch_preset"] = str(ckpt.get("arch_preset", _infer_arkos22_preset_name(cfg)))
+    if return_raw:
+        return model, meta, ckpt
+    return model, meta
+
+
+def set_arkos22_critic_warmup_mode(
+    model: Any,
+    critic_only: bool,
+    *,
+    native_vgs: float = 0.08,
+) -> None:
+    """Toggle strict Critic-Only Warmup on `Arkos22ESNet` or `FastArkNovaV21FPNet`.
+
+    - `critic_only=True`: freezes ALL encoder/policy/option/`v_search_*`/`obs_*` params and sets
+      `val_enc_grad_scale = 0.0` so ONLY `V_rl` updates (`0.00e+00` policy/encoder drift!).
+    - `critic_only=False`: restores `val_enc_grad_scale = native_vgs` and unfreezes
+      encoder/policy/option/`V_rl` while keeping `v_search_*` & `obs_*` frozen during PPO.
+    """
+    if critic_only:
+        _set_v21_val_enc_grad_scale(model, 0.0)
+        for pname, p in model.named_parameters():
+            p.requires_grad_(_is_v21_val_rl_param(model, pname))
+    else:
+        _set_v21_val_enc_grad_scale(model, float(native_vgs))
+        for pname, p in model.named_parameters():
+            p.requires_grad_(not _is_v21_frozen_ppo_param(model, pname))
+
+
+def snapshot_arkos22_frozen_params(model: Any) -> dict[str, torch.Tensor]:
+    """Snapshot all non-`V_rl` params (`requires_grad=False` during warmup) for exact 0.00e+00 drift verification."""
+    return {
+        pname: p.detach().clone()
+        for pname, p in model.named_parameters()
+        if not _is_v21_val_rl_param(model, pname)
+    }
+
+
+def verify_arkos22_zero_frozen_drift(model: Any, snap: dict[str, torch.Tensor]) -> float:
+    """Assert exact `0.00e+00` max abs drift across all snapshotted policy/encoder/frozen parameters."""
+    max_diff = 0.0
+    for pname, p in model.named_parameters():
+        ref = snap.get(pname)
+        if ref is None:
+            continue
+        diff = float((p.detach() - ref.to(p.device)).abs().max().item())
+        if diff > max_diff:
+            max_diff = diff
+    if max_diff != 0.0:
+        raise RuntimeError(
+            f"CRITIC-ONLY WARMUP VIOLATION: frozen policy/encoder params drifted by max_diff={max_diff:.3e} != 0.0!"
+        )
+    return max_diff
+
+
+def build_arkos22_ppo_optimizer(
+    model: Any,
+    *,
+    lr: float,
+    val_lr_mult: float = 1.0,
+    weight_decay: float = 1.0e-4,
+    fused_adam: bool = False,
+    device: torch.device,
+) -> tuple[torch.optim.Optimizer, bool]:
+    """Build standard non-ROCm-fused AdamW for `Arkos22ESNet` with clean `pol` vs `val` role splits."""
+    is_rocm = bool(getattr(torch.version, "hip", None))
+    if fused_adam and (is_rocm or device.type != "cuda"):
+        raise ValueError("`--fused-adam` is forbidden on ROCm/HIP and CPU! Use standard AdamW (fused=False).")
+    use_fused_adam = bool(fused_adam) and (device.type == "cuda") and (not is_rocm)
+
+    pol_d: list[torch.Tensor] = []
+    pol_nd: list[torch.Tensor] = []
+    val_d: list[torch.Tensor] = []
+    val_nd: list[torch.Tensor] = []
+    for pname, p in model.named_parameters():
+        if _is_arkos22_frozen_ppo_param(pname):
+            p.requires_grad_(False)
+            continue
+        is_nd = _is_no_decay_param(pname, p)
+        if _is_arkos22_val_rl_param(pname):
+            (val_nd if is_nd else val_d).append(p)
+        else:
+            (pol_nd if is_nd else pol_d).append(p)
+
+    wd = float(weight_decay)
+    vlrm = float(val_lr_mult)
+    opt_params: list[dict[str, Any]] = []
+    if pol_d:
+        opt_params.append({"params": pol_d, "lr": float(lr), "lr_mult": 1.0, "role": "pol", "weight_decay": wd})
+    if pol_nd:
+        opt_params.append({"params": pol_nd, "lr": float(lr), "lr_mult": 1.0, "role": "pol", "weight_decay": 0.0})
+    if val_d:
+        opt_params.append({"params": val_d, "lr": float(lr) * vlrm, "lr_mult": vlrm, "role": "val", "weight_decay": wd})
+    if val_nd:
+        opt_params.append({"params": val_nd, "lr": float(lr) * vlrm, "lr_mult": vlrm, "role": "val", "weight_decay": 0.0})
+
+    adam_kw: dict[str, Any] = {"lr": float(lr), "eps": 1e-5, "weight_decay": wd, "fused": bool(use_fused_adam)}
+    return torch.optim.AdamW(opt_params, **adam_kw), use_fused_adam
+
+
+_WORD_UOW_ID = int(encode.WORD_INDEX.get("upgrade_or_worker", -1))
+_WORD_UPGRADE_ID = int(encode.WORD_INDEX.get("upgrade", -1))
+_WORD_WORKER_ID = int(encode.WORD_INDEX.get("worker", -1))
+_ACTION_WORD_TO_IDX_CPU: dict[int, int] = {
+    int(encode.WORD_INDEX[w]): idx
+    for idx, w in enumerate(("animals", "build", "cards", "association", "sponsors"))
+    if w in encode.WORD_INDEX
+}
+
+
+def compute_arkos22_policy_metrics(
+    logp: torch.Tensor,
+    raw_logits: torch.Tensor,
+    owner: torch.Tensor,
+    counts: torch.Tensor,
+    b_sz: int,
+    *,
+    batch: dict[str, Any] | None = None,
+    model: Any | None = None,
+    state: torch.Tensor | None = None,
+    build_ent_scale: float = 0.15,
+    decouple_build_cat: bool = True,
+    intra_logit_z_weight: float = 0.05,
+    decouple_uow_ent: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute Route-1 B2 parity per-row entropy `[B]`, hierarchical `logit_z_loss`, and `logit_z_mean`.
+
+    Fixes the Gate P1-v1 unfreeze collapse (Bug #1):
+    - Replaces unnormalized `(LSE(raw - mean) - log K)^2` with exact shift-invariant variance
+      `0.5 * Var(logits) * (K >= 2)` (identical to `FastArkNovaPPONet._score_options_train_core`).
+    - When `batch` is provided, computes exact 13-bucket `act_build` hierarchical entropy
+      `h_build = h_cat + build_ent_scale * h_intra` (`decouple_build_cat=True`), exact
+      zero-worker-bias `h_uow = h_bin + q_u.detach() * h_u_cond` on `upgrade_or_worker` frames
+      (`decouple_uow_ent=True`), and exact `z_build` / `z_cat` + `intra_logit_z_weight * z_raw`
+      (using `model.build_cat(state)` & `model.action_cat(state)` when passed).
+    - Preserves full 5-arg backward compatibility when `batch is None`.
+    """
+    dev = logp.device
+    b = int(b_sz)
+    own = owner.long()
+    lp_f = logp.float()
+    raw_f = raw_logits.float()
+    opt_cnt_raw = counts.float()
+    opt_cnt = opt_cnt_raw.clamp_min(1.0)
+
+    probs = lp_f.exp()
+    ent_opt = torch.where(probs > 1e-12, -probs * lp_f, torch.zeros_like(lp_f))
+    ent_flat = torch.zeros((b,), dtype=torch.float32, device=dev)
+    if ent_opt.numel() > 0:
+        ent_flat.index_add_(0, own, ent_opt)
+    ent_flat = ent_flat.clamp_min(0.0)
+
+    # Exact shift-invariant `0.5 * Var(raw_logits)` with gradient `(r_j - r_mean) / K` and `0.0` on K < 2
+    raw_sum = torch.zeros((b,), dtype=torch.float32, device=dev)
+    if raw_f.numel() > 0:
+        raw_sum.index_add_(0, own, raw_f)
+    raw_mean = raw_sum / opt_cnt
+    r_diff = raw_f - raw_mean.index_select(0, own)
+    r_sq_sum = torch.zeros((b,), dtype=torch.float32, device=dev)
+    if r_diff.numel() > 0:
+        r_sq_sum.index_add_(0, own, r_diff * r_diff)
+    z_raw = (0.5 * r_sq_sum / opt_cnt) * (opt_cnt_raw >= 2.0).float()
+
+    if batch is None:
+        return ent_flat, z_raw.mean(), z_raw.detach().mean()
+
+    # Unpack `ctx0`, `ow`, `b_cat` cleanly from either slab-packed (`pub_slab`/`opt_slab`) or unpacked batch
+    if "pub_slab" in batch and batch["pub_slab"] is not None:
+        ctx0 = batch["pub_slab"]["i16_slab"][:, 0].long()
+    else:
+        ctx0 = batch["context"][:, 0].long()
+    if "opt_slab" in batch and batch["opt_slab"] is not None:
+        oslab = batch["opt_slab"]
+        ow = oslab["i16_slab"][:, 0:3].long()
+        b_cat = oslab["u8_slab"][:, 5].long().clamp(0, 12)
+    else:
+        ow = batch["option_words"].long()
+        b_cat = batch["option_build_cat"].long().clamp(0, 12)
+
+    is_build_dec = ctx0 == encode.CTX_ACT_BUILD_ID
+
+    # --- 13-bucket `act_build` hierarchical entropy (`h_build`) & `z_build` ---
+    b_group = own * 13 + b_cat
+    b_intra = log_probabilities(raw_f, b_group, b * 13)
+    b_present = torch.zeros((b * 13,), dtype=torch.bool, device=dev)
+    if b_group.numel() > 0:
+        b_present.index_fill_(0, b_group, True)
+    b_pres_2d = b_present.view(b, 13)
+    b_pres_f = b_pres_2d.float()
+    b_legal_cnt_raw = b_pres_f.sum(dim=1)
+    b_legal_cnt = b_legal_cnt_raw.clamp_min(1.0)
+
+    has_cat_heads = (
+        model is not None
+        and state is not None
+        and hasattr(model, "build_cat")
+        and hasattr(model, "action_cat")
+    )
+    if has_cat_heads:
+        _b_p0 = next(model.build_cat.parameters(), None)
+        st_b = state.to(dtype=_b_p0.dtype) if _b_p0 is not None else state.float()
+        b_cat_raw = model.build_cat(st_b).float()
+        b_cat_logp = F.log_softmax(b_cat_raw.masked_fill(~b_pres_2d, -1e30), dim=1)
+        safe_b_cat_logp = torch.where(b_pres_2d, b_cat_logp, torch.zeros_like(b_cat_logp))
+        b_p_cat = torch.where(b_pres_2d, safe_b_cat_logp.exp(), torch.zeros_like(safe_b_cat_logp))
+        h_cat = -(b_p_cat * safe_b_cat_logp).sum(dim=1).clamp_min(0.0)
+
+        b_safe = torch.where(b_pres_2d, b_cat_raw, torch.zeros_like(b_cat_raw))
+        b_mean = b_safe.sum(dim=1, keepdim=True) / b_legal_cnt.unsqueeze(1)
+        b_diff = torch.where(b_pres_2d, b_safe - b_mean, torch.zeros_like(b_safe))
+        z_build = (0.5 * (b_diff * b_diff).sum(dim=1) / b_legal_cnt) * (b_legal_cnt_raw >= 2.0).float()
+    else:
+        b_p_flat = torch.zeros((b * 13,), dtype=torch.float32, device=dev)
+        if probs.numel() > 0:
+            b_p_flat.index_add_(0, b_group, probs)
+        b_p_cat = b_p_flat.view(b, 13)
+        b_p_safe = torch.where(b_pres_2d, b_p_cat, torch.ones_like(b_p_cat)).clamp_min(1e-12)
+        h_cat = -torch.where(b_pres_2d, b_p_cat * b_p_safe.log(), torch.zeros_like(b_p_cat)).sum(dim=1).clamp_min(0.0)
+        z_build = torch.zeros((b,), dtype=torch.float32, device=dev)
+
+    b_intra_p = b_intra.exp()
+    b_intra_ent_opt = torch.where(b_intra_p > 1e-12, -b_intra_p * b_intra, torch.zeros_like(b_intra))
+    h_intra_grp = torch.zeros((b * 13,), dtype=torch.float32, device=dev)
+    if b_group.numel() > 0:
+        h_intra_grp.index_add_(0, b_group, b_intra_ent_opt)
+    h_intra_grp = h_intra_grp.view(b, 13).clamp_min(0.0)
+    p_w = b_p_cat.detach() if decouple_build_cat else b_p_cat
+    h_intra = (p_w * h_intra_grp).sum(dim=1)
+    h_build = h_cat + float(build_ent_scale) * h_intra
+
+    # --- 7-way Turn category `z_cat` + Route-1 B2 `intra_logit_z_weight * z_raw` ---
+    w0, w1 = ow[:, 0], ow[:, 1]
+    if has_cat_heads:
+        is_act = w0 == encode.ACT_WORD_ID
+        is_xtok = w0 == encode.XTOKEN_WORD_ID
+        if hasattr(model, "_word_to_act_idx"):
+            w2a = model._word_to_act_idx
+            act_raw = w2a[w1.clamp(0, w2a.shape[0] - 1)]
+        else:
+            act_raw = torch.full_like(w1, 5)
+            for wid, aidx in _ACTION_WORD_TO_IDX_CPU.items():
+                act_raw = torch.where(w1 == wid, torch.full_like(act_raw, aidx), act_raw)
+        has_act = act_raw < 5
+        act_idx = act_raw.clamp_max(4)
+        cat = torch.where(is_xtok, 5, torch.where(is_act & has_act, act_idx, 6))
+        group_id = own * 7 + cat
+        cat_present = torch.zeros((b * 7,), dtype=torch.bool, device=dev)
+        if group_id.numel() > 0:
+            cat_present.index_fill_(0, group_id, True)
+        cat_pres_2d = cat_present.view(b, 7)
+        c_pres_f = cat_pres_2d.float()
+        c_legal_cnt_raw = c_pres_f.sum(dim=1)
+        c_legal_cnt = c_legal_cnt_raw.clamp_min(1.0)
+
+        _c_p0 = next(model.action_cat.parameters(), None)
+        st_c = state.to(dtype=_c_p0.dtype) if _c_p0 is not None else state.float()
+        cat_raw = model.action_cat(st_c).float()
+        c_safe = torch.where(cat_pres_2d, cat_raw, torch.zeros_like(cat_raw))
+        c_mean = c_safe.sum(dim=1, keepdim=True) / c_legal_cnt.unsqueeze(1)
+        c_diff = torch.where(cat_pres_2d, c_safe - c_mean, torch.zeros_like(c_safe))
+        z_cat = (0.5 * (c_diff * c_diff).sum(dim=1) / c_legal_cnt) * (c_legal_cnt_raw >= 2.0).float()
+
+        if float(intra_logit_z_weight) > 0.0:
+            w_iz = float(intra_logit_z_weight)
+            z_build = z_build + w_iz * z_raw
+            z_cat = z_cat + w_iz * z_raw * (c_legal_cnt_raw >= 2.0).float()
+
+        z_non_build = torch.where(c_legal_cnt_raw >= 2.0, z_cat, z_raw)
+        logit_z_row = torch.where(is_build_dec, z_build, z_non_build)
+    else:
+        w_iz = float(intra_logit_z_weight) if float(intra_logit_z_weight) > 0.0 else 1.0
+        logit_z_row = torch.where(is_build_dec, w_iz * z_raw, z_raw)
+
+    # --- Exact zero-worker-bias `h_uow` on `upgrade_or_worker` frames ---
+    if decouple_uow_ent and _WORD_UOW_ID >= 0 and _WORD_UPGRADE_ID >= 0 and _WORD_WORKER_ID >= 0:
+        is_upg_opt = w0 == _WORD_UPGRADE_ID
+        is_wrk_opt = w0 == _WORD_WORKER_ID
+        n_upg = torch.zeros((b,), dtype=torch.int64, device=dev)
+        n_wrk = torch.zeros((b,), dtype=torch.int64, device=dev)
+        if w0.numel() > 0:
+            n_upg.index_add_(0, own, is_upg_opt.to(torch.int64))
+            n_wrk.index_add_(0, own, is_wrk_opt.to(torch.int64))
+        is_uow_dec = (ctx0 == _WORD_UOW_ID) & (n_upg >= 1) & (n_wrk >= 1)
+        q_u = torch.zeros((b,), dtype=torch.float32, device=dev)
+        if probs.numel() > 0:
+            q_u.index_add_(0, own, torch.where(is_upg_opt, probs, torch.zeros_like(probs)))
+        q_safe = torch.where(is_uow_dec, q_u, torch.full_like(q_u, 0.5)).clamp(1e-7, 1.0 - 1e-7)
+        h_bin = -(q_safe * q_safe.log() + (1.0 - q_safe) * (1.0 - q_safe).log())
+        u_logits = torch.where(is_upg_opt, raw_f, torch.full_like(raw_f, -1e30))
+        u_logp = log_probabilities(u_logits, own, b)
+        u_logp_safe = torch.where(is_upg_opt, u_logp, torch.zeros_like(u_logp))
+        u_p = torch.where(is_upg_opt, u_logp_safe.exp(), torch.zeros_like(u_logp_safe))
+        u_ent_opt = torch.where(is_upg_opt & (u_p > 1e-12), -u_p * u_logp_safe, torch.zeros_like(u_logp_safe))
+        h_u_cond = torch.zeros((b,), dtype=torch.float32, device=dev)
+        if u_ent_opt.numel() > 0:
+            h_u_cond.index_add_(0, own, u_ent_opt)
+        h_uow = h_bin + q_u.detach() * h_u_cond
+        ent_row = torch.where(is_build_dec, h_build, torch.where(is_uow_dec, h_uow, ent_flat))
+    else:
+        ent_row = torch.where(is_build_dec, h_build, ent_flat)
+
+    return ent_row, logit_z_row.mean(), logit_z_row.detach().mean()
+
+
+def compute_arkos22_lr_and_vgs(
+    *,
+    total_dec: int,
+    update_idx: int,
+    in_critic_warmup: bool,
+    had_critic_warmup: bool,
+    pol_unfreeze_update_idx: int,
+    pol_unfreeze_dec: int,
+    lr_max: float,
+    lr_min: float,
+    warmup_updates: int,
+    schedule_decisions: int,
+    decay_start_frac: float,
+    native_vgs: float,
+    vgs_ramp_m: float = 5.0,
+    init_pol_lr_mult: float = 1.0,
+    init_pol_warmup_m: float = 0.0,
+) -> tuple[float, float, float]:
+    """Compute `(val_base_lr, pol_lr, eff_val_enc_grad_scale)` for `Arkos22ESNet` PPO (Bug #2 fix).
+
+    - During Critic-Only Warmup (`in_critic_warmup=True`): `pol_lr == 0.0`, `eff_vgs == 0.0`,
+      while `val_base_lr` follows standard `lr_schedule(total_dec, update_idx, ...)`.
+    - Post-unfreeze: re-arms `warmup_updates` from `pol_unfreeze_update_idx` so cold `step=0`
+      policy AdamW ramps gently from `lr_max / max(1, warmup_updates) -> lr_max`, decays smoothly
+      over the post-unfreeze leg `schedule_decisions - pol_unfreeze_dec`, optionally applies
+      `init_pol_lr_mult -> 1.0` over `init_pol_warmup_m`, and ramps `val_enc_grad_scale` linearly
+      `0.0 -> native_vgs` over `vgs_ramp_m` M post-unfreeze decisions when `had_critic_warmup=True`.
+    """
+    val_base_lr = lr_schedule(
+        int(total_dec),
+        int(update_idx),
+        lr_max=float(lr_max),
+        lr_min=float(lr_min),
+        warmup_updates=int(warmup_updates),
+        total_decisions=int(schedule_decisions),
+        decay_start_frac=float(decay_start_frac),
+    )
+    if in_critic_warmup:
+        return val_base_lr, 0.0, 0.0
+
+    pol_upd = max(0, int(update_idx) - int(pol_unfreeze_update_idx))
+    ppo_leg_dec = max(0, int(total_dec) - int(pol_unfreeze_dec))
+    ppo_leg_sched = max(1, int(schedule_decisions) - int(pol_unfreeze_dec))
+    pol_lr = lr_schedule(
+        ppo_leg_dec,
+        pol_upd,
+        lr_max=float(lr_max),
+        lr_min=float(lr_min),
+        warmup_updates=int(warmup_updates),
+        total_decisions=ppo_leg_sched,
+        decay_start_frac=float(decay_start_frac),
+    )
+    p0 = max(0.0, min(1.0, float(init_pol_lr_mult)))
+    if float(init_pol_warmup_m) > 0.0 and p0 < 1.0:
+        p_frac = max(0.0, min(1.0, float(ppo_leg_dec) / (float(init_pol_warmup_m) * 1e6)))
+        pol_lr *= p0 + (1.0 - p0) * p_frac
+
+    tgt_vgs = max(0.0, float(native_vgs))
+    if had_critic_warmup and float(vgs_ramp_m) > 0.0:
+        v_frac = max(0.0, min(1.0, float(ppo_leg_dec) / (float(vgs_ramp_m) * 1e6)))
+        eff_vgs = tgt_vgs * v_frac
+    else:
+        eff_vgs = tgt_vgs
+    return val_base_lr, pol_lr, eff_vgs
+
+
+def ppo_update_v21(
+    model: Any,
+    optimizer: torch.optim.Optimizer,
+    rollout_buf: V21GpuRolloutBuffer,
+    rng: np.random.Generator,
+    *,
+    epochs: int = 1,
+    minibatch_size: int = 4096,
+    surrogate: str = "ppo",
+    clip_eps: float = 0.2,
+    dual_clip: float = 3.0,
+    target_kl: float = 0.03,
+    ent_coef: float = 0.012,
+    val_coef: float = 0.50,
+    mgn_coef: float = 0.25,
+    aux_coef: float = 0.02,
+    inc_aux_world_coef: float = 0.05,
+    logit_z_coef: float = 0.0015,
+    build_ent_scale: float = 0.15,
+    intra_logit_z_weight: float = 0.05,
+    decouple_uow_ent: bool = True,
+    max_grad_norm: float = 1.5,
+    use_bf16: bool = True,
+    value_epochs: int = 0,
+    kl_check_every: int = 8,
+    anchor_net: Any | None = None,
+    anchor_kl_coef: float = 0.0,
+    freeze_policy: bool = False,
+    clutch_turn_weighting: bool = False,
+    clutch_high_turn: int = 25,
+    v21_slice_lr_mult: float = 1.0,
+    v21_hex_lr_mult: float = 0.35,
+) -> dict[str, Any]:
+    """Native `Arkos22ESNet` / `FastArkNovaV21FPNet` (`enc_v21`, `value_head='rl'`) PPO/Critic-Warmup update on `V21GpuRolloutBuffer`."""
+    model.train()
+    is_v21_fp = _is_v21_fp_model(model)
+    n_tot = int(rollout_buf.cur_steps)
+    dev = rollout_buf.device
+    is_cuda = dev.type == "cuda"
+    t0 = time.perf_counter()
+
+    td_m = rollout_buf.td_valid[:n_tot]
+    td_sum = td_m.sum()
+    td_denom = td_sum.clamp_min(1.0)
+    adv_raw = rollout_buf.adv[:n_tot]
+    mean_a = (adv_raw * td_m).sum() / td_denom
+    std_a = torch.sqrt((((adv_raw - mean_a) ** 2) * td_m).sum() / td_denom + 1e-8)
+    ret_raw = rollout_buf.ret_win[:n_tot]
+    mean_r = (ret_raw * td_m).sum() / td_denom
+    std_r = torch.sqrt((((ret_raw - mean_r) ** 2) * td_m).sum() / td_denom + 1e-12)
+    valid_cnt, std_r_val, std_a_val = torch.stack((td_sum, std_r, std_a)).cpu().tolist()
+    has_pol_signal = False
+    if valid_cnt > 1.5 and std_r_val >= 0.02 and std_a_val >= 1e-3:
+        has_pol_signal = True
+        rollout_buf.adv[:n_tot] = torch.where(td_m > 0.5, (adv_raw - mean_a) / std_a, torch.zeros_like(adv_raw))
+    elif valid_cnt > 1.5:
+        rollout_buf.adv[:n_tot].zero_()
+
+    eff_pol_active = bool(has_pol_signal and (not freeze_policy))
+    pol_enc_params: list[torch.Tensor] = []
+    val_only_params: list[torch.Tensor] = []
+    for pname, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if _is_v21_val_rl_param(model, pname):
+            val_only_params.append(p)
+        else:
+            pol_enc_params.append(p)
+    all_main_params = pol_enc_params + val_only_params
+
+    theta_0: list[torch.Tensor] | None = None
+    if float(target_kl) > 0.0 and eff_pol_active and all_main_params:
+        with torch.no_grad():
+            theta_0 = [p.detach().clone() for p in all_main_params]
+
+    stat_acc = torch.zeros(16, dtype=torch.float32, device=dev)
+    max_raw_logit_gpu = torch.zeros((), dtype=torch.float32, device=dev)
+    max_card_tok_gpu = torch.zeros((), dtype=torch.float32, device=dev)
+    zero_scalar = torch.zeros((), dtype=torch.float32, device=dev)
+    inf_scalar = torch.tensor(float("inf"), dtype=torch.float32, device=dev)
+    turn_gpu: torch.Tensor | None = (
+        torch.from_numpy(rollout_buf.turn_number_cpu[:n_tot]).to(dev, dtype=torch.int16, non_blocking=is_cuda)
+        if clutch_turn_weighting
+        else None
+    )
+    grad_steps = 0
+    val_grad_steps = 0
+    nan_skips = 0
+    kl_stopped = False
+    kl_abort = False
+    kl_max_win = 0.0
+
+    n_mb = max(1, int(round(float(n_tot) / float(max(1, minibatch_size)))))
+    kl_stride = max(1, int(kl_check_every))
+    for ep in range(int(epochs)):
+        do_val = (int(value_epochs) <= 0) or (ep < int(value_epochs))
+        if (not eff_pol_active) and (not do_val):
+            break
+        perm = rng.permutation(n_tot)
+        chunks = np.array_split(perm, n_mb)
+        prepared_mbs = rollout_buf.prepare_epoch_minibatches(chunks)
+        ep_kl_sum = 0.0
+        ep_kl_cnt = 0
+        win_kl_sum = 0.0
+        win_kl_cnt = 0
+
+        for b0, b1, m0, m1, mb_pk in prepared_mbs:
+            batch, targets, mb_pk = rollout_buf.gather_prepared_minibatch(b0, b1, m0, m1, mb_pk)
+            b_sz = int(b1 - b0)
+            td_v = targets["td_valid"].float()
+
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
+                if freeze_policy:
+                    out = model.forward_value_only(batch, pack_len=mb_pk, value_head="rl")
+                elif is_v21_fp and hasattr(model, "forward_train_v21"):
+                    out = model.forward_train_v21(
+                        batch,
+                        pack_len=mb_pk,
+                        build_entropy_intra_scale=float(build_ent_scale),
+                        decouple_build_cat=True,
+                        intra_logit_z_weight=float(intra_logit_z_weight),
+                        decouple_uow_ent=bool(decouple_uow_ent),
+                        compute_obs_value=False,
+                        compute_value=bool(do_val),
+                    )
+                elif do_val:
+                    out = model.forward_joint_pqv(batch, pack_len=mb_pk, value_head="rl")
+                else:
+                    out = model.forward_policy_only(batch, pack_len=mb_pk)
+
+            pol_loss = zero_scalar
+            mb_kl = zero_scalar
+            mb_clip = zero_scalar
+            ent_mean = zero_scalar
+            lz_loss = zero_scalar
+            lz_mean = zero_scalar
+            mb_anchor_kl = zero_scalar
+            total_loss = zero_scalar
+
+            if not freeze_policy:
+                mb_logp = out["logp"].float()
+                own = out["owner"].long()
+                new_chosen_logp = mb_logp.index_select(0, targets["chosen_in_mb"])
+                mb_clutch_w: torch.Tensor | None = None
+                if clutch_turn_weighting:
+                    mb_turn = (
+                        turn_gpu.index_select(0, rollout_buf._ep_idx_gpu[b0:b1])
+                        if turn_gpu is not None
+                        else None
+                    )
+                    mb_scalars = batch["fp16_slab"][:, :493].float() if "fp16_slab" in batch else None
+                    mb_clutch_w = compute_clutch_turn_weights(
+                        batch["context"][:, 0],
+                        mb_turn,
+                        mb_scalars,
+                        max_seats=int(getattr(model, "max_seats", 2)),
+                        high_turn_thresh=int(clutch_high_turn),
+                    )
+                pol_loss, mb_kl, mb_clip = compute_policy_surrogate(
+                    new_chosen_logp,
+                    targets["old_logp"],
+                    targets["adv"],
+                    surrogate=surrogate,
+                    clip_eps=clip_eps,
+                    dual_clip=dual_clip,
+                    sample_weights=mb_clutch_w,
+                )
+                if "entropy" in out and "logit_z_loss" in out:
+                    ent_row = out["entropy"].float()
+                    lz_loss = out["logit_z_loss"].float().mean()
+                    lz_mean = out["logit_z_mean"].float() if "logit_z_mean" in out else lz_loss.detach()
+                else:
+                    ent_row, lz_loss, lz_mean = compute_arkos22_policy_metrics(
+                        mb_logp,
+                        out["raw_logits"],
+                        own,
+                        batch["counts"],
+                        b_sz,
+                        batch=batch,
+                        model=model,
+                        state=out.get("state"),
+                        build_ent_scale=float(build_ent_scale),
+                        decouple_build_cat=True,
+                        intra_logit_z_weight=float(intra_logit_z_weight),
+                        decouple_uow_ent=bool(decouple_uow_ent),
+                    )
+                ent_mean = ent_row.mean()
+                if eff_pol_active:
+                    total_loss = total_loss + pol_loss - float(ent_coef) * ent_mean
+                    if float(logit_z_coef) > 0.0:
+                        total_loss = total_loss + float(logit_z_coef) * lz_loss
+                    if anchor_net is not None and float(anchor_kl_coef) > 0.0:
+                        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
+                            if hasattr(anchor_net, "forward_policy_only"):
+                                anc_logp = anchor_net.forward_policy_only(batch, pack_len=mb_pk)["logp"]
+                            else:
+                                anc_in = slice_v21_slab_to_legacy_batch(
+                                    batch,
+                                    enc_v20=bool(getattr(anchor_net, "enc_v20", False)),
+                                    collect_history=bool(getattr(anchor_net, "use_v20_public_history", False)),
+                                    include_priv=False,
+                                )
+                                anc_logp, _, _ = anchor_net.forward_act(anc_in, pack_len=mb_pk, need_value=False)
+                        mb_anchor_kl = compute_ragged_kl_div(mb_logp, anc_logp.detach(), own, b_sz)
+                        total_loss = total_loss + float(anchor_kl_coef) * mb_anchor_kl
+
+            v_loss = zero_scalar
+            m_loss = zero_scalar
+            mb_val_sat = zero_scalar
+            mb_aux_loss = zero_scalar
+            mb_inc_loss = zero_scalar
+
+            if do_val:
+                if hasattr(model, "vrl_value_loss"):
+                    v_loss, m_loss = model.vrl_value_loss(
+                        out,
+                        targets["ret_win"].float(),
+                        targets["ret_mgn"].float(),
+                        mask=td_v,
+                    )
+                else:
+                    v_loss, m_loss = model.hl_gauss_loss(
+                        out["val_logits"],
+                        targets["ret_win"].float(),
+                        out["mgn_logits"],
+                        targets["ret_mgn"].float(),
+                        mask=td_v,
+                    )
+                total_loss = total_loss + float(val_coef) * v_loss + float(mgn_coef) * m_loss
+                with torch.no_grad():
+                    vw_p = out["v_win"].detach().float()
+                    mb_val_sat = ((vw_p.abs() >= 0.80).float() * td_v).sum() / td_v.sum().clamp_min(1.0)
+                if float(aux_coef) > 0.0 and "aux_valid" in targets and out.get("aux_binary") is not None:
+                    am = targets["aux_valid"].float()
+                    am_sum = am.sum().clamp_min(1.0)
+                    abin = F.binary_cross_entropy_with_logits(
+                        out["aux_binary"].float(), targets["aux_binary"].float(), reduction="none"
+                    ).mean(dim=1)
+                    mb_aux_loss = (abin * am).sum() / am_sum
+                    total_loss = total_loss + float(aux_coef) * mb_aux_loss
+                if (
+                    float(inc_aux_world_coef) > 0.0
+                    and "inc_aux_targets" in targets
+                    and "inc_aux_weights" in targets
+                    and out.get("aux_inc_world") is not None
+                ):
+                    mb_inc_loss, _, _ = _per_group_inc_aux_loss(
+                        out["aux_inc_world"].float(), targets["inc_aux_targets"], targets["inc_aux_weights"]
+                    )
+                    total_loss = total_loss + float(inc_aux_world_coef) * mb_inc_loss
+
+            optimizer.zero_grad(set_to_none=True)
+            total_loss.backward()
+            if freeze_policy or not pol_enc_params:
+                gn_pol = zero_scalar
+            else:
+                gn_pol = torch.nn.utils.clip_grad_norm_(pol_enc_params, float(max_grad_norm))
+            if do_val and val_only_params:
+                gn_val = torch.nn.utils.clip_grad_norm_(val_only_params, float(max_grad_norm))
+            else:
+                gn_val = zero_scalar
+
+            # Single coalesced Layer-1 NaN skip & Layer-3 catastrophic 4*target_kl rollback check
+            fin_ok = torch.isfinite(total_loss.detach().float() + gn_pol.detach().float() + gn_val.detach().float())
+            chk_kl = float(torch.where(fin_ok, mb_kl.detach().float(), inf_scalar).item())
+            if not math.isfinite(chk_kl):
+                optimizer.zero_grad(set_to_none=True)
+                nan_skips += 1
+                continue
+            if float(target_kl) > 0.0 and eff_pol_active and theta_0 is not None and chk_kl > 4.0 * float(target_kl):
+                optimizer.zero_grad(set_to_none=True)
+                with torch.no_grad():
+                    torch._foreach_copy_(all_main_params, theta_0)
+                    for st in optimizer.state.values():
+                        if isinstance(st, dict) and isinstance(st.get("exp_avg"), torch.Tensor):
+                            st["exp_avg"].zero_()
+                kl_max_win = max(kl_max_win, chk_kl)
+                kl_abort = True
+                kl_stopped = True
+                break
+
+            do_v21_slice_boost = (
+                (not freeze_policy)
+                and hasattr(model, "snapshot_v21_slices")
+                and hasattr(model, "apply_v21_slice_lr_boost")
+                and (
+                    abs(float(v21_slice_lr_mult) - 1.0) > 1e-6
+                    or (float(v21_hex_lr_mult) > 1e-9 and abs(float(v21_slice_lr_mult) - float(v21_hex_lr_mult)) > 1e-6)
+                )
+            )
+            prev_v21_slices = model.snapshot_v21_slices() if do_v21_slice_boost else None
+            optimizer.step()
+            if prev_v21_slices is not None:
+                model.apply_v21_slice_lr_boost(
+                    prev_v21_slices,
+                    slice_lr_mult=float(v21_slice_lr_mult),
+                    hex_lr_mult=float(v21_hex_lr_mult),
+                )
+            grad_steps += 1
+            if do_val:
+                val_grad_steps += 1
+            ep_kl_sum += chk_kl
+            ep_kl_cnt += 1
+            win_kl_sum += chk_kl
+            win_kl_cnt += 1
+            with torch.no_grad():
+                stat_acc[0].add_(pol_loss.detach())
+                stat_acc[1].add_(v_loss.detach())
+                stat_acc[2].add_(m_loss.detach())
+                stat_acc[3].add_(ent_mean.detach())
+                stat_acc[4].add_(mb_kl.detach())
+                stat_acc[5].add_(mb_clip.detach())
+                stat_acc[6].add_(gn_pol.detach().float())
+                stat_acc[7].add_(gn_val.detach().float())
+                stat_acc[8].add_(lz_mean.detach())
+                stat_acc[9].add_(mb_anchor_kl.detach())
+                stat_acc[10].add_(mb_val_sat.detach())
+                stat_acc[11].add_(mb_aux_loss.detach())
+                stat_acc[12].add_(mb_inc_loss.detach())
+                st_t = out.get("state")
+                if st_t is not None:
+                    stat_acc[13].add_(st_t.detach().float().pow(2).mean().sqrt())
+                rl_t = out.get("raw_logits")
+                if rl_t is not None and rl_t.numel() > 0:
+                    max_raw_logit_gpu = torch.maximum(max_raw_logit_gpu, rl_t.detach().float().abs().max())
+                ct_t = out.get("card_tok")
+                if ct_t is not None and ct_t.numel() > 0:
+                    max_card_tok_gpu = torch.maximum(max_card_tok_gpu, ct_t.detach().float().abs().max())
+
+            if float(target_kl) > 0.0 and eff_pol_active and win_kl_cnt >= kl_stride:
+                win_kl = win_kl_sum / float(win_kl_cnt)
+                kl_max_win = max(kl_max_win, win_kl)
+                if win_kl > 1.5 * float(target_kl):
+                    kl_stopped = True
+                    break
+                win_kl_sum = 0.0
+                win_kl_cnt = 0
+
+        if kl_stopped:
+            break
+        if (
+            float(target_kl) > 0.0
+            and eff_pol_active
+            and ep_kl_cnt > 0
+            and (ep + 1 < int(epochs))
+            and (ep_kl_sum / float(ep_kl_cnt)) > float(target_kl)
+        ):
+            kl_stopped = True
+            break
+
+    st_raw = stat_acc.cpu().numpy()
+    max_rl_val = float(max_raw_logit_gpu.item())
+    max_ct_val = float(max_card_tok_gpu.item())
+    pol_den = float(max(1, grad_steps))
+    val_den = float(max(1, val_grad_steps))
+    ret_d: dict[str, Any] = {
+        "train_s": time.perf_counter() - t0,
+        "grad_steps": float(grad_steps),
+        "val_grad_steps": float(val_grad_steps),
+        "nan_skips": float(nan_skips),
+        "loss_pol": float(st_raw[0] / pol_den),
+        "loss_val": float(st_raw[1] / val_den),
+        "loss_mgn": float(st_raw[2] / val_den),
+        "entropy": float(st_raw[3] / pol_den),
+        "approx_kl": float(st_raw[4] / pol_den),
+        "kl_max_win": float(max(kl_max_win, st_raw[4] / pol_den)),
+        "clip_frac": float(st_raw[5] / pol_den),
+        "grad_norm": float(st_raw[6] / pol_den),
+        "grad_norm_val": float(st_raw[7] / val_den),
+        "logit_z": float(st_raw[8] / pol_den),
+        "anchor_kl": float(st_raw[9] / pol_den),
+        "val_sat_frac": float(st_raw[10] / val_den) if val_grad_steps > 0 else 0.0,
+        "loss_aux": float(st_raw[11] / val_den),
+        "loss_inc_aux": float(st_raw[12] / val_den),
+        "state_rms": float(st_raw[13] / pol_den),
+        "max_raw_logit": max_rl_val,
+        "max_card_tok": max_ct_val,
+        "kl_stopped": float(1.0 if kl_stopped else 0.0),
+        "kl_abort": float(1.0 if kl_abort else 0.0),
+    }
+    if hasattr(model, "v21_health_stats"):
+        ret_d.update(model.v21_health_stats())
+    return ret_d
+
+
+def _to_device_nested_batch(batch: dict[str, Any], device: torch.device) -> dict[str, Any]:
+    nb = device.type == "cuda"
+    out: dict[str, Any] = {}
+    for k, v in batch.items():
+        if isinstance(v, dict):
+            out[k] = _to_device_nested_batch(v, device)
+        elif isinstance(v, torch.Tensor):
+            t = v.view(torch.float16) if v.dtype == torch.uint16 else v
+            out[k] = t.to(device, non_blocking=nb)
+        elif isinstance(v, np.ndarray):
+            arr = np.ascontiguousarray(v)
+            if arr.dtype == np.uint16 and k in ("fp16_slab", "fp16", "priv_fp16_slab"):
+                arr = arr.view(np.float16)
+            out[k] = torch.from_numpy(arr).to(device, non_blocking=nb)
+        else:
+            out[k] = v
+    return out
+
+
+class _FallbackThreeGenOppAdapter:
+    """Pure-PyTorch 3-generation (`v21`/`v20`/`v18`) opponent dispatcher used when `three_gen_opponents.py` is absent."""
+
+    def __init__(self, device: torch.device, *, use_bf16: bool = True) -> None:
+        self.device = device
+        self.use_bf16 = bool(use_bf16 and device.type == "cuda")
+        self._opps: dict[int, tuple[Any, int]] = {}
+
+    @staticmethod
+    def _infer_enc_ver(model: Any) -> int:
+        if hasattr(model, "forward_policy_only") or int(getattr(model, "encoder_version", 18)) == 21:
+            return 21
+        if bool(getattr(model, "enc_v20", False)):
+            return 20
+        return 18
+
+    def register_model(self, opp_id: int, model: Any) -> int:
+        model.eval()
+        for p in model.parameters():
+            p.requires_grad_(False)
+        ev = self._infer_enc_ver(model)
+        self._opps[int(opp_id)] = (model, ev)
+        return ev
+
+    def register_opponent(self, opp_id: int, ckpt_path: str | Path, *, use_ema: bool = True) -> int:
+        from python.ppo.model_v21_fp import is_v21_fp_checkpoint
+
+        raw = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        if is_v21_fp_checkpoint(raw) or str(raw.get("arch", "")) == "arkos22_es" or "v_rl_win_head.net.0.weight" in raw.get("model", {}):
+            mdl, _ = load_arkos22_train_ckpt(ckpt_path, self.device, use_ema=use_ema)
+        else:
+            mdl, _ = load_ppo_checkpoint(ckpt_path, self.device, use_ema=use_ema)
+        return self.register_model(opp_id, mdl)
+
+    def sync_env_encoder_versions(self, vec_env: Any) -> None:
+        if not hasattr(vec_env, "set_opp_encoder_version"):
+            return
+        for oid, (_mdl, ev) in self._opps.items():
+            vec_env.set_opp_encoder_version(int(oid), int(ev))
+
+    @torch.no_grad()
+    def infer_opp_groups(
+        self,
+        opp_groups_list: list[dict[str, Any]],
+        *,
+        deterministic: bool = False,
+    ) -> np.ndarray:
+        total_o = sum(int(g.get("n_states", 0)) for g in opp_groups_list)
+        if total_o <= 0:
+            return np.empty((0,), dtype=np.int32)
+        out_acts = np.zeros((total_o,), dtype=np.int32)
+        cursor = 0
+        is_cuda = self.device.type == "cuda"
+        for grp in opp_groups_list:
+            n_st = int(grp.get("n_states", 0))
+            if n_st <= 0:
+                continue
+            oid = int(grp["opp_id"])
+            entry = self._opps.get(oid)
+            if entry is None:
+                raise KeyError(f"Missing registered opponent model for opp_id={oid}")
+            mdl, ev = entry
+            gb = _to_device_nested_batch(grp["batch"], self.device)
+            pk = int(gb.get("pack_len", 1))
+            with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(self.use_bf16 and is_cuda)):
+                if ev == 21:
+                    pout = mdl.forward_policy_only(gb, pack_len=pk)
+                    logp = pout["logp"].float()
+                    owner = pout["owner"].long()
+                    counts = gb["opt_slab"]["counts"].long() if "opt_slab" in gb else gb["counts"].long()
+                else:
+                    if "fp16_slab" in gb:
+                        gb = slice_v21_slab_to_legacy_batch(
+                            gb,
+                            enc_v20=(ev == 20),
+                            collect_history=bool(getattr(mdl, "use_v20_public_history", False)),
+                            include_priv=False,
+                        )
+                    elif (not getattr(mdl, "enc_v20", False)) and "v20_global" in gb:
+                        gb = slice_v20_batch_to_v18(gb)
+                    logp, _, _ = mdl.forward_act(gb, pack_len=pk, need_value=False)
+                    owner = gb["owner"].long()
+                    counts = gb["counts"].long()
+            act_gpu, _, _ = sample_gumbel_max(logp, owner, counts, greedy=deterministic)
+            out_acts[cursor : cursor + n_st] = act_gpu.cpu().numpy().astype(np.int32, copy=False)
+            cursor += n_st
+        return out_acts
+
+
+def build_arkos22_rollout_graph_runner(
+    model: Any,
+    *,
+    device: torch.device,
+    use_bf16: bool,
+    mode: str = "auto",
+    capture_value_graph: bool = True,
+) -> tuple[Any | None, bool]:
+    """Instantiate `Arkos22GraphRunner` loudly (NEVER silent-swallow!) honoring `on|auto|off` & ROCm opt-in."""
+    is_rocm_dev = bool(getattr(torch.version, "hip", None))
+    mode_l = str(mode or "auto").strip().lower()
+    want_cg = (device.type == "cuda") and (
+        mode_l == "on" or (mode_l == "auto" and not is_rocm_dev)
+    )
+    allow_rocm_cg = bool(mode_l == "on" and is_rocm_dev)
+    if not want_cg:
+        print(
+            f"[A22 ROLLOUT CUDA-GRAPH] OFF (device={device.type}, rollout_cuda_graph={mode_l}, is_rocm={is_rocm_dev})",
+            flush=True,
+        )
+        return None, allow_rocm_cg
+    try:
+        from python.search.cuda_graph_arkos22 import Arkos22GraphRunner
+
+        runner = Arkos22GraphRunner(
+            model,
+            use_bf16=use_bf16,
+            allow_rocm=allow_rocm_cg,
+            capture_value_graph=bool(capture_value_graph),
+        )
+        print(
+            f"[A22 ROLLOUT CUDA-GRAPH] ACTIVE (backend={'hip_graph' if is_rocm_dev else 'cuda_graph'}, "
+            f"allow_rocm={allow_rocm_cg}, bf16={use_bf16}, capture_value_graph={bool(capture_value_graph)})",
+            flush=True,
+        )
+        return runner, allow_rocm_cg
+    except Exception as exc:
+        print(
+            f"[A22 ROLLOUT CUDA-GRAPH ERROR] Failed to initialize Arkos22GraphRunner "
+            f"(mode={mode_l}, is_rocm={is_rocm_dev}): {type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        if mode_l == "on":
+            raise
+        return None, allow_rocm_cg
+
+
+def build_three_gen_opp_pool(
+    device: torch.device,
+    *,
+    bf16: bool,
+    fast_inference: bool = True,
+    use_cuda_graph: bool = False,
+    allow_rocm: bool = False,
+) -> Any:
+    """Construct `ThreeGenOpponentPool` passing exact fast-inference & CUDA/HIP Graph kwargs when supported."""
+    from python.ppo.three_gen_opponents import ThreeGenOpponentPool
+
+    sig = inspect.signature(ThreeGenOpponentPool.__init__).parameters
+    kwargs: dict[str, Any] = {"device": device, "bf16": bool(bf16)}
+    if "fast_inference" in sig:
+        kwargs["fast_inference"] = bool(fast_inference)
+    if "use_cuda_graph" in sig:
+        kwargs["use_cuda_graph"] = bool(use_cuda_graph)
+    elif use_cuda_graph and device.type == "cuda":
+        print(
+            "[A22 OPP-POOL WARN] ThreeGenOpponentPool does not yet accept use_cuda_graph; running eager opponents.",
+            flush=True,
+        )
+    if "allow_rocm" in sig:
+        kwargs["allow_rocm"] = bool(allow_rocm)
+    return ThreeGenOpponentPool(**kwargs)
+
+
+def read_graph_runner_stats(runner: Any | None) -> tuple[int, int]:
+    """Return `(hits, fallbacks)` from `Arkos22GraphRunner` (or compatible runner)."""
+    if runner is None:
+        return 0, 0
+    if hasattr(runner, "stats"):
+        st = runner.stats()
+        return int(st.get("hits", st.get("graph_hits", 0))), int(st.get("fallbacks", st.get("eager_fallbacks", 0)))
+    return int(getattr(runner, "graph_hits", 0)), int(getattr(runner, "eager_fallbacks", 0))
+
+
+def read_opp_pool_graph_stats(opp_pool: Any | None) -> tuple[int, int]:
+    """Return `(opp_cg_hits, opp_cg_fb)` from `ThreeGenOpponentPool.graph_stats()`."""
+    if opp_pool is None or not hasattr(opp_pool, "graph_stats"):
+        return 0, 0
+    st = opp_pool.graph_stats()
+    return int(st.get("hits", st.get("graph_hits", 0))), int(st.get("fallbacks", st.get("eager_fallbacks", 0)))
+
+
+class PipelinedV21PpoCollector:
+    """Native `enc_v21` 3-slab Rust `PpoVecEnv` collector for `Arkos22ESNet` PPO & DAgger training.
+
+    Binds directly to `PpoVecEnv(enc_v21=True, ...)`'s `encode_initial_v21` / `step_and_encode_v21` /
+    `encode_all_for_bootstrap_v21` API, `ThreeGenOpponentPool` (v21/v20/v18 opponents), optional
+    `Arkos22GraphRunner`, true 2-pool async ping-pong overlap (`0.00e+00` bit-identical to sync),
+    and `SearchRgscSeedPool` injection.
+    """
+
+    def __init__(
+        self,
+        *,
+        envs_per_pool: int,
+        base_seed: int,
+        num_threads: int,
+        privileged: bool = True,
+        pool_fraction: float = 0.0,
+        max_decisions: int = 2500,
+        device: torch.device,
+        init_pool_active: bool = False,
+        num_pools: int = 2,
+        map_pool: list[str] | None = None,
+        map_weights: list[float] | None = None,
+        asym_selfplay_prob: float = 0.0,
+        asym_excluded_maps: list[str] | None = None,
+        pack_len_align: int = 16,
+        collect_inc_aux: bool = True,
+        rgsc_restart_prob: float = 0.0,
+        rgsc_min_turn: int = 12,
+        rgsc_max_turn: int = 30,
+        rgsc_max_buf: int = 16384,
+        rgsc_selfplay_only: bool = True,
+        search_rgsc_prob: float = 0.0,
+        search_rgsc_min_turn: int = 10,
+        search_rgsc_max_turn: int = 28,
+        search_rgsc_max_buf: int = 8192,
+        async_overlap: bool = True,
+    ) -> None:
+        assert num_pools in (1, 2), f"num_pools must be 1 or 2, got {num_pools}"
+        self.num_pools = int(num_pools)
+        self.envs_per_pool = int(envs_per_pool)
+        self.total_envs = self.num_pools * self.envs_per_pool
+        self.privileged = bool(privileged)
+        self.pool_fraction = float(pool_fraction)
+        self.device = device
+        self.map_pool = list(map_pool) if map_pool else ["map0"]
+        self.map_weights = list(map_weights) if map_weights else []
+        self.asym_selfplay_prob = float(asym_selfplay_prob)
+        self.asym_excluded_maps = list(asym_excluded_maps) if asym_excluded_maps else []
+        self.pack_len_align = max(1, int(pack_len_align))
+        self.collect_inc_aux = bool(collect_inc_aux)
+        self.rgsc_restart_prob = float(rgsc_restart_prob)
+        self.rgsc_min_turn = int(rgsc_min_turn)
+        self.rgsc_max_turn = int(rgsc_max_turn)
+        self.rgsc_max_buf = max(1, int(rgsc_max_buf))
+        self.rgsc_selfplay_only = bool(rgsc_selfplay_only)
+        self.search_rgsc_prob = assert_valid_search_rgsc_prob(float(search_rgsc_prob))
+        self.search_rgsc_min_turn = int(search_rgsc_min_turn)
+        self.search_rgsc_max_turn = int(search_rgsc_max_turn)
+        self.search_rgsc_max_buf = max(1, int(search_rgsc_max_buf))
+        self.async_overlap = bool(async_overlap and self.num_pools >= 2)
+        self._step_executor: ThreadPoolExecutor | None = (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="v21_pool_step")
+            if self.async_overlap
+            else None
+        )
+        if self.device.type == "cuda":
+            self._pin_act_l: list[torch.Tensor] = [
+                torch.empty((self.envs_per_pool,), dtype=torch.int32, pin_memory=True)
+                for _ in range(self.num_pools)
+            ]
+            self._pin_val_l: list[torch.Tensor] = [
+                torch.empty((2, self.envs_per_pool), dtype=torch.float32, pin_memory=True)
+                for _ in range(self.num_pools)
+            ]
+            self._d2h_events: list[Any] = [torch.cuda.Event() for _ in range(self.num_pools)]
+        else:
+            self._pin_act_l = []
+            self._pin_val_l = []
+            self._d2h_events = []
+        init_frac = self.pool_fraction if init_pool_active else 0.0
+        self.active_pool_frac = float(init_frac)
+        self._pool_fracs = [init_frac for _ in range(self.num_pools)]
+        self._active_group_fracs: list[tuple[int, float]] = []
+        self._active_group_counts: list[tuple[int, int]] = []
+        rgsc_buf_pp = max(1, self.rgsc_max_buf // max(1, self.num_pools))
+        srgsc_buf_pp = max(1, self.search_rgsc_max_buf // max(1, self.num_pools))
+        self._search_rgsc_buf_per_pool: int = int(srgsc_buf_pp)
+        self.search_rgsc_refills: int = 0
+        self._search_rgsc_pool_refills: list[int] = [0] * self.num_pools
+        self.search_rgsc_refill_pushed: int = 0
+
+        def _make_v21_pool(p_idx: int) -> Any:
+            return arknova_rs.PpoVecEnv(
+                n_envs=self.envs_per_pool,
+                base_seed=int(base_seed + p_idx * 10007),
+                num_threads=int(num_threads),
+                v18_housing=True,
+                privileged=self.privileged,
+                pool_fraction=self._pool_fracs[p_idx],
+                max_decisions=int(max_decisions),
+                use_py_rng=False,
+                map_pool=self.map_pool,
+                map_weights=(self.map_weights if self.map_weights else None),
+                asym_selfplay_prob=self.asym_selfplay_prob,
+                asym_excluded_maps=(self.asym_excluded_maps if self.asym_excluded_maps else None),
+                collect_inc_aux=self.collect_inc_aux,
+                rgsc_restart_prob=self.rgsc_restart_prob,
+                rgsc_min_turn=self.rgsc_min_turn,
+                rgsc_max_turn=self.rgsc_max_turn,
+                rgsc_max_buf=rgsc_buf_pp,
+                rgsc_selfplay_only=self.rgsc_selfplay_only,
+                collect_history=True,
+                enc_v20=False,
+                enc_v21=True,
+                search_rgsc_prob=self.search_rgsc_prob,
+                search_rgsc_min_turn=self.search_rgsc_min_turn,
+                search_rgsc_max_turn=self.search_rgsc_max_turn,
+                search_rgsc_max_buf=srgsc_buf_pp,
+            )
+
+        self.pools = [_make_v21_pool(p) for p in range(self.num_pools)]
+        self._has_rgsc = bool(self.pools and hasattr(self.pools[0], "rgsc_stats"))
+        self.states: list[tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]] = [None] * self.num_pools  # type: ignore[list-item]
+        self._prime_initial()
+
+    def _prime_initial(self) -> None:
+        for p in range(self.num_pools):
+            self.states[p] = self.pools[p].encode_initial_v21()
+
+    def close(self) -> None:
+        ex = getattr(self, "_step_executor", None)
+        if ex is not None:
+            self._step_executor = None
+            ex.shutdown(wait=True)
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def sync_opp_pool(self, opp_pool: Any) -> None:
+        if opp_pool is not None and hasattr(opp_pool, "sync_env_encoder_versions"):
+            for pool in self.pools:
+                opp_pool.sync_env_encoder_versions(pool)
+
+    def _quantize_group_counts(self, cleaned: list[tuple[int, float]]) -> list[tuple[int, int]]:
+        """Mirror Rust `compute_group_modes` integer slot counts so sub-slot anneal jitter is a no-op."""
+        n_envs = int(self.envs_per_pool)
+        out: list[tuple[int, int]] = []
+        tot_opp = 0
+        for oid, f in cleaned:
+            n_g = int(round(float(n_envs) * float(f)))
+            if n_g == 0 and f > 0.0:
+                n_g = 1
+            if tot_opp + n_g > n_envs:
+                n_g = max(0, n_envs - tot_opp)
+            if n_g > 0:
+                out.append((int(oid), int(n_g)))
+                tot_opp += n_g
+        return out
+
+    def set_group_fractions(self, groups: list[tuple[int, float]], immediate: bool = False) -> None:
+        cleaned = [(int(oid), float(max(0.0, min(1.0, f)))) for oid, f in groups if float(f) > 1e-9]
+        q_counts = self._quantize_group_counts(cleaned)
+        if (not immediate) and q_counts == self._active_group_counts and bool(self._active_group_fracs) == bool(cleaned):
+            return
+        self._active_group_fracs = list(cleaned)
+        self._active_group_counts = q_counts
+        tot = min(1.0, sum(f for _, f in cleaned))
+        self.active_pool_frac = tot
+        self._pool_fracs = [tot for _ in range(self.num_pools)]
+        for pool in self.pools:
+            pool.set_group_fractions(cleaned, immediate=immediate)
+        if immediate:
+            self._prime_initial()
+
+    def set_pool_fraction(self, frac: float) -> None:
+        f = float(max(0.0, min(1.0, frac)))
+        self._active_group_fracs = []
+        self._active_group_counts = []
+        self.active_pool_frac = f
+        self._pool_fracs = [f for _ in range(self.num_pools)]
+        for pool in self.pools:
+            pool.set_pool_fraction(f)
+
+    def set_opp_snap_id(self, opp_id: int, snap_id: int) -> None:
+        for pool in self.pools:
+            if hasattr(pool, "set_opp_snap_id"):
+                pool.set_opp_snap_id(int(opp_id), int(snap_id))
+
+    def set_asym_selfplay_prob(self, prob: float) -> None:
+        self.asym_selfplay_prob = float(max(0.0, min(1.0, prob)))
+        for pool in self.pools:
+            if hasattr(pool, "set_asym_selfplay_prob"):
+                pool.set_asym_selfplay_prob(self.asym_selfplay_prob)
+
+    def set_rgsc_restart_prob(self, prob: float) -> None:
+        self.rgsc_restart_prob = float(prob)
+        for pool in self.pools:
+            if hasattr(pool, "set_rgsc_restart_prob"):
+                pool.set_rgsc_restart_prob(self.rgsc_restart_prob)
+
+    def set_search_rgsc_prob(self, prob: float) -> None:
+        self.search_rgsc_prob = assert_valid_search_rgsc_prob(float(prob))
+        for pool in self.pools:
+            if hasattr(pool, "set_search_rgsc_prob"):
+                pool.set_search_rgsc_prob(self.search_rgsc_prob)
+
+    def inject_search_rgsc_pool(
+        self,
+        seed_pool: SearchRgscSeedPool,
+        *,
+        prob: float | None = None,
+        max_seeds: int | None = None,
+        base_seed: int | None = None,
+    ) -> int:
+        eff_prob = self.search_rgsc_prob if prob is None else assert_valid_search_rgsc_prob(float(prob))
+        self.search_rgsc_prob = eff_prob
+        cap_pp = max(1, int(self._search_rgsc_buf_per_pool))
+        per_pool_max = (
+            min(cap_pp, max(1, int(max_seeds) // max(1, self.num_pools)))
+            if max_seeds is not None
+            else min(len(seed_pool), cap_pp)
+        )
+        pushed = 0
+        for p_idx, pool in enumerate(self.pools):
+            shuf = (
+                ((int(base_seed) + p_idx * 1009) & 0x7FFF_FFFF_FFFF_FFFF)
+                if base_seed is not None
+                else None
+            )
+            pushed += int(
+                seed_pool.inject_into_ppo_env(
+                    pool,
+                    prob=eff_prob,
+                    max_seeds=per_pool_max,
+                    shuffle_seed=shuf,
+                )
+            )
+        return pushed
+
+    def refill_search_rgsc_if_low(
+        self,
+        seed_pool: SearchRgscSeedPool | None,
+        *,
+        prob: float | None = None,
+        watermark: int | None = None,
+        base_seed: int = 0,
+    ) -> tuple[int, int]:
+        """Per-pool low-watermark auto-refill preventing TTL=1 Search-RGSC buffer starvation.
+
+        Strictly gated on `eff_prob > 0.0` and non-empty `seed_pool` (`0.00e+00` zero-touch no-op
+        whenever `search_rgsc_prob == 0.0` or `seed_pool is None`).
+        """
+        eff_prob = self.search_rgsc_prob if prob is None else assert_valid_search_rgsc_prob(float(prob))
+        if seed_pool is None or eff_prob <= 0.0 or len(seed_pool) == 0 or not self._has_rgsc:
+            return 0, 0
+        pool_n = len(seed_pool)
+        cap_pp = max(1, int(self._search_rgsc_buf_per_pool))
+        if watermark is None:
+            eff_wm = _default_search_rgsc_watermark(pool_n, cap_pp)
+        else:
+            eff_wm = max(1, min(int(watermark), pool_n, cap_pp))
+        per_pool_max = min(pool_n, cap_pp)
+        refills_now = 0
+        pushed_now = 0
+        for p_idx, pool in enumerate(self.pools):
+            st = pool.rgsc_stats()
+            cur_len = int(st.get("search_rgsc_buf_len", 0))
+            if cur_len < eff_wm:
+                refill_idx = self._search_rgsc_pool_refills[p_idx] + 1
+                refill_seed = (int(base_seed) + p_idx * 1009 + refill_idx * 10007) & 0x7FFF_FFFF_FFFF_FFFF
+                n_p = int(
+                    seed_pool.inject_into_ppo_env(
+                        pool,
+                        prob=eff_prob,
+                        max_seeds=per_pool_max,
+                        shuffle_seed=refill_seed,
+                    )
+                )
+                if n_p <= 0:
+                    raise RuntimeError(
+                        f"Search-RGSC auto-refill pushed 0 seeds into pool {p_idx} "
+                        f"(cur_len={cur_len}, watermark={eff_wm}, pool_n={pool_n})!"
+                    )
+                self._search_rgsc_pool_refills[p_idx] = refill_idx
+                self.search_rgsc_refills += 1
+                self.search_rgsc_refill_pushed += n_p
+                refills_now += 1
+                pushed_now += n_p
+        return refills_now, pushed_now
+
+    def drain_audits(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for pool in self.pools:
+            out.extend(pool.drain_completed_audits())
+        return out
+
+    def rgsc_stats(self) -> dict[str, Any]:
+        if not self._has_rgsc:
+            return {
+                "enabled": False,
+                "restart_prob": 0.0,
+                "restarts": 0,
+                "search_rgsc_prob": float(self.search_rgsc_prob),
+                "search_rgsc_buf_len": 0,
+                "search_rgsc_pushed": 0,
+                "search_rgsc_restarts": 0,
+                "search_rgsc_refills": int(self.search_rgsc_refills),
+            }
+        prb_len = pushed = popped = det_skipped = restarts = turn0_resets = 0
+        srgsc_buf = srgsc_pushed = srgsc_restarts = 0
+        rst_turn_num = 0.0
+        for pool in self.pools:
+            st = pool.rgsc_stats()
+            rs = int(st.get("restarts", 0))
+            prb_len += int(st.get("prb_len", 0))
+            pushed += int(st.get("pushed", 0))
+            popped += int(st.get("popped", 0))
+            det_skipped += int(st.get("det_skipped_rng", 0))
+            restarts += rs
+            turn0_resets += int(st.get("turn0_resets", 0))
+            rst_turn_num += float(st.get("mean_restart_turn", 0.0)) * float(rs)
+            srgsc_buf += int(st.get("search_rgsc_buf_len", 0))
+            srgsc_pushed += int(st.get("search_rgsc_pushed", 0))
+            srgsc_restarts += int(st.get("search_rgsc_restarts", 0))
+        return {
+            "enabled": bool(self.rgsc_restart_prob > 0.0 or self.search_rgsc_prob > 0.0),
+            "restart_prob": float(self.rgsc_restart_prob),
+            "prb_len": prb_len,
+            "pushed": pushed,
+            "popped": popped,
+            "det_skipped_rng": det_skipped,
+            "restarts": restarts,
+            "turn0_resets": turn0_resets,
+            "mean_restart_turn": (rst_turn_num / float(restarts)) if restarts > 0 else 0.0,
+            "search_rgsc_prob": float(self.search_rgsc_prob),
+            "search_rgsc_buf_len": srgsc_buf,
+            "search_rgsc_pushed": srgsc_pushed,
+            "search_rgsc_restarts": srgsc_restarts,
+            "search_rgsc_refills": int(self.search_rgsc_refills),
+        }
+
+    @staticmethod
+    def _eval_learner_act_v21(
+        learner_net: Any,
+        gpu_view: dict[str, Any],
+        *,
+        use_bf16: bool,
+        device: torch.device,
+        rollout_graph_runner: Any | None = None,
+        value_head: str = "rl",
+        need_value: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        is_cuda = device.type == "cuda"
+        pk = int(gpu_view.get("pack_len", 1))
+        if rollout_graph_runner is not None:
+            if hasattr(rollout_graph_runner, "forward_rollout_v21"):
+                out = rollout_graph_runner.forward_rollout_v21(
+                    gpu_view,
+                    pack_len=pk,
+                    value_head=value_head,
+                    need_value=need_value,
+                    device=device,
+                )
+                if isinstance(out, dict):
+                    return (
+                        out["logp"].float(),
+                        (out["v_win"].float() if out.get("v_win") is not None else None),
+                        (out["v_mgn"].float() if out.get("v_mgn") is not None else None),
+                    )
+                return out
+            if need_value and "priv_slab" in gpu_view and hasattr(rollout_graph_runner, "forward_joint_pqv"):
+                out = rollout_graph_runner.forward_joint_pqv(gpu_view, value_head=value_head, device=device)
+                return out["logp"].float(), out["v_win"].float(), out["v_mgn"].float()
+            if hasattr(rollout_graph_runner, "forward_policy_only"):
+                out = rollout_graph_runner.forward_policy_only(gpu_view, device=device)
+                return out["logp"].float(), None, None
+            if hasattr(rollout_graph_runner, "forward_act"):
+                return rollout_graph_runner.forward_act(gpu_view, pack_len=pk, need_value=need_value)
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
+            if hasattr(learner_net, "forward_act_v21"):
+                return learner_net.forward_act_v21(gpu_view, pack_len=pk, need_value=need_value, value_head=value_head)
+            if need_value and "priv_slab" in gpu_view:
+                out = learner_net.forward_joint_pqv(gpu_view, pack_len=pk, value_head=value_head)
+                return out["logp"].float(), out["v_win"].float(), out["v_mgn"].float()
+            out = learner_net.forward_policy_only(gpu_view, pack_len=pk)
+            return out["logp"].float(), None, None
+
+    @staticmethod
+    def _rust_step_pool(
+        pool: Any,
+        vw_rgsc: np.ndarray | None,
+        act_l: np.ndarray,
+        act_o: np.ndarray,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+        if vw_rgsc is not None:
+            pool.record_v_world(vw_rgsc)
+        return pool.step_and_encode_v21(act_l, act_o)
+
+    @torch.no_grad()
+    def stagger_envs(
+        self,
+        learner_net: Any,
+        opp_pool: Any | None = None,
+        *,
+        rounds: int = 16,
+        horizon: int = 16,
+        use_bf16: bool = True,
+        rollout_graph_runner: Any | None = None,
+    ) -> float:
+        r_cnt = int(rounds)
+        h_cnt = int(horizon)
+        if r_cnt <= 0 or h_cnt <= 0:
+            return 0.0
+        t0 = time.perf_counter()
+        learner_net.eval()
+        use_async = bool(self.async_overlap and self._step_executor is not None and self.num_pools >= 2)
+        try:
+            for r in range(r_cnt):
+                pending: list[Future[Any] | None] = [None] * self.num_pools
+                try:
+                    for _ in range(h_cnt):
+                        for p in range(self.num_pools):
+                            if pending[p] is not None:
+                                nxt_l, nxt_o, smeta = pending[p].result()
+                                pending[p] = None
+                                self.states[p] = (nxt_l, nxt_o, smeta["next"])
+                            l_slab, opp_groups, meta = self.states[p]
+                            n_l = int(l_slab.get("batch_size", 0))
+                            if n_l > 0:
+                                gpu_v = _to_device_nested_batch(l_slab, self.device)
+                                if hasattr(learner_net, "set_step_context") and "episode_id" in meta:
+                                    learner_net.set_step_context(meta["episode_id"][:n_l])
+                                logp_l, _, _ = self._eval_learner_act_v21(
+                                    learner_net,
+                                    gpu_v,
+                                    use_bf16=use_bf16,
+                                    device=self.device,
+                                    rollout_graph_runner=rollout_graph_runner,
+                                    need_value=False,
+                                )
+                                own_l = gpu_v["opt_slab"]["owner"].long()
+                                cnt_l = gpu_v["opt_slab"]["counts"].long()
+                                act_l_gpu, _, _ = sample_gumbel_max(logp_l, own_l, cnt_l)
+                                act_l_np = act_l_gpu.cpu().numpy().astype(np.int32, copy=True)
+                            else:
+                                act_l_np = np.empty((0,), dtype=np.int32)
+                            if opp_groups and opp_pool is not None:
+                                act_o_np = np.ascontiguousarray(
+                                    opp_pool.infer_opp_groups(opp_groups, deterministic=False), dtype=np.int32
+                                )
+                            else:
+                                act_o_np = np.empty((0,), dtype=np.int32)
+                            if use_async and self._step_executor is not None:
+                                pending[p] = self._step_executor.submit(
+                                    self._rust_step_pool, self.pools[p], None, act_l_np, act_o_np
+                                )
+                            else:
+                                nxt_l, nxt_o, smeta = self.pools[p].step_and_encode_v21(act_l_np, act_o_np)
+                                self.states[p] = (nxt_l, nxt_o, smeta["next"])
+                    for p in range(self.num_pools):
+                        if pending[p] is not None:
+                            nxt_l, nxt_o, smeta = pending[p].result()
+                            pending[p] = None
+                            self.states[p] = (nxt_l, nxt_o, smeta["next"])
+                except Exception:
+                    for p in range(self.num_pools):
+                        if pending[p] is not None:
+                            try:
+                                pending[p].result()
+                            except Exception:
+                                pass
+                            pending[p] = None
+                    raise
+                stratum_slots = [i for i in range(self.envs_per_pool) if (i % r_cnt) == r]
+                if stratum_slots:
+                    for pool in self.pools:
+                        pool.reset_slots(stratum_slots)
+                    self._prime_initial()
+        finally:
+            for pool in self.pools:
+                pool.reset_stats()
+            self._prime_initial()
+        return time.perf_counter() - t0
+
+    @torch.no_grad()
+    def collect_rollout(
+        self,
+        rollout_buf: V21GpuRolloutBuffer,
+        learner_net: Any,
+        opp_pool: Any | None = None,
+        *,
+        horizon: int = 32,
+        use_bf16: bool = True,
+        gamma: float = 0.999,
+        lam: float = 0.97,
+        turn_gae: bool = True,
+        margin_reward_coef: float = 0.0,
+        collect_aux: bool = True,
+        aux_boot_weight: float = 0.0,
+        aux_target_net: Any | None = None,
+        collect_inc_aux: bool = True,
+        inc_aux_boot_weight: float = 0.0,
+        inc_aux_target_net: Any | None = None,
+        rollout_graph_runner: Any | None = None,
+        value_head: str = "rl",
+    ) -> dict[str, Any]:
+        learner_net.eval()
+        rollout_buf.reset()
+        t0 = time.perf_counter()
+        is_cuda = self.device.type == "cuda"
+        use_async = bool(self.async_overlap and self._step_executor is not None and self.num_pools >= 2)
+        last_learner_idx = np.full(self.total_envs, -1, dtype=np.int32)
+        last_learner_ep = np.zeros(self.total_envs, dtype=np.uint64)
+        n_delayed_patched = 0
+        n_delayed_ignored = 0
+
+        def _infer_pool_step(p: int) -> tuple[dict[str, Any], np.ndarray | None, np.ndarray, np.ndarray]:
+            slot_off = p * self.envs_per_pool
+            l_slab, opp_groups, meta = self.states[p]
+            n_l = int(l_slab.get("batch_size", 0))
+            use_pin = bool(is_cuda and self._pin_act_l and n_l <= int(self._pin_act_l[p].shape[0]))
+            act_l_np: np.ndarray
+            vw_np: np.ndarray | None = None
+            vm_np: np.ndarray | None = None
+            if n_l > 0:
+                s0, s1, gpu_v = rollout_buf.stage_v21_slab(l_slab)
+                if hasattr(learner_net, "set_step_context") and "episode_id" in meta:
+                    learner_net.set_step_context(meta["episode_id"][:n_l])
+                logp_l, v_win, v_mgn = self._eval_learner_act_v21(
+                    learner_net,
+                    gpu_v,
+                    use_bf16=use_bf16,
+                    device=self.device,
+                    rollout_graph_runner=rollout_graph_runner,
+                    value_head=value_head,
+                    need_value=True,
+                )
+                assert v_win is not None and v_mgn is not None
+                act_l_gpu, _, old_lp_gpu = sample_gumbel_max(logp_l, gpu_v["owner"].long(), gpu_v["counts"].long())
+                rollout_buf.old_logp[s0:s1].copy_(old_lp_gpu)
+                if use_pin:
+                    self._pin_act_l[p][:n_l].copy_(act_l_gpu, non_blocking=True)
+                    self._pin_val_l[p][0, :n_l].copy_(v_win.float(), non_blocking=True)
+                    self._pin_val_l[p][1, :n_l].copy_(v_mgn.float(), non_blocking=True)
+                    self._d2h_events[p].record()
+                else:
+                    act_l_np = act_l_gpu.cpu().numpy().astype(np.int32, copy=True)
+                    vw_np = v_win.float().cpu().numpy().copy()
+                    vm_np = v_mgn.float().cpu().numpy().copy()
+                l_slots = np.asarray(meta["learner_slots"], dtype=np.int32)
+            else:
+                s0 = s1 = rollout_buf.cur_steps
+                act_l_np = np.empty((0,), dtype=np.int32)
+                l_slots = np.empty((0,), dtype=np.int32)
+
+            if opp_groups and opp_pool is not None:
+                act_o_np = np.ascontiguousarray(
+                    opp_pool.infer_opp_groups(opp_groups, deterministic=False), dtype=np.int32
+                )
+            else:
+                act_o_np = np.empty((0,), dtype=np.int32)
+
+            vw_rgsc: np.ndarray | None = None
+            if n_l > 0:
+                if use_pin:
+                    self._d2h_events[p].synchronize()
+                    act_l_np = self._pin_act_l[p][:n_l].numpy().copy()
+                    vw_np = self._pin_val_l[p][0, :n_l].numpy().copy()
+                    vm_np = self._pin_val_l[p][1, :n_l].numpy().copy()
+                assert vw_np is not None and vm_np is not None
+                rollout_buf.record_step_meta_cpu(
+                    s0,
+                    s1,
+                    chosen_local_np=act_l_np,
+                    v_win_np=vw_np,
+                    v_mgn_np=vm_np,
+                    slot_id_np=l_slots + slot_off,
+                    episode_id_np=np.asarray(meta["episode_id"], dtype=np.uint64),
+                    actor_np=np.asarray(meta["actor"], dtype=np.uint8),
+                    is_turn_np=np.asarray(meta["is_turn"], dtype=np.uint8),
+                    crossed_opp_np=np.asarray(meta["crossed_opp_turn"], dtype=np.uint8),
+                    turn_number_np=np.asarray(meta["turn_number"], dtype=np.int16),
+                    is_rgsc_restart_np=(
+                        np.asarray(meta["is_rgsc_restart"], dtype=np.uint8)
+                        if "is_rgsc_restart" in meta
+                        else None
+                    ),
+                )
+                if self._has_rgsc and self.rgsc_restart_prob > 0.0 and hasattr(self.pools[p], "record_v_world"):
+                    vw_rgsc = np.ascontiguousarray(vw_np, dtype=np.float32)
+
+            ctx = {
+                "p": p,
+                "slot_off": slot_off,
+                "n_l": n_l,
+                "s0": s0,
+                "s1": s1,
+                "l_slots": l_slots,
+                "had_opp": bool(opp_groups),
+            }
+            return ctx, vw_rgsc, act_l_np, act_o_np
+
+        def _commit_pool_step(
+            ctx: dict[str, Any],
+            step_res: tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]],
+        ) -> None:
+            nonlocal n_delayed_patched, n_delayed_ignored
+            p = int(ctx["p"])
+            slot_off = int(ctx["slot_off"])
+            n_l = int(ctx["n_l"])
+            s0 = int(ctx["s0"])
+            s1 = int(ctx["s1"])
+            l_slots = ctx["l_slots"]
+            had_opp = bool(ctx["had_opp"])
+
+            nxt_l, nxt_o, step_meta = step_res
+            self.states[p] = (nxt_l, nxt_o, step_meta["next"])
+
+            if n_l > 0:
+                d_arr = np.asarray(step_meta["done"], dtype=np.uint8)
+                tr_arr = np.asarray(step_meta["truncated"], dtype=np.uint8)
+                rollout_buf.done_cpu[s0:s1] = d_arr[:n_l]
+                rollout_buf.truncated_cpu[s0:s1] = tr_arr[:n_l]
+                rollout_buf.outcome_cpu[s0:s1] = np.asarray(step_meta["outcome_actor"], dtype=np.float32)[:n_l]
+                rollout_buf.vp_margin_cpu[s0:s1] = np.asarray(step_meta["vp_margin_actor"], dtype=np.float32)[:n_l]
+                if (collect_aux or collect_inc_aux) and step_meta.get("final_aux"):
+                    for local_i, fa in step_meta["final_aux"]:
+                        rollout_buf.final_aux_by_idx[s0 + int(local_i)] = fa
+                if (
+                    collect_inc_aux
+                    and rollout_buf.step_break_occ_cpu is not None
+                    and "step_break_occ" in step_meta
+                ):
+                    assert (
+                        rollout_buf.step_first_break_inc_cpu is not None
+                        and rollout_buf.step_total_break_inc_cpu is not None
+                        and rollout_buf.step_cur_stats_cpu is not None
+                    )
+                    sbo = np.asarray(step_meta["step_break_occ"], dtype=np.uint8)[:n_l]
+                    sbi = np.asarray(step_meta["step_break_inc"], dtype=np.float32)[:n_l]
+                    scs = np.asarray(step_meta["step_cur_stats"], dtype=np.int16)[:n_l]
+                    rollout_buf.step_break_occ_cpu[s0:s1] = sbo
+                    rollout_buf.step_first_break_inc_cpu[s0:s1] = sbi
+                    rollout_buf.step_total_break_inc_cpu[s0:s1] = sbi
+                    rollout_buf.step_cur_stats_cpu[s0:s1] = scs
+                if (
+                    self._pool_fracs[p] > 0.0
+                    or had_opp
+                    or (hasattr(self.pools[p], "has_vs_opponent_slots") and self.pools[p].has_vs_opponent_slots())
+                ):
+                    g_slots = l_slots + slot_off
+                    ended = (d_arr[:n_l] != 0) | (tr_arr[:n_l] != 0)
+                    last_learner_idx[g_slots] = np.where(ended, -1, np.arange(s0, s1, dtype=np.int32))
+                    last_learner_ep[g_slots] = rollout_buf.episode_id_cpu[s0:s1]
+
+            ob_list = step_meta.get("opp_break_events")
+            if (
+                collect_inc_aux
+                and ob_list
+                and rollout_buf.step_break_occ_cpu is not None
+                and rollout_buf.step_first_break_inc_cpu is not None
+                and rollout_buf.step_total_break_inc_cpu is not None
+            ):
+                apply_opp_break_events(
+                    ob_list,
+                    last_learner_idx,
+                    last_learner_ep,
+                    step_break_occ=rollout_buf.step_break_occ_cpu,
+                    step_first_break_inc=rollout_buf.step_first_break_inc_cpu,
+                    step_total_break_inc=rollout_buf.step_total_break_inc_cpu,
+                    slot_offset=slot_off,
+                )
+            dt_list = step_meta.get("delayed_terminals")
+            if dt_list:
+                pt, ig = apply_delayed_terminals(
+                    dt_list,
+                    last_learner_idx,
+                    last_learner_ep,
+                    done=rollout_buf.done_cpu,
+                    truncated=rollout_buf.truncated_cpu,
+                    outcome=rollout_buf.outcome_cpu,
+                    vp_margin=rollout_buf.vp_margin_cpu,
+                    final_aux_by_idx=rollout_buf.final_aux_by_idx if (collect_aux or collect_inc_aux) else None,
+                    slot_offset=slot_off,
+                )
+                n_delayed_patched += pt
+                n_delayed_ignored += ig
+
+        if use_async and self._step_executor is not None:
+            pending: list[tuple[Future[Any], dict[str, Any]] | None] = [None] * self.num_pools
+            try:
+                for _ in range(int(horizon)):
+                    for p in range(self.num_pools):
+                        if pending[p] is not None:
+                            fut_prev, ctx_prev = pending[p]
+                            pending[p] = None
+                            _commit_pool_step(ctx_prev, fut_prev.result())
+                        ctx, vw_rgsc, act_l_np, act_o_np = _infer_pool_step(p)
+                        fut = self._step_executor.submit(
+                            self._rust_step_pool, self.pools[p], vw_rgsc, act_l_np, act_o_np
+                        )
+                        pending[p] = (fut, ctx)
+                for p in range(self.num_pools):
+                    if pending[p] is not None:
+                        fut_prev, ctx_prev = pending[p]
+                        pending[p] = None
+                        _commit_pool_step(ctx_prev, fut_prev.result())
+            except Exception:
+                for p in range(self.num_pools):
+                    if pending[p] is not None:
+                        try:
+                            pending[p][0].result()
+                        except Exception:
+                            pass
+                        pending[p] = None
+                raise
+        else:
+            for _ in range(int(horizon)):
+                for p in range(self.num_pools):
+                    ctx, vw_rgsc, act_l_np, act_o_np = _infer_pool_step(p)
+                    step_res = self._rust_step_pool(self.pools[p], vw_rgsc, act_l_np, act_o_np)
+                    _commit_pool_step(ctx, step_res)
+
+        t_rollout_done = time.perf_counter()
+
+        # Bootstrap V(S_T) across all pools (overlapping Rust encode on pool 1 with GPU eval on pool 0)
+        boot_v_win = np.zeros(self.total_envs, dtype=np.float32)
+        boot_v_mgn = np.zeros(self.total_envs, dtype=np.float32)
+        boot_actor = np.zeros(self.total_envs, dtype=np.uint8)
+        boot_is_turn = np.zeros(self.total_envs, dtype=np.uint8)
+        boot_crossed_opp = np.zeros(self.total_envs, dtype=np.uint8)
+        boot_ep = np.zeros(self.total_envs, dtype=np.uint64)
+        do_aux_boot = bool(collect_aux and float(aux_boot_weight) > 0.0)
+        do_inc_boot = bool(collect_inc_aux and float(inc_aux_boot_weight) > 0.0)
+        need_boot_turn = do_aux_boot or do_inc_boot
+        boot_turn = np.zeros(self.total_envs, dtype=np.int16) if need_boot_turn else None
+        boot_aux_bin = np.zeros((self.total_envs, 16), dtype=np.float32) if do_aux_boot else None
+        boot_inc_aux = np.zeros((self.total_envs, INC_AUX_DIM), dtype=np.float32) if do_inc_boot else None
+        boot_cur_stats = np.zeros((self.total_envs, 6), dtype=np.int16) if do_inc_boot else None
+        boot_in_break_p2 = np.zeros(self.total_envs, dtype=np.uint8) if do_inc_boot else None
+        use_boot_cg = bool(
+            rollout_graph_runner is not None
+            and (not do_aux_boot)
+            and (not do_inc_boot)
+            and bool(getattr(rollout_graph_runner, "capture_value_graph", False))
+            and hasattr(rollout_graph_runner, "forward_value_only")
+            and not hasattr(learner_net, "forward_value_v21")
+        )
+
+        boot_futs: list[Future[Any]] | None = (
+            [self._step_executor.submit(self.pools[p].encode_all_for_bootstrap_v21) for p in range(self.num_pools)]
+            if (use_async and self._step_executor is not None)
+            else None
+        )
+        for p in range(self.num_pools):
+            off = p * self.envs_per_pool
+            b_slab, b_meta = (
+                boot_futs[p].result() if boot_futs is not None else self.pools[p].encode_all_for_bootstrap_v21()
+            )
+            b_n = int(b_slab.get("batch_size", self.envs_per_pool))
+            gb = _to_device_nested_batch(b_slab, self.device)
+            pk_b = int(gb.get("pack_len", 1))
+            if hasattr(learner_net, "set_bootstrap_context") and "episode_id" in b_meta:
+                learner_net.set_bootstrap_context(b_meta["episode_id"][:b_n])
+            if use_boot_cg:
+                vout = rollout_graph_runner.forward_value_only(gb, value_head=value_head, device=self.device)
+                abin = None
+                ainc = None
+            else:
+                with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
+                    if hasattr(learner_net, "forward_value_v21"):
+                        vout = learner_net.forward_value_v21(gb, pack_len=pk_b, value_head=value_head)
+                    else:
+                        vout = learner_net.forward_value_only(gb, pack_len=pk_b, value_head=value_head)
+                    abin = vout.get("aux_binary")
+                    ainc = vout.get("aux_inc_world")
+                    if (
+                        do_aux_boot
+                        and do_inc_boot
+                        and aux_target_net is not None
+                        and inc_aux_target_net is aux_target_net
+                    ):
+                        tgt_vout = aux_target_net.forward_value_only(gb, pack_len=pk_b, value_head=value_head)
+                        abin = tgt_vout.get("aux_binary")
+                        ainc = tgt_vout.get("aux_inc_world")
+                    else:
+                        if do_aux_boot and aux_target_net is not None:
+                            abin = aux_target_net.forward_value_only(gb, pack_len=pk_b, value_head=value_head).get("aux_binary")
+                        if do_inc_boot and inc_aux_target_net is not None:
+                            ainc = inc_aux_target_net.forward_value_only(gb, pack_len=pk_b, value_head=value_head).get("aux_inc_world")
+            boot_v_win[off : off + b_n] = vout["v_win"].float().cpu().numpy()
+            boot_v_mgn[off : off + b_n] = vout["v_mgn"].float().cpu().numpy()
+            boot_actor[off : off + b_n] = np.asarray(b_meta["actor"], dtype=np.uint8)
+            boot_is_turn[off : off + b_n] = np.asarray(b_meta["is_turn"], dtype=np.uint8)
+            boot_crossed_opp[off : off + b_n] = np.asarray(b_meta["crossed_opp_turn"], dtype=np.uint8)
+            boot_ep[off : off + b_n] = np.asarray(b_meta["episode_id"], dtype=np.uint64)
+            if boot_turn is not None:
+                boot_turn[off : off + b_n] = np.asarray(b_meta["turn_number"], dtype=np.int16)
+            if do_aux_boot and abin is not None and boot_aux_bin is not None:
+                # Arkos22ESNet.aux_binary returns raw logits; convert to probabilities in (0, 1) for gae.py!
+                boot_aux_bin[off : off + b_n] = torch.sigmoid(abin.float()).cpu().numpy()
+            if do_inc_boot and ainc is not None:
+                assert boot_inc_aux is not None and boot_cur_stats is not None and boot_in_break_p2 is not None
+                boot_inc_aux[off : off + b_n] = ainc.float().cpu().numpy()
+                boot_cur_stats[off : off + b_n] = np.asarray(b_meta["boot_cur_stats"], dtype=np.int16)
+                boot_in_break_p2[off : off + b_n] = np.asarray(b_meta["boot_in_break_phase2"], dtype=np.uint8)
+
+        n_tot = rollout_buf.cur_steps
+        gae_res = compute_turn_gae(
+            n_envs=self.total_envs,
+            tick_starts=rollout_buf.tick_starts,
+            tick_ends=rollout_buf.tick_ends,
+            slot_id=rollout_buf.slot_id_cpu[:n_tot],
+            episode_id=rollout_buf.episode_id_cpu[:n_tot],
+            actor=rollout_buf.actor_cpu[:n_tot],
+            is_turn=rollout_buf.is_turn_cpu[:n_tot],
+            crossed_opp_turn=rollout_buf.crossed_opp_cpu[:n_tot],
+            done=rollout_buf.done_cpu[:n_tot],
+            truncated=rollout_buf.truncated_cpu[:n_tot],
+            outcome=rollout_buf.outcome_cpu[:n_tot],
+            vp_margin=rollout_buf.vp_margin_cpu[:n_tot],
+            v_win=rollout_buf.v_win_cpu[:n_tot],
+            v_mgn=rollout_buf.v_mgn_cpu[:n_tot],
+            boot_v_win=boot_v_win,
+            boot_v_mgn=boot_v_mgn,
+            boot_actor=boot_actor,
+            boot_is_turn=boot_is_turn,
+            boot_crossed_opp=boot_crossed_opp,
+            boot_ep=boot_ep,
+            gamma=gamma,
+            lam=lam,
+            turn_gae=turn_gae,
+            margin_reward_coef=margin_reward_coef,
+            turn_number=rollout_buf.turn_number_cpu[:n_tot] if (collect_aux or collect_inc_aux) else None,
+            final_aux_by_idx=rollout_buf.final_aux_by_idx if (collect_aux or collect_inc_aux) else None,
+            boot_turn_number=boot_turn,
+            boot_aux_scalars=None,
+            boot_aux_binary=boot_aux_bin,
+            aux_boot_weight=float(aux_boot_weight) if do_aux_boot else 0.0,
+            step_break_occ=(rollout_buf.step_break_occ_cpu[:n_tot] if (collect_inc_aux and rollout_buf.step_break_occ_cpu is not None) else None),
+            step_first_break_inc=(rollout_buf.step_first_break_inc_cpu[:n_tot] if (collect_inc_aux and rollout_buf.step_first_break_inc_cpu is not None) else None),
+            step_total_break_inc=(rollout_buf.step_total_break_inc_cpu[:n_tot] if (collect_inc_aux and rollout_buf.step_total_break_inc_cpu is not None) else None),
+            step_cur_stats=(rollout_buf.step_cur_stats_cpu[:n_tot] if (collect_inc_aux and rollout_buf.step_cur_stats_cpu is not None) else None),
+            boot_cur_stats=boot_cur_stats,
+            boot_in_break_phase2=boot_in_break_p2,
+            boot_inc_aux=boot_inc_aux,
+            inc_aux_boot_weight=float(inc_aux_boot_weight) if do_inc_boot else 0.0,
+        )
+        rollout_buf.set_gae_targets(
+            gae_res.adv,
+            gae_res.ret_win,
+            gae_res.ret_mgn,
+            gae_res.td_valid,
+            aux_valid=gae_res.aux_valid,
+            aux_scalars=gae_res.aux_scalars,
+            aux_binary=gae_res.aux_binary,
+            inc_aux_targets=gae_res.inc_aux_targets,
+            inc_aux_weights=gae_res.inc_aux_weights,
+        )
+        vm = gae_res.td_valid > 0.5
+        if int(vm.sum()) > 1:
+            rw_v = gae_res.ret_win[vm]
+            vw_v = rollout_buf.v_win_cpu[:n_tot][vm]
+            var_rw = float(np.var(rw_v))
+            ev_win = float(1.0 - np.var(rw_v - vw_v) / var_rw) if var_rw > 1e-8 else 0.0
+            rm_v = gae_res.ret_mgn[vm]
+            vm_v = rollout_buf.v_mgn_cpu[:n_tot][vm]
+            var_rm = float(np.var(rm_v))
+            ev_mgn = float(1.0 - np.var(rm_v - vm_v) / var_rm) if var_rm > 1e-8 else 0.0
+            val_sat_frac = float((np.abs(vw_v) >= 0.80).mean())
+        else:
+            ev_win = ev_mgn = val_sat_frac = 0.0
+        t_gae_done = time.perf_counter()
+        return {
+            "n_decisions": n_tot,
+            "n_options": rollout_buf.cur_opts,
+            "avg_opts": float(rollout_buf.cur_opts) / float(max(1, n_tot)),
+            "rollout_s": t_rollout_done - t0,
+            "gae_s": t_gae_done - t_rollout_done,
+            "n_done": int(rollout_buf.done_cpu[:n_tot].sum()),
+            "n_trunc": int(rollout_buf.truncated_cpu[:n_tot].sum()),
+            "delayed_patched": n_delayed_patched,
+            "delayed_ignored": n_delayed_ignored,
+            "ev_win": ev_win,
+            "ev_mgn": ev_mgn,
+            "val_sat_frac": val_sat_frac,
+            "aux_cov": float((gae_res.aux_valid > 0.0).mean()) if gae_res.aux_valid is not None else 0.0,
+        }
+
+
+class V21MixedOpponentScheduler:
+    """Coexisting Stratified PFSP (`opp_id=1`) + Annealed External Opponents (`opp_id>=2`) for `ThreeGenOpponentPool`.
+
+    Route-1 parity contract:
+      - `opp_id=1` is ALWAYS reserved for `StratifiedPFSPLeague` (NEVER overwritten by external opponents!).
+      - `opp_id=2,3,...` hold heterogeneous frozen opponents (`v21`/`v20`/`v18`) with independent
+        `ext_start_decisions`, linear anneal (`ext_anneal_start_m -> ext_anneal_end_m`), and optional
+        WR-gated auto-retirement (`ext_retire_wr`, `ext_retire_min_games`).
+      - Records exact per-group rolling & cumulative WR plus exact `opp_snap_id` attribution into `league`.
+    """
+
+    def __init__(
+        self,
+        *,
+        pfsp_frac: float,
+        pfsp_start_decisions: int,
+        ext_labels: list[str],
+        ext_fracs: list[float],
+        ext_start_decisions: int,
+        ext_anneal_start_m: float = 0.0,
+        ext_anneal_end_m: float = 0.0,
+        ext_retire_wr: float = 0.0,
+        ext_retire_min_games: int = 200,
+    ) -> None:
+        if len(ext_labels) != len(ext_fracs):
+            raise ValueError(f"ext_labels len {len(ext_labels)} != ext_fracs len {len(ext_fracs)}")
+        self.pfsp_frac = float(max(0.0, pfsp_frac))
+        self.pfsp_start_decisions = int(max(0, pfsp_start_decisions))
+        self.ext_start_decisions = int(max(0, ext_start_decisions))
+        self.ext_anneal_start_m = float(ext_anneal_start_m)
+        self.ext_anneal_end_m = float(ext_anneal_end_m)
+        self.ext_retire_wr = float(ext_retire_wr)
+        self.ext_retire_min_games = int(max(1, ext_retire_min_games))
+
+        self.has_pfsp: bool = self.pfsp_frac > 0.0
+        self.group_labels: dict[int, str] = {}
+        self.ext_base_fracs: dict[int, float] = {}
+        self.ext_retired: dict[int, bool] = {}
+        self.wr_windows: dict[int, deque[float]] = {}
+        self.total_games: dict[int, int] = {}
+        self.total_wins: dict[int, float] = {}
+
+        if self.has_pfsp:
+            self.group_labels[1] = "pfsp"
+            self.wr_windows[1] = deque(maxlen=400)
+            self.total_games[1] = 0
+            self.total_wins[1] = 0.0
+
+        for idx, (raw_lbl, frac) in enumerate(zip(ext_labels, ext_fracs)):
+            oid = 2 + idx
+            lbl = str(raw_lbl)
+            if lbl in self.group_labels.values():
+                lbl = f"{lbl}#{oid}"
+            self.group_labels[oid] = lbl
+            self.ext_base_fracs[oid] = float(max(0.0, frac))
+            self.ext_retired[oid] = False
+            self.wr_windows[oid] = deque(maxlen=400)
+            self.total_games[oid] = 0
+            self.total_wins[oid] = 0.0
+
+    def _ext_anneal_mult(self, total_dec: int) -> float:
+        if self.ext_anneal_end_m <= self.ext_anneal_start_m:
+            return 1.0
+        s_dec = self.ext_anneal_start_m * 1e6
+        e_dec = self.ext_anneal_end_m * 1e6
+        if float(total_dec) <= s_dec:
+            return 1.0
+        if float(total_dec) >= e_dec:
+            return 0.0
+        return max(0.0, 1.0 - (float(total_dec) - s_dec) / (e_dec - s_dec))
+
+    def compute_active_groups(self, total_dec: int, league_size: int) -> list[tuple[int, float]]:
+        out: list[tuple[int, float]] = []
+        if self.has_pfsp and self.pfsp_frac > 0.0 and total_dec >= self.pfsp_start_decisions and league_size > 0:
+            out.append((1, self.pfsp_frac))
+        if total_dec >= self.ext_start_decisions:
+            mult = self._ext_anneal_mult(total_dec)
+            if mult > 1e-6:
+                for oid, base_f in self.ext_base_fracs.items():
+                    if self.ext_retired.get(oid, False):
+                        continue
+                    eff_f = base_f * mult
+                    if eff_f >= 0.005:
+                        out.append((oid, eff_f))
+        return out
+
+    def record_audits(
+        self,
+        audits: list[dict[str, Any]],
+        league: StratifiedPFSPLeague | None,
+        pfsp_rot_gen: int,
+        gen_to_snap: dict[int, int] | None = None,
+    ) -> list[str]:
+        pfsp_by_snap: dict[int, list[float]] = {}
+        pfsp_active_wins = 0.0
+        pfsp_active_games = 0
+        retired_msgs: list[str] = []
+        for g in audits:
+            if g.get("is_selfplay", True) or g.get("truncated", False) or g.get("is_rgsc_restart", False):
+                continue
+            oid = int(g.get("opp_id", 0))
+            if oid not in self.wr_windows:
+                continue
+            ls = int(g.get("learner_seat", 0))
+            w = g.get("winners", [])
+            y = 0.5 if len(w) > 1 else (1.0 if ls in w else 0.0)
+            self.wr_windows[oid].append(y)
+            self.total_games[oid] += 1
+            self.total_wins[oid] = float(self.total_wins.get(oid, 0.0)) + y
+            if oid == 1:
+                gid = int(g.get("opp_snap_id", 0))
+                if gen_to_snap is not None and gid in gen_to_snap:
+                    sid = int(gen_to_snap[gid])
+                    acc = pfsp_by_snap.get(sid)
+                    if acc is None:
+                        pfsp_by_snap[sid] = [y, 1.0]
+                    else:
+                        acc[0] += y
+                        acc[1] += 1.0
+                elif gid == int(pfsp_rot_gen) and pfsp_rot_gen > 0:
+                    pfsp_active_wins += y
+                    pfsp_active_games += 1
+            elif oid >= 2 and self.ext_retire_wr > 0.0 and not self.ext_retired.get(oid, False):
+                if (
+                    self.total_games[oid] >= self.ext_retire_min_games
+                    and len(self.wr_windows[oid]) >= min(400, self.ext_retire_min_games)
+                ):
+                    r_wr = float(sum(self.wr_windows[oid])) / float(len(self.wr_windows[oid]))
+                    if r_wr >= self.ext_retire_wr:
+                        self.ext_retired[oid] = True
+                        retired_msgs.append(
+                            f"[A22 EXT-OPP RETIRED] opp_id={oid} ({self.group_labels[oid]}) "
+                            f"rolling_wr={r_wr:.3f} >= {self.ext_retire_wr:.3f} over {len(self.wr_windows[oid])}g"
+                        )
+        if league is not None:
+            for sid, (sw, sg) in pfsp_by_snap.items():
+                league.record_vs_snap(sid, sw, int(sg))
+            if pfsp_active_games > 0:
+                league.record_vs_active(pfsp_active_wins, pfsp_active_games)
+        return retired_msgs
+
+    def group_wr_summary(self) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for oid, dq in self.wr_windows.items():
+            lbl = self.group_labels[oid]
+            wr = float(sum(dq)) / float(len(dq)) if dq else -1.0
+            tot_g = int(self.total_games[oid])
+            tot_w = float(self.total_wins.get(oid, 0.0))
+            cum_wr = (tot_w / float(tot_g)) if tot_g > 0 else -1.0
+            out[lbl] = {
+                "opp_id": oid,
+                "wr": round(wr, 4),
+                "win_g": len(dq),
+                "cum_wr": round(cum_wr, 4),
+                "tot_w": round(tot_w, 1),
+                "tot_g": tot_g,
+                "retired": bool(self.ext_retired.get(oid, False)),
+            }
+        return out
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "ext_retired": {str(k): bool(v) for k, v in self.ext_retired.items()},
+            "total_games": {str(k): int(v) for k, v in self.total_games.items()},
+            "total_wins": {str(k): float(v) for k, v in self.total_wins.items()},
+        }
+
+    def load_state_dict(self, sd: dict[str, Any] | None) -> None:
+        if not sd or not isinstance(sd, dict):
+            return
+        for k, v in (sd.get("ext_retired") or {}).items():
+            oid = int(k)
+            if oid in self.ext_retired:
+                self.ext_retired[oid] = bool(v)
+        for k, v in (sd.get("total_games") or {}).items():
+            oid = int(k)
+            if oid in self.total_games:
+                self.total_games[oid] = int(v)
+        for k, v in (sd.get("total_wins") or {}).items():
+            oid = int(k)
+            if oid in self.total_games:
+                self.total_wins[oid] = float(v)
+
+
+def refresh_v21_pfsp_opponent(
+    opp_pool: Any,
+    league: StratifiedPFSPLeague,
+    device: torch.device,
+) -> Any | None:
+    """Sample a PFSP snapshot into `opp_id=1` and rebuild `fast_inference` cache & CUDA/HIP graph cleanly."""
+    if opp_pool is None or league.size <= 0:
+        return None
+    if hasattr(opp_pool, "opponents") and 1 in opp_pool.opponents:
+        spec = opp_pool.opponents[1]
+        if hasattr(spec.model, "disable_fast_inference"):
+            spec.model.disable_fast_inference()
+        elif hasattr(spec.model, "_fast_infer_cache"):
+            spec.model._fast_infer_cache = None
+        chosen = league.sample_and_load_opponent(spec.model, device)
+        opp_pool.refresh_opponent_weights(1, src=None)
+        return chosen
+    if hasattr(opp_pool, "_opps") and 1 in opp_pool._opps:
+        mdl, _ = opp_pool._opps[1]
+        if hasattr(mdl, "disable_fast_inference"):
+            mdl.disable_fast_inference()
+        chosen = league.sample_and_load_opponent(mdl, device)
+        mdl.eval()
+        return chosen
+    return None
+
+
+def run_arkos22_ppo_main(
+    args: argparse.Namespace,
+    device: torch.device,
+    use_bf16: bool,
+    run_dir: Path,
+) -> None:
+    """End-to-end native `enc_v21` (`arkos22_es` or `v21_fp`) PPO loop with Critic-Only Warmup, 3-gen opp pool & Search-RGSC."""
+    _, search_rgsc_prob = assert_valid_combined_rgsc_probs(
+        float(args.rgsc_restart_prob), float(args.search_rgsc_prob), max_total=0.35
+    )
+    is_v21_fp_arch = str(getattr(args, "arch", "arkos22_es")) == "v21_fp"
+    default_vgs = 0.50 if is_v21_fp_arch else 0.08
+    native_vgs = float(args.val_enc_grad_scale) if float(args.val_enc_grad_scale) >= 0.0 else default_vgs
+
+    torch.manual_seed(int(args.seed))
+    np.random.seed(int(args.seed))
+    rng = np.random.default_rng(int(args.seed) + 17)
+
+    map_pool = parse_map_pool_arg(args.map_pool)
+    init_map_w: list[float] = []
+    if args.map_weights.strip():
+        mw_tok = args.map_weights.strip().lower()
+        if mw_tok in ("family_balanced", "family", "17family"):
+            init_map_w = list(arknova_rs.family_balanced_weights(map_pool))
+        else:
+            init_map_w = [float(x.strip()) for x in args.map_weights.split(",") if x.strip()]
+            if len(init_map_w) != len(map_pool):
+                raise ValueError(f"--map-weights len {len(init_map_w)} != --map-pool len {len(map_pool)}")
+
+    _v21_ema_fast_pfx: tuple[str, ...] = ()
+    _v21_ema_fast_slices: tuple[tuple[str, tuple[slice, ...]], ...] = ()
+    if is_v21_fp_arch:
+        from python.ppo.model_ppo import MAP_DYN_V20, OPT_NUMBERS_V20, SET_EXTRA_V20
+        from python.ppo.model_v21_fp import (
+            V21_FP_SIDE_PREFIXES,
+            V21_MAP_DYN,
+            V21_OPT_NUMBERS,
+            V21_SET_EXTRA,
+            build_v21_fp_optimizer,
+            graft_v21_fp_from_checkpoint,
+            is_v21_fp_checkpoint,
+            load_v21_fp_checkpoint,
+        )
+
+        _v21_ema_fast_pfx = tuple(f"{pfx}." for pfx in V21_FP_SIDE_PREFIXES)
+        _v21_ema_fast_slices = (
+            ("card_context.weight", (slice(None), slice(SET_EXTRA_V20, V21_SET_EXTRA))),
+            ("map_cell.weight", (slice(None), slice(MAP_DYN_V20, V21_MAP_DYN))),
+            ("opt_dense.weight", (slice(None), slice(OPT_NUMBERS_V20, V21_OPT_NUMBERS))),
+        )
+
+    need_dynamic_board = len(map_pool) > 1 or (len(map_pool) == 1 and map_pool[0].lower() != "map0")
+
+    def _ensure_v21_fp_board_mode(net_obj: Any) -> None:
+        if need_dynamic_board and hasattr(net_obj, "fixed_board_id"):
+            net_obj.fixed_board_id = None
+            if isinstance(getattr(net_obj, "cfg", None), dict):
+                net_obj.cfg["fixed_board_id"] = None
+            if isinstance(getattr(net_obj, "base_ppo_cfg", None), dict):
+                net_obj.base_ppo_cfg["fixed_board_id"] = None
+
+    ckpt_raw: dict[str, Any] | None = None
+    resume_meta: dict[str, Any] = {}
+    total_dec = 0
+    update_idx = 0
+    if args.resume:
+        model, meta, ckpt_raw = load_arkos22_train_ckpt(args.resume, device, use_ema=False, return_raw=True)
+        if is_v21_fp_arch and not _is_v21_fp_model(model):
+            raise ValueError(f"--arch v21_fp --resume {args.resume} loaded non-v21_fp checkpoint ({type(model).__name__})!")
+        if (not is_v21_fp_arch) and _is_v21_fp_model(model):
+            raise ValueError(f"--arch arkos22_es --resume {args.resume} loaded a v21_fp checkpoint; pass --arch v21_fp!")
+        if any(a == "--vrl-head-type" or a.startswith("--vrl-head-type=") for a in sys.argv):
+            req_vrl_ht = str(getattr(args, "vrl_head_type", "hl_gauss")).strip().lower()
+            ckpt_vrl_ht = _get_v21_vrl_head_type(model).strip().lower()
+            if req_vrl_ht != ckpt_vrl_ht:
+                raise ValueError(
+                    f"--resume checkpoint {args.resume} has vrl_head_type={ckpt_vrl_ht!r}, "
+                    f"conflicting with explicit --vrl-head-type={req_vrl_ht!r}"
+                )
+        resume_meta = dict(meta)
+        _set_v21_val_enc_grad_scale(model, native_vgs)
+        if _is_v21_fp_model(model):
+            _ensure_v21_fp_board_mode(model)
+        ema = ModelEMA(
+            model,
+            decay=float(args.ema_decay),
+            extra_fast_prefixes=_v21_ema_fast_pfx,
+            extra_fast_slices=_v21_ema_fast_slices,
+        )
+        ema_sd = ckpt_raw.get("ema_model") if ckpt_raw.get("ema_model") is not None else ckpt_raw.get("ema")
+        if ema_sd is not None:
+            ema.ema.load_state_dict(ema_sd, strict=True)
+            ema.updates = int(ckpt_raw.get("ema_updates", 0))
+            if "ema_slice_updates" in ckpt_raw:
+                ema.slice_updates = int(ckpt_raw["ema_slice_updates"])
+            elif "ema_slice_updates" in resume_meta:
+                ema.slice_updates = int(resume_meta["ema_slice_updates"])
+        if _is_v21_fp_model(ema.ema):
+            _ensure_v21_fp_board_mode(ema.ema)
+        total_dec = int(meta.get("total_decisions", 0))
+        update_idx = int(meta.get("update", 0))
+    elif args.init_from:
+        if is_v21_fp_arch:
+            if is_v21_fp_checkpoint(args.init_from):
+                model, init_meta = load_v21_fp_checkpoint(
+                    args.init_from, device, use_ema=True, strict_v21_inputs=True
+                )
+                init_tag = "LOAD-V21FP"
+            else:
+                model, init_meta = graft_v21_fp_from_checkpoint(
+                    args.init_from,
+                    device,
+                    use_ema=True,
+                    extra_pol_blocks=int(getattr(args, "extra_pol_blocks", 0)),
+                    strict_v21_inputs=True,
+                )
+                init_tag = "GRAFT-FROM-V20"
+            model.ban_upgrade_word_id = -1
+            model.ban_upgrade_card = ""
+            _set_v21_val_enc_grad_scale(model, native_vgs)
+            _ensure_v21_fp_board_mode(model)
+            ema_init_u = int(args.ema_init_updates) if int(args.ema_init_updates) >= 0 else 1000
+            ema = ModelEMA(
+                model,
+                decay=float(args.ema_decay),
+                init_updates=ema_init_u,
+                extra_fast_prefixes=_v21_ema_fast_pfx,
+                extra_fast_slices=_v21_ema_fast_slices,
+            )
+            _ensure_v21_fp_board_mode(ema.ema)
+            if not bool(getattr(args, "no_refresh_static_tables", False)):
+                ref_m = model.refresh_static_tables_from_oracle()
+                ema.ema.refresh_static_tables_from_oracle()
+                print(
+                    f"[V21-FP STATIC-TABLES REFRESH] cards={ref_m['changed_card_ids']} "
+                    f"({ref_m['card_elems_changed']} elems) | boards={ref_m['changed_boards']} "
+                    f"({ref_m['board_elems_changed']} elems) | oracle={ref_m['oracle_encode_file']}",
+                    flush=True,
+                )
+            print(
+                f"[V21-FP {init_tag}] Loaded {args.init_from} (preset={_get_v21_arch_preset(model)}, "
+                f"extra_pol_blocks={int(model.extra_pol_blocks)}, vrl_head=mse, "
+                f"src_dec={int(init_meta.get('total_decisions', 0)):,}) -> reset dec=0, vgs={native_vgs:.3f}, "
+                f"side_lr={float(args.v21_side_lr_mult):.1f}x, slice_lr={float(args.v21_slice_lr_mult):.1f}x, "
+                f"hex_lr={float(args.v21_hex_lr_mult):.2f}x",
+                flush=True,
+            )
+        else:
+            target_vrl_ht = str(getattr(args, "vrl_head_type", "hl_gauss")).strip().lower()
+            model, init_meta, skipped_vrl_keys = load_arkos22_init_from_ckpt(
+                args.init_from,
+                device,
+                target_vrl_head_type=target_vrl_ht,
+                val_enc_grad_scale=native_vgs,
+                use_ema=True,
+            )
+            ema_init_u = int(args.ema_init_updates) if int(args.ema_init_updates) >= 0 else 1000
+            ema = ModelEMA(model, decay=float(args.ema_decay), init_updates=ema_init_u)
+            if skipped_vrl_keys:
+                src_ht = str(init_meta.get("vrl_head_type", "hl_gauss"))
+                print(
+                    f"[A22 INIT-FROM MIGRATE] Loaded {args.init_from} (preset={init_meta.get('arch_preset', 'unknown')}, "
+                    f"src_dec={int(init_meta.get('total_decisions', 0)):,}): migrated v_rl head {src_ht} -> {target_vrl_ht} "
+                    f"(exact-loaded {len(model.state_dict()) - len(skipped_vrl_keys)}/{len(model.state_dict())} keys, "
+                    f"cleanly re-initialized {len(skipped_vrl_keys)} v_rl_{{win,mgn}}_head.* keys) -> reset dec=0, vgs={native_vgs:.3f}",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[A22 INIT-FROM] Loaded {args.init_from} (preset={init_meta.get('arch_preset', 'unknown')}, "
+                    f"vrl_head={model.cfg.vrl_head_type}, src_dec={int(init_meta.get('total_decisions', 0)):,}) "
+                    f"-> reset dec=0, vgs={native_vgs:.3f}",
+                    flush=True,
+                )
+    else:
+        if is_v21_fp_arch:
+            raise ValueError(
+                "--arch v21_fp requires --init-from <v20_checkpoint> (or --resume <v21_fp_checkpoint>); "
+                "FastArkNovaV21FPNet is a zero-init function-preserving graft of a v20 base!"
+            )
+        model = build_arkos22_es_model(
+            args.arch_preset,
+            val_enc_grad_scale=native_vgs,
+            strict_v21_inputs=True,
+            vrl_head_type=str(getattr(args, "vrl_head_type", "hl_gauss")),
+        ).to(device)
+        ema_init_u = max(0, int(args.ema_init_updates)) if int(args.ema_init_updates) >= 0 else 0
+        ema = ModelEMA(model, decay=float(args.ema_decay), init_updates=ema_init_u)
+
+    if _is_v21_fp_model(model):
+        from python.ppo.model_v21_fp import build_v21_fp_optimizer as _build_v21_opt
+
+        optimizer, use_fused_adam = _build_v21_opt(
+            model,
+            lr=float(args.lr),
+            v21_side_lr_mult=float(getattr(args, "v21_side_lr_mult", 15.0)),
+            hex_lr_mult=float(getattr(args, "v21_hex_lr_mult", 0.35)),
+            val_lr_mult=float(args.val_lr_mult),
+            weight_decay=float(args.weight_decay),
+            fused_adam=bool(args.fused_adam),
+            device=device,
+        )
+    else:
+        optimizer, use_fused_adam = build_arkos22_ppo_optimizer(
+            model,
+            lr=float(args.lr),
+            val_lr_mult=float(args.val_lr_mult),
+            weight_decay=float(args.weight_decay),
+            fused_adam=bool(args.fused_adam),
+            device=device,
+        )
+    if ckpt_raw is not None and "optimizer" in ckpt_raw:
+        try:
+            target_pg_meta = [
+                (
+                    float(pg.get("lr_mult", 1.0)),
+                    float(pg.get("weight_decay", 0.0)),
+                    pg.get("role"),
+                    pg.get("group_tag"),
+                )
+                for pg in optimizer.param_groups
+            ]
+            optimizer.load_state_dict(ckpt_raw["optimizer"])
+            for pg, (tgt_mult, tgt_wd, tgt_role, tgt_tag) in zip(optimizer.param_groups, target_pg_meta):
+                pg["fused"] = bool(use_fused_adam)
+                pg["lr_mult"] = tgt_mult
+                pg["weight_decay"] = tgt_wd
+                if tgt_role is not None:
+                    pg["role"] = tgt_role
+                if tgt_tag is not None:
+                    pg["group_tag"] = tgt_tag
+            for st in optimizer.state.values():
+                if isinstance(st, dict) and isinstance(st.get("step"), torch.Tensor):
+                    if use_fused_adam and not st["step"].is_cuda:
+                        st["step"] = st["step"].to(device)
+                    elif (not use_fused_adam) and st["step"].is_cuda:
+                        st["step"] = st["step"].cpu()
+        except ValueError as exc:
+            print(f"[A22 RESUME WARN] Optimizer state mismatch ({exc}); starting fresh AdamW.", flush=True)
+    ckpt_raw = None
+
+    anchor_net: Any | None = None
+    if args.anchor_ckpt.strip() and float(args.anchor_kl_start) > 0.0:
+        try:
+            anchor_net, _ = load_arkos22_train_ckpt(args.anchor_ckpt.strip(), device, use_ema=True)
+        except Exception:
+            if is_v21_fp_arch:
+                from python.ppo.model_v21_fp import graft_v21_fp_from_checkpoint as _graft_anc
+
+                anchor_net, _ = _graft_anc(
+                    args.anchor_ckpt.strip(), device, use_ema=True, extra_pol_blocks=0, strict_v21_inputs=True
+                )
+                _ensure_v21_fp_board_mode(anchor_net)
+            else:
+                anchor_net, _ = load_ppo_checkpoint(args.anchor_ckpt.strip(), device, use_ema=True)
+        anchor_net.eval()
+        for p in anchor_net.parameters():
+            p.requires_grad_(False)
+
+    # Learner Rollout CUDA/HIP Graph (initialized BEFORE opponent pool so opponent graphs mirror policy cleanly)
+    rollout_cg_runner, allow_rocm_cg = build_arkos22_rollout_graph_runner(
+        model,
+        device=device,
+        use_bf16=use_bf16,
+        mode=str(args.rollout_cuda_graph),
+        capture_value_graph=True,
+    )
+
+    # Coexisting Stratified PFSP (`opp_id=1`) + 3-Generation External Opponents (`opp_id>=2`)
+    e_ckpts = [c.strip() for c in args.ext_opp_ckpts.split(",") if c.strip()] if args.ext_opp_ckpts.strip() else []
+    e_fracs = (
+        [float(x.strip()) for x in args.ext_opp_fracs.split(",") if x.strip()]
+        if args.ext_opp_fracs.strip()
+        else [0.10] * len(e_ckpts)
+    )
+    if len(e_fracs) != len(e_ckpts):
+        raise ValueError(f"--ext-opp-fracs len {len(e_fracs)} != --ext-opp-ckpts len {len(e_ckpts)}")
+
+    e_labels: list[str] = []
+    seen_e_lbls: set[str] = {"pfsp"}
+    for idx_lbl, cp in enumerate(e_ckpts, start=2):
+        lbl = Path(cp).stem
+        if lbl in seen_e_lbls:
+            lbl = f"{Path(cp).parent.name}/{lbl}"
+        if lbl in seen_e_lbls:
+            lbl = f"{lbl}#{idx_lbl}"
+        seen_e_lbls.add(lbl)
+        e_labels.append(lbl)
+
+    use_pfsp = float(args.pool_fraction) > 0.0
+    v21_opp_sched: V21MixedOpponentScheduler | None = None
+    opp_pool: Any | None = None
+    if use_pfsp or e_ckpts:
+        v21_opp_sched = V21MixedOpponentScheduler(
+            pfsp_frac=float(args.pool_fraction),
+            pfsp_start_decisions=int(args.pool_start_decisions),
+            ext_labels=e_labels,
+            ext_fracs=e_fracs,
+            ext_start_decisions=int(args.ext_opp_start_decisions),
+            ext_anneal_start_m=float(args.ext_opp_anneal_start_m),
+            ext_anneal_end_m=float(args.ext_opp_anneal_end_m),
+            ext_retire_wr=float(args.ext_opp_retire_wr),
+            ext_retire_min_games=int(args.ext_opp_retire_min_games),
+        )
+        if resume_meta.get("mixed_opp_state") is not None:
+            v21_opp_sched.load_state_dict(resume_meta.get("mixed_opp_state"))
+        opp_pool = build_three_gen_opp_pool(
+            device,
+            bf16=use_bf16,
+            fast_inference=True,
+            use_cuda_graph=(rollout_cg_runner is not None),
+            allow_rocm=allow_rocm_cg,
+        )
+        if use_pfsp:
+            pfsp_shell = copy.deepcopy(ema.ema).to(device).eval()
+            for p in pfsp_shell.parameters():
+                p.requires_grad_(False)
+            opp_pool.register_model(1, pfsp_shell, name="pfsp_v21", expected_version=21)
+        for idx_e, c_path in enumerate(e_ckpts, start=2):
+            opp_pool.register_opponent(idx_e, c_path, use_ema=True)
+
+    league = StratifiedPFSPLeague(seed=int(args.seed) + 31)
+    if args.resume and use_pfsp:
+        def _a22_ema_m_key(p: Path) -> float:
+            m = re.search(r"ema_([0-9]+(?:\.[0-9]+)?)M\.pt$", p.name)
+            return float(m.group(1)) if m else 0.0
+
+        for mp in sorted(run_dir.glob("ema_*M.pt"), key=_a22_ema_m_key):
+            try:
+                m_net, m_meta = load_arkos22_train_ckpt(mp, torch.device("cpu"), use_ema=True)
+                league.add_ema_snapshot(m_net, int(m_meta.get("total_decisions", 0)), milestone=True)
+            except Exception:
+                pass
+        league.add_ema_snapshot(ema.ema, total_dec, milestone=False)
+        n_restored = restore_league_meta(league, resume_meta.get("league_state"))
+        if n_restored > 0:
+            print(f"[A22 RESUME] Restored PFSP WR metadata for {n_restored}/{league.size} snapshots.", flush=True)
+    elif use_pfsp and total_dec >= int(args.pool_start_decisions):
+        league.add_ema_snapshot(ema.ema, total_dec, milestone=True)
+
+    effective_env_seed = (
+        int(args.seed) ^ ((int(update_idx) * 0x9E37_79B9) & 0xFFFF_FFFF)
+        if (args.resume and update_idx > 0)
+        else int(args.seed)
+    )
+    init_asym_prob = (
+        float(args.asym_selfplay_prob)
+        if float(total_dec) >= float(args.asym_start_m) * 1e6
+        else 0.0
+    )
+    init_groups = v21_opp_sched.compute_active_groups(total_dec, league.size) if v21_opp_sched is not None else []
+    pfsp_rot_gen = 0
+    pfsp_gen_to_snap: dict[int, int] = {}
+    updates_since_rotate = 0
+
+    max_steps = int(args.num_pools) * int(args.envs_per_pool) * int(args.horizon)
+    rollout_buf = V21GpuRolloutBuffer(
+        max_steps=max_steps,
+        device=device,
+        privileged=True,
+        pack_len_align=int(args.pack_len_align),
+        collect_inc_aux=True,
+    )
+    collector = PipelinedV21PpoCollector(
+        envs_per_pool=int(args.envs_per_pool),
+        base_seed=effective_env_seed,
+        num_threads=int(args.threads),
+        privileged=True,
+        pool_fraction=float(args.pool_fraction),
+        max_decisions=int(args.max_decisions),
+        device=device,
+        init_pool_active=bool(init_groups),
+        num_pools=int(args.num_pools),
+        map_pool=map_pool,
+        map_weights=init_map_w,
+        asym_selfplay_prob=init_asym_prob,
+        asym_excluded_maps=(["map0", "plana"] if args.asym_exclude_tier_s else None),
+        pack_len_align=int(args.pack_len_align),
+        collect_inc_aux=True,
+        rgsc_restart_prob=float(args.rgsc_restart_prob),
+        rgsc_min_turn=int(args.rgsc_min_turn),
+        rgsc_max_turn=int(args.rgsc_max_turn),
+        rgsc_max_buf=int(args.rgsc_max_buf),
+        rgsc_selfplay_only=(not bool(args.no_rgsc_selfplay_only)),
+        search_rgsc_prob=search_rgsc_prob,
+        search_rgsc_min_turn=int(args.search_rgsc_min_turn),
+        search_rgsc_max_turn=int(args.search_rgsc_max_turn),
+        search_rgsc_max_buf=int(args.search_rgsc_max_buf),
+        async_overlap=(not bool(getattr(args, "no_async_overlap", False))),
+    )
+    if opp_pool is not None:
+        collector.sync_opp_pool(opp_pool)
+        if any(oid == 1 for oid, _ in init_groups):
+            _ch0 = refresh_v21_pfsp_opponent(opp_pool, league, device)
+            if _ch0 is not None:
+                pfsp_rot_gen += 1
+                pfsp_gen_to_snap[pfsp_rot_gen] = int(_ch0.snap_id)
+                collector.set_opp_snap_id(1, pfsp_rot_gen)
+        if init_groups:
+            collector.set_group_fractions(init_groups, immediate=True)
+
+    # Optional clean Search-RGSC seed injection (rejects v7_turbo fail-closed!)
+    search_rgsc_pool: SearchRgscSeedPool | None = None
+    if args.search_rgsc_seeds.strip():
+        search_rgsc_pool = SearchRgscSeedPool.load_jsonl(
+            args.search_rgsc_seeds.strip(),
+            min_turn=int(args.search_rgsc_min_turn),
+            max_turn=int(args.search_rgsc_max_turn),
+        )
+        n_pushed = collector.inject_search_rgsc_pool(
+            search_rgsc_pool,
+            prob=search_rgsc_prob,
+            base_seed=effective_env_seed,
+        )
+        print(
+            f"[SEARCH-RGSC INIT] Loaded {len(search_rgsc_pool)} clean seeds from {args.search_rgsc_seeds.strip()} "
+            f"-> pushed {n_pushed} across {collector.num_pools} pools (prob={search_rgsc_prob:.3f})",
+            flush=True,
+        )
+
+    if int(args.stagger_rounds) > 0 and int(args.stagger_horizon) > 0:
+        stag_s = collector.stagger_envs(
+            model,
+            opp_pool,
+            rounds=int(args.stagger_rounds),
+            horizon=int(args.stagger_horizon),
+            use_bf16=use_bf16,
+            rollout_graph_runner=rollout_cg_runner,
+        )
+        print(f"[A22 STAGGER] R={args.stagger_rounds}x{args.stagger_horizon} ({stag_s:.2f}s)", flush=True)
+        if search_rgsc_pool is not None and search_rgsc_prob > 0.0:
+            _rf_cnt, _rf_push = collector.refill_search_rgsc_if_low(
+                search_rgsc_pool,
+                prob=search_rgsc_prob,
+                base_seed=effective_env_seed,
+            )
+            if _rf_cnt > 0:
+                print(
+                    f"[SEARCH-RGSC REFILL post-stagger] refills=+{_rf_cnt} (total={collector.search_rgsc_refills}) "
+                    f"pushed=+{_rf_push}",
+                    flush=True,
+                )
+
+    warmup_dec_target = max(0, int(args.critic_warmup_decisions))
+    in_critic_warmup = bool(warmup_dec_target > 0 and total_dec < warmup_dec_target)
+    pol_has_adam_state = any(
+        (p in optimizer.state and len(optimizer.state[p]) > 0)
+        for pg in optimizer.param_groups
+        if pg.get("role") == "pol"
+        for p in pg["params"]
+    )
+    had_critic_warmup = bool(
+        warmup_dec_target > 0
+        or bool(args.init_from)
+        or bool(resume_meta.get("had_critic_warmup", False))
+    )
+    if args.resume and ("pol_unfreeze_update_idx" in resume_meta) and pol_has_adam_state:
+        pol_unfreeze_update_idx = int(resume_meta["pol_unfreeze_update_idx"])
+        pol_unfreeze_dec = int(resume_meta.get("pol_unfreeze_dec", 0))
+    else:
+        # Fresh run, --init-from, OR resuming a critic-only / optimizer-less checkpoint (e.g. ema_20M.pt):
+        # re-arm post-unfreeze policy warmup & vgs ramp cleanly from current (update_idx, total_dec)!
+        pol_unfreeze_update_idx = int(update_idx)
+        pol_unfreeze_dec = int(total_dec)
+    vgs_ramp_m = max(0.0, float(args.hl_critic_ramp_m))
+    frozen_snap: dict[str, torch.Tensor] | None = None
+    if in_critic_warmup:
+        set_arkos22_critic_warmup_mode(model, True, native_vgs=native_vgs)
+        frozen_snap = snapshot_arkos22_frozen_params(model)
+        print(
+            f"[A22 CRITIC WARMUP] Active for 0 -> {warmup_dec_target/1e6:.1f}M dec "
+            f"(pol_lr=0.0, val_enc_grad_scale=0.0, strict 0.00e+00 drift guard)",
+            flush=True,
+        )
+    else:
+        init_vgs = 0.0 if (had_critic_warmup and vgs_ramp_m > 0.0 and total_dec <= pol_unfreeze_dec) else native_vgs
+        set_arkos22_critic_warmup_mode(model, False, native_vgs=init_vgs)
+        if args.resume and not pol_has_adam_state:
+            print(
+                f"[A22 POST-WARMUP REARM] Cold policy AdamW detected on --resume @ u={update_idx} ({total_dec/1e6:.2f}M) -> "
+                f"armed {int(args.lr_warmup_updates)}-upd pol_lr warmup (start={float(args.lr)/max(1,int(args.lr_warmup_updates)):.2e}) "
+                f"& {vgs_ramp_m:.1f}M vgs ramp (0->{native_vgs:.3f})",
+                flush=True,
+            )
+
+    n_params = sum(p.numel() for p in model.parameters())
+    print(
+        f"[ARKOS22-PPO INIT] arch={_get_v21_arch_name(model)} preset={_get_v21_arch_preset(model)} vrl_head={_get_v21_vrl_head_type(model)} params={n_params:,} | "
+        f"enc=v21 | maps={len(map_pool)} | envs={args.num_pools}x{args.envs_per_pool}x{args.horizon}={max_steps:,}/upd | "
+        f"mb={args.minibatch_size} ep={args.epochs} lam={args.lam:.3f} gclip={args.max_grad_norm:.2f} vgs={native_vgs:.3f} "
+        f"pfsp={args.pool_fraction:.2f}@{args.pool_start_decisions/1e6:.0f}M ext={sum(e_fracs):.2f}({len(e_ckpts)}) "
+        f"anneal={args.ext_opp_anneal_start_m:.0f}->{args.ext_opp_anneal_end_m:.0f}M "
+        f"aux_b={args.aux_boot_weight:.2f}/{args.inc_aux_boot_weight:.2f} asym={args.asym_selfplay_prob:.2f} "
+        f"clutch={int(bool(args.clutch_turn_weighting))} anchor_kl={args.anchor_kl_start:.4f} "
+        f"rgsc={args.rgsc_restart_prob:.2f} s_rgsc={search_rgsc_prob:.2f} fused={use_fused_adam}",
+        flush=True,
+    )
+
+    pending_milestones: list[tuple[int, str]] = []
+    if args.save_milestones_m.strip():
+        for tok in args.save_milestones_m.split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            vm = float(tok)
+            thr = int(round(vm * 1e6))
+            if thr > total_dec:
+                lbl = str(int(round(vm))) if abs(vm - round(vm)) < 1e-6 else tok
+                pending_milestones.append((thr, lbl))
+        pending_milestones.sort(key=lambda x: x[0])
+
+    next_save_dec = (
+        int(((total_dec // int(args.save_every_m * 1e6)) + 1) * args.save_every_m * 1e6)
+        if float(args.save_every_m) > 0.0
+        else (1 << 60)
+    )
+    metrics_f = (run_dir / "metrics.jsonl").open("a", encoding="utf-8")
+    t_sess0 = time.perf_counter()
+    dec_sess0 = total_dec
+    audits_accum: list[dict[str, Any]] = []
+    asym_activated = init_asym_prob > 0.0
+    delayed_patched_accum = 0
+    delayed_ignored_accum = 0
+    _mile_step = max(1, int(round(float(args.pool_milestone_every_m) * 1e6)))
+    _mile_base = max(int(total_dec), int(args.pool_start_decisions))
+    next_mile_dec = ((_mile_base // _mile_step) + 1) * _mile_step
+
+    try:
+        while total_dec < int(args.total_decisions):
+            if in_critic_warmup and total_dec >= warmup_dec_target:
+                if frozen_snap is not None:
+                    verify_arkos22_zero_frozen_drift(model, frozen_snap)
+                    frozen_snap = None
+                pol_unfreeze_update_idx = int(update_idx)
+                pol_unfreeze_dec = int(total_dec)
+                had_critic_warmup = True
+                set_arkos22_critic_warmup_mode(model, False, native_vgs=(0.0 if vgs_ramp_m > 0.0 else native_vgs))
+                in_critic_warmup = False
+                print(
+                    f"[A22 CRITIC WARMUP DONE] Verified 0.00e+00 policy/encoder drift @ u={update_idx} ({total_dec/1e6:.2f}M) -> "
+                    f"unfroze policy w/ {int(args.lr_warmup_updates)}-upd pol_lr warmup "
+                    f"(start={float(args.lr)/max(1,int(args.lr_warmup_updates)):.2e} -> {float(args.lr):.2e}) & "
+                    f"vgs ramp 0->{native_vgs:.3f} over {vgs_ramp_m:.1f}M dec",
+                    flush=True,
+                )
+
+            if (
+                (not asym_activated)
+                and float(args.asym_selfplay_prob) > 0.0
+                and float(total_dec) >= float(args.asym_start_m) * 1e6
+            ):
+                collector.set_asym_selfplay_prob(float(args.asym_selfplay_prob))
+                asym_activated = True
+                print(
+                    f"[A22 ASYM-SP ACTIVE] dec={total_dec/1e6:.2f}M prob={float(args.asym_selfplay_prob):.2f} "
+                    f"excluded={['map0', 'plana'] if args.asym_exclude_tier_s else []}",
+                    flush=True,
+                )
+
+            if v21_opp_sched is not None and opp_pool is not None:
+                if use_pfsp and total_dec >= int(args.pool_start_decisions) and league.size == 0:
+                    league.add_ema_snapshot(ema.ema, total_dec, milestone=True)
+                active_groups = v21_opp_sched.compute_active_groups(total_dec, league.size)
+                pfsp_is_active = any(oid == 1 for oid, _ in active_groups)
+                if pfsp_is_active:
+                    if (
+                        pfsp_rot_gen == 0
+                        or updates_since_rotate >= int(args.pool_rotate_every)
+                        or league.active_is_dominated
+                    ):
+                        _ch = refresh_v21_pfsp_opponent(opp_pool, league, device)
+                        if _ch is not None:
+                            pfsp_rot_gen += 1
+                            pfsp_gen_to_snap[pfsp_rot_gen] = int(_ch.snap_id)
+                            collector.set_opp_snap_id(1, pfsp_rot_gen)
+                        updates_since_rotate = 0
+                collector.set_group_fractions(active_groups, immediate=False)
+
+            val_base_lr, pol_lr, eff_vgs = compute_arkos22_lr_and_vgs(
+                total_dec=total_dec,
+                update_idx=update_idx,
+                in_critic_warmup=in_critic_warmup,
+                had_critic_warmup=had_critic_warmup,
+                pol_unfreeze_update_idx=pol_unfreeze_update_idx,
+                pol_unfreeze_dec=pol_unfreeze_dec,
+                lr_max=float(args.lr),
+                lr_min=float(args.lr_min),
+                warmup_updates=int(args.lr_warmup_updates),
+                schedule_decisions=int(args.schedule_decisions),
+                decay_start_frac=float(args.lr_decay_start),
+                native_vgs=native_vgs,
+                vgs_ramp_m=vgs_ramp_m,
+                init_pol_lr_mult=float(args.init_pol_lr_mult),
+                init_pol_warmup_m=float(args.init_pol_warmup_m),
+            )
+            _set_v21_val_enc_grad_scale(model, float(eff_vgs))
+            for pg in optimizer.param_groups:
+                if pg.get("role") == "pol":
+                    pg["lr"] = 0.0 if in_critic_warmup else (float(pol_lr) * float(pg.get("lr_mult", 1.0)))
+                else:
+                    pg["lr"] = float(val_base_lr) * float(pg.get("lr_mult", 1.0))
+
+            cur_ent = piecewise_ent_schedule(
+                total_dec,
+                float(args.ent_start),
+                float(args.ent_mid),
+                float(args.ent_end),
+                int(round(float(args.ent_mid_m) * 1e6)),
+                int(args.schedule_decisions),
+            )
+            cur_anchor_kl = (
+                float(args.anchor_kl_start) * max(0.0, 1.0 - float(total_dec) / max(1.0, float(args.anchor_kl_end_m) * 1e6))
+                if (anchor_net is not None and float(args.anchor_kl_start) > 0.0 and float(args.anchor_kl_end_m) > 0.0)
+                else 0.0
+            )
+            cur_aux_boot_w = (
+                float(args.aux_boot_weight)
+                if (float(args.aux_boot_weight) > 0.0 and total_dec >= int(round(float(args.aux_boot_warmup_m) * 1e6)))
+                else 0.0
+            )
+            cur_inc_boot_w = (
+                float(args.inc_aux_boot_weight)
+                if (float(args.inc_aux_boot_weight) > 0.0 and total_dec >= int(round(float(args.inc_aux_boot_warmup_m) * 1e6)))
+                else 0.0
+            )
+
+            t_u0 = time.perf_counter()
+            r_stats = collector.collect_rollout(
+                rollout_buf,
+                model,
+                opp_pool,
+                horizon=int(args.horizon),
+                use_bf16=use_bf16,
+                gamma=float(args.gamma),
+                lam=float(args.lam),
+                turn_gae=(not bool(args.no_turn_gae)),
+                margin_reward_coef=float(args.margin_reward_coef),
+                collect_aux=bool(args.use_aux_heads),
+                aux_boot_weight=cur_aux_boot_w,
+                aux_target_net=(ema.ema if (args.aux_boot_ema and cur_aux_boot_w > 0.0) else None),
+                collect_inc_aux=True,
+                inc_aux_boot_weight=cur_inc_boot_w,
+                inc_aux_target_net=(ema.ema if cur_inc_boot_w > 0.0 else None),
+                rollout_graph_runner=rollout_cg_runner,
+                value_head="rl",
+            )
+            u_stats = ppo_update_v21(
+                model,
+                optimizer,
+                rollout_buf,
+                rng,
+                epochs=int(args.epochs),
+                minibatch_size=int(args.minibatch_size),
+                surrogate=str(args.surrogate),
+                clip_eps=float(args.clip_eps),
+                dual_clip=float(args.dual_clip),
+                target_kl=float(args.target_kl),
+                ent_coef=cur_ent,
+                val_coef=float(args.val_coef),
+                mgn_coef=float(args.mgn_coef),
+                aux_coef=float(args.aux_coef) if bool(args.use_aux_heads) else 0.0,
+                inc_aux_world_coef=float(args.inc_aux_world_coef),
+                logit_z_coef=float(args.logit_z_coef),
+                build_ent_scale=float(args.build_ent_scale),
+                intra_logit_z_weight=float(args.intra_logit_z_weight),
+                decouple_uow_ent=bool(args.decouple_uow_ent),
+                max_grad_norm=float(args.max_grad_norm),
+                use_bf16=use_bf16,
+                value_epochs=int(args.value_epochs),
+                kl_check_every=int(args.kl_check_every),
+                anchor_net=(anchor_net if cur_anchor_kl > 0.0 else None),
+                anchor_kl_coef=cur_anchor_kl,
+                freeze_policy=in_critic_warmup,
+                clutch_turn_weighting=bool(args.clutch_turn_weighting),
+                clutch_high_turn=int(args.clutch_high_turn),
+                v21_slice_lr_mult=float(getattr(args, "v21_slice_lr_mult", 1.0)) if _is_v21_fp_model(model) else 1.0,
+                v21_hex_lr_mult=float(getattr(args, "v21_hex_lr_mult", 0.35)),
+            )
+            if u_stats.get("kl_abort", 0.0) <= 0.5:
+                ema.update(model)
+            t_u1 = time.perf_counter()
+
+            update_idx += 1
+            updates_since_rotate += 1
+            total_dec += int(r_stats["n_decisions"])
+            delayed_patched_accum += int(r_stats.get("delayed_patched", 0))
+            delayed_ignored_accum += int(r_stats.get("delayed_ignored", 0))
+            audits_step = collector.drain_audits()
+            audits_accum.extend(audits_step)
+
+            if v21_opp_sched is not None:
+                retire_msgs = v21_opp_sched.record_audits(
+                    audits_step, league, pfsp_rot_gen, gen_to_snap=pfsp_gen_to_snap
+                )
+                for rm in retire_msgs:
+                    print(rm, flush=True)
+                if (not in_critic_warmup) and use_pfsp and total_dec >= int(args.pool_start_decisions):
+                    if league.size == 0 or (update_idx % int(args.pool_snap_every) == 0):
+                        league.add_ema_snapshot(ema.ema, total_dec, milestone=False)
+                    if total_dec >= next_mile_dec:
+                        league.add_ema_snapshot(ema.ema, total_dec, milestone=True)
+                        next_mile_dec += _mile_step
+
+            if search_rgsc_pool is not None and search_rgsc_prob > 0.0:
+                _rf_cnt, _rf_push = collector.refill_search_rgsc_if_low(
+                    search_rgsc_pool,
+                    prob=search_rgsc_prob,
+                    base_seed=effective_env_seed,
+                )
+                if _rf_cnt > 0:
+                    print(
+                        f"[SEARCH-RGSC REFILL u={update_idx} dec={total_dec/1e6:.2f}M] "
+                        f"refills=+{_rf_cnt} (total={collector.search_rgsc_refills}) pushed=+{_rf_push}",
+                        flush=True,
+                    )
+
+            if update_idx % int(args.log_every) == 0 or update_idx == 1 or total_dec >= int(args.total_decisions):
+                aud_sum = _summarize_audits(audits_accum)
+                audits_accum.clear()
+                rgsc_st = collector.rgsc_stats()
+                cg_hits, cg_fb = read_graph_runner_stats(rollout_cg_runner)
+                opp_cg_hits, opp_cg_fb = read_opp_pool_graph_stats(opp_pool)
+                tot_decs = float(total_dec - dec_sess0) / max(1e-6, t_u1 - t_sess0)
+                pfsp_snap_id = int(league.active_snap.snap_id) if league.active_snap is not None else 0
+                pfsp_active_wr = round(float(league.active_snap.ewma_wr), 4) if league.active_snap is not None else -1.0
+                row = {
+                    "update": update_idx,
+                    "decisions": total_dec,
+                    "arch": _get_v21_arch_name(model),
+                    "arch_preset": _get_v21_arch_preset(model),
+                    "vrl_head_type": _get_v21_vrl_head_type(model),
+                    "critic_warmup": int(in_critic_warmup),
+                    "async_overlap": int(collector.async_overlap),
+                    "dec_s_upd": round(float(r_stats["n_decisions"]) / max(1e-6, t_u1 - t_u0), 1),
+                    "dec_s_e2e": round(tot_decs, 1),
+                    "rollout_s": round(float(r_stats["rollout_s"]), 4),
+                    "gae_s": round(float(r_stats["gae_s"]), 4),
+                    "train_s": round(float(u_stats["train_s"]), 4),
+                    "lr": pol_lr,
+                    "lr_val": val_base_lr,
+                    "ent_coef": cur_ent,
+                    "loss_pol": round(float(u_stats["loss_pol"]), 5),
+                    "loss_val": round(float(u_stats["loss_val"]), 4),
+                    "loss_mgn": round(float(u_stats["loss_mgn"]), 4),
+                    "loss_aux": round(float(u_stats.get("loss_aux", 0.0)), 4),
+                    "loss_inc_aux": round(float(u_stats.get("loss_inc_aux", 0.0)), 4),
+                    "ev_win": round(float(r_stats["ev_win"]), 4),
+                    "ev_mgn": round(float(r_stats["ev_mgn"]), 4),
+                    "val_sat_frac": round(float(u_stats["val_sat_frac"]), 4),
+                    "val_enc_grad_scale": round(float(_get_v21_val_enc_grad_scale(model)), 4),
+                    "state_rms": round(float(u_stats.get("state_rms", 0.0)), 4),
+                    "max_raw_logit": round(float(u_stats.get("max_raw_logit", 0.0)), 4),
+                    "grad_norm": round(float(u_stats["grad_norm"]), 3),
+                    "grad_norm_val": round(float(u_stats["grad_norm_val"]), 3),
+                    "ent": round(float(u_stats["entropy"]), 4),
+                    "kl": round(float(u_stats["approx_kl"]), 5),
+                    "kl_max_win": round(float(u_stats["kl_max_win"]), 5),
+                    "clip": round(float(u_stats["clip_frac"]), 4),
+                    "logit_z": round(float(u_stats["logit_z"]), 4),
+                    "anchor_kl": round(float(u_stats["anchor_kl"]), 5),
+                    "aux_boot_w": round(float(cur_aux_boot_w), 4),
+                    "inc_boot_w": round(float(cur_inc_boot_w), 4),
+                    "asym_prob": round(float(collector.asym_selfplay_prob), 4),
+                    "clutch_w": int(bool(args.clutch_turn_weighting)),
+                    "delayed_patched": int(delayed_patched_accum),
+                    "delayed_ignored": int(delayed_ignored_accum),
+                    "pfsp_snap_id": pfsp_snap_id,
+                    "pfsp_size": int(league.size),
+                    "pfsp_active_wr": pfsp_active_wr,
+                    "opp_group_wr": (v21_opp_sched.group_wr_summary() if v21_opp_sched is not None else {}),
+                    "nan_skips": int(u_stats["nan_skips"]),
+                    "kl_stopped": int(u_stats["kl_stopped"]),
+                    "kl_abort": int(u_stats["kl_abort"]),
+                    "cg_hits": cg_hits,
+                    "cg_fb": cg_fb,
+                    "opp_cg_hits": opp_cg_hits,
+                    "opp_cg_fb": opp_cg_fb,
+                    "rgsc_restarts": int(rgsc_st.get("restarts", 0)),
+                    "search_rgsc_restarts": int(rgsc_st.get("search_rgsc_restarts", 0)),
+                    "search_rgsc_buf_len": int(rgsc_st.get("search_rgsc_buf_len", 0)),
+                    "search_rgsc_refills": int(rgsc_st.get("search_rgsc_refills", 0)),
+                    "audit": aud_sum,
+                }
+                if _is_v21_fp_model(model):
+                    for _hk in (
+                        "v21_pol_side_rms",
+                        "v21_val_side_rms",
+                        "v21_cc_rms",
+                        "v21_mc_rms",
+                        "v21_od_rms",
+                        "v21_extra_blocks_rms",
+                    ):
+                        row[_hk] = round(float(u_stats.get(_hk, 0.0)), 6)
+                delayed_patched_accum = 0
+                delayed_ignored_accum = 0
+                metrics_f.write(json.dumps(row) + "\n")
+                metrics_f.flush()
+                _v21_str = (
+                    f" v21=p{row['v21_pol_side_rms']:.4f}/v{row['v21_val_side_rms']:.4f}"
+                    if _is_v21_fp_model(model)
+                    else ""
+                )
+                _srgsc_str = (
+                    f"(buf={rgsc_st.get('search_rgsc_buf_len',0)},rf={rgsc_st.get('search_rgsc_refills',0)})"
+                    if search_rgsc_prob > 0.0
+                    else ""
+                )
+                print(
+                    f"[A22 u={update_idx:4d} dec={total_dec/1e6:6.2f}M{' WARM' if in_critic_warmup else ''}] "
+                    f"e2e={tot_decs:7,.0f}/s | pol={u_stats['loss_pol']:+.4f} v={u_stats['loss_val']:.3f} "
+                    f"m={u_stats['loss_mgn']:.3f} evV={r_stats['ev_win']:+.3f} ent={u_stats['entropy']:.3f} "
+                    f"kl={u_stats['approx_kl']:.4f} gn={u_stats['grad_norm']:.2f}/{u_stats['grad_norm_val']:.2f} "
+                    f"maxL={u_stats.get('max_raw_logit', 0.0):.2f} pfsp=s{pfsp_snap_id}({league.size}) "
+                    f"dt={row['delayed_patched']}/{row['delayed_ignored']} "
+                    f"cg={cg_hits}/{cg_fb} opp_cg={opp_cg_hits}/{opp_cg_fb} "
+                    f"rgsc={rgsc_st.get('restarts',0)}+{rgsc_st.get('search_rgsc_restarts',0)}{_srgsc_str}{_v21_str}",
+                    flush=True,
+                )
+
+            save_meta: dict[str, Any] = {
+                "update": update_idx,
+                "total_decisions": total_dec,
+                "arch_preset": _get_v21_arch_preset(model),
+                "pol_unfreeze_update_idx": int(pol_unfreeze_update_idx),
+                "pol_unfreeze_dec": int(pol_unfreeze_dec),
+                "had_critic_warmup": bool(had_critic_warmup),
+                "league_state": export_league_meta(league),
+            }
+            if v21_opp_sched is not None:
+                save_meta["mixed_opp_state"] = v21_opp_sched.state_dict()
+            while pending_milestones and total_dec >= pending_milestones[0][0]:
+                _thr, _lbl = pending_milestones.pop(0)
+                save_arkos22_train_ckpt(run_dir / f"ema_{_lbl}M.pt", model, ema=ema, optimizer=None, meta=save_meta)
+                save_arkos22_train_ckpt(run_dir / "latest.pt", model, ema=ema, optimizer=optimizer, meta=save_meta)
+            if total_dec >= next_save_dec:
+                save_arkos22_train_ckpt(run_dir / "latest.pt", model, ema=ema, optimizer=optimizer, meta=save_meta)
+                next_save_dec += int(args.save_every_m * 1e6)
+
+        final_meta: dict[str, Any] = {
+            "update": update_idx,
+            "total_decisions": total_dec,
+            "arch_preset": _get_v21_arch_preset(model),
+            "pol_unfreeze_update_idx": int(pol_unfreeze_update_idx),
+            "pol_unfreeze_dec": int(pol_unfreeze_dec),
+            "had_critic_warmup": bool(had_critic_warmup),
+            "league_state": export_league_meta(league),
+        }
+        if v21_opp_sched is not None:
+            final_meta["mixed_opp_state"] = v21_opp_sched.state_dict()
+        save_arkos22_train_ckpt(
+            run_dir / "final.pt",
+            model,
+            ema=ema,
+            optimizer=optimizer,
+            meta=final_meta,
+        )
+        save_arkos22_train_ckpt(
+            run_dir / "latest.pt",
+            model,
+            ema=ema,
+            optimizer=optimizer,
+            meta=final_meta,
+        )
+    finally:
+        metrics_f.close()
+        collector.close()
+
+
 class OppMapPFSPTracker:
     """Unified Target-WR (w*=0.45) soft PFSP over asymmetric opponent maps (50% uniform floor + 50% Laplace)."""
 
@@ -3435,6 +6860,7 @@ class MixedOpponentOrchestrator:
         self.ext_retired: dict[int, bool] = {}
         self.wr_windows: dict[int, deque[float]] = {}
         self.total_games: dict[int, int] = {}
+        self.total_wins: dict[int, float] = {}
 
         if pfsp_template is not None and self.pfsp_frac > 0.0:
             pnet = copy.deepcopy(pfsp_template).to(device).eval()
@@ -3446,6 +6872,7 @@ class MixedOpponentOrchestrator:
             self.group_labels[1] = "pfsp"
             self.wr_windows[1] = deque(maxlen=400)
             self.total_games[1] = 0
+            self.total_wins[1] = 0.0
             self.opp_cg_runners[1] = (
                 CudaGraphRolloutRunner(
                     pnet,
@@ -3485,11 +6912,17 @@ class MixedOpponentOrchestrator:
             for p in net.parameters():
                 p.requires_grad_(False)
             self.opp_nets[oid] = net
-            self.group_labels[oid] = Path(path).stem
+            raw_lbl = Path(path).stem
+            if raw_lbl in self.group_labels.values():
+                raw_lbl = f"{Path(path).parent.name}/{raw_lbl}"
+            if raw_lbl in self.group_labels.values():
+                raw_lbl = f"{raw_lbl}#{oid}"
+            self.group_labels[oid] = raw_lbl
             self.ext_base_fracs[oid] = float(max(0.0, frac))
             self.ext_retired[oid] = False
             self.wr_windows[oid] = deque(maxlen=400)
             self.total_games[oid] = 0
+            self.total_wins[oid] = 0.0
             self.opp_cg_runners[oid] = (
                 CudaGraphRolloutRunner(
                     net,
@@ -3555,6 +6988,11 @@ class MixedOpponentOrchestrator:
             y = 0.5 if len(w) > 1 else (1.0 if ls in w else 0.0)
             self.wr_windows[oid].append(y)
             self.total_games[oid] += 1
+            tw_map = getattr(self, "total_wins", None)
+            if tw_map is None:
+                tw_map = {}
+                self.total_wins = tw_map
+            tw_map[oid] = float(tw_map.get(oid, 0.0)) + y
             if oid == 1:
                 gid = int(g.get("opp_snap_id", 0))
                 if gen_to_snap is not None and gid in gen_to_snap:
@@ -3601,11 +7039,17 @@ class MixedOpponentOrchestrator:
         for oid, dq in self.wr_windows.items():
             lbl = self.group_labels[oid]
             wr = float(sum(dq)) / float(len(dq)) if dq else -1.0
+            tot_g = int(self.total_games[oid])
+            tw_map = getattr(self, "total_wins", None) or {}
+            tot_w = float(tw_map.get(oid, 0.0))
+            cum_wr = (tot_w / float(tot_g)) if tot_g > 0 else -1.0
             out[lbl] = {
                 "opp_id": oid,
                 "wr": round(wr, 4),
                 "win_g": len(dq),
-                "tot_g": int(self.total_games[oid]),
+                "cum_wr": round(cum_wr, 4),
+                "tot_w": round(tot_w, 1),
+                "tot_g": tot_g,
                 "retired": bool(self.ext_retired.get(oid, False)),
             }
         return out
@@ -3614,6 +7058,7 @@ class MixedOpponentOrchestrator:
         return {
             "ext_retired": {str(k): bool(v) for k, v in self.ext_retired.items()},
             "total_games": {str(k): int(v) for k, v in self.total_games.items()},
+            "total_wins": {str(k): float(v) for k, v in (getattr(self, "total_wins", None) or {}).items()},
         }
 
     def load_state_dict(self, sd: dict[str, Any] | None) -> None:
@@ -3627,6 +7072,14 @@ class MixedOpponentOrchestrator:
             oid = int(k)
             if oid in self.total_games:
                 self.total_games[oid] = int(v)
+        tw_map = getattr(self, "total_wins", None)
+        if tw_map is None:
+            tw_map = {}
+            self.total_wins = tw_map
+        for k, v in (sd.get("total_wins") or {}).items():
+            oid = int(k)
+            if oid in self.total_games:
+                tw_map[oid] = float(v)
 
 
 def _summarize_audits(audits: list[dict[str, Any]]) -> dict[str, Any]:
@@ -4047,6 +7500,7 @@ def main() -> None:
     ap.add_argument("--enc-v20", action="store_true", default=False, help="Enable v20 Rust encoder (SET_EXTRA=18, MAP_DYN=21, OPT_NUMBERS=27, V20_GLOBAL=70)")
     ap.add_argument("--graft-v20", action="store_true", default=False, help="Zero-init graft v20 representation channels & parallel side-adapters onto --init-from legacy v18/v19 checkpoint (exact 0.00e+00 Step-0 parity)")
     ap.add_argument("--use-v20-public-history", action="store_true", default=False, help="Feed 128d PublicHistoryTracker into v20 side-adapters (auto-enables collect_history=True & enc_v20=True)")
+    ap.add_argument("--v20-side-hidden", type=int, default=V20_SIDE_HIDDEN, help="Hidden width of parallel pol_v20_side & value_trunk_v20_side adapters (default: 192; e.g. 384 or 512)")
     ap.add_argument("--v20-lr-mult", type=float, default=1.0, help="Differential LR multiplier for newly grafted pol_v20_side & value_trunk_v20_side modules")
     ap.add_argument("--v20-slice-lr-mult", type=float, default=1.0, help="Differential AdamW step multiplier for zero-padded v20 input suffix slices (card_context/map_cell/opt_dense)")
     ap.add_argument("--no-rgsc-selfplay-only", action="store_true", default=False, help="Allow Turn-stratified TTL=1 RGSC midgame restarts on VsOpponent slots too (legacy behavior; default restricts RGSC restarts to SelfPlay slots only)")
@@ -4061,6 +7515,24 @@ def main() -> None:
     ap.add_argument("--rgsc-min-turn", type=int, default=12, help="Turn-stratified TTL=1 RGSC buffer minimum per-player turns_taken (inclusive)")
     ap.add_argument("--rgsc-max-turn", type=int, default=30, help="Turn-stratified TTL=1 RGSC buffer maximum per-player turns_taken (inclusive)")
     ap.add_argument("--rgsc-max-buf", type=int, default=16384, help="Turn-stratified TTL=1 RGSC total fixed-capacity buffer size across pools")
+    # Arkos 2.2-ES (`enc_v21`), `v21_fp` zero-init graft & Search-RGSC opt-in switches (default preserves legacy `ppo` 100%)
+    ap.add_argument("--arch", type=str, default="ppo", choices=["ppo", "arkos22_es", "v21_fp"], help="Model architecture: legacy 'ppo' (FastArkNovaPPONet), native 'arkos22_es' (Arkos22ESNet + enc_v21), or 'v21_fp' (zero-init FP expansion of v20w512 to enc_v21)")
+    ap.add_argument("--arch-preset", type=str, default="wide_trunk", choices=list(ARKOS22_ARCH_PRESETS.keys()), help="Arkos 2.2-ES capacity preset ('base'=28.6M, 'wide_trunk'=41.4M, 'deep_hex'=41.4M)")
+    ap.add_argument("--vrl-head-type", type=str, default="hl_gauss", choices=["hl_gauss", "mse"], help="Arkos 2.2-ES v_rl critic head type: 'hl_gauss' (51-bin default) or 'mse' (Route-1 1B scalar tanh/VP*0.05 MSE; v_search stays HL-Gauss)")
+    ap.add_argument("--v21-side-lr-mult", type=float, default=15.0, help="Differential LR multiplier for v21_fp zero-init side adapters & extra_pol_blocks (default: 15.0)")
+    ap.add_argument("--v21-slice-lr-mult", type=float, default=6.0, help="Differential post-step LR multiplier for v21_fp widened input suffix slices (card_context/map_cell/opt_dense; default: 6.0)")
+    ap.add_argument("--v21-hex-lr-mult", type=float, default=0.35, help="LR dampener for hex_spatial params in v21_fp to curb KL_hex_intra drift (default: 0.35)")
+    ap.add_argument("--extra-pol-blocks", type=int, default=0, help="Optional zero-init extra policy residual blocks appended to v21_fp policy_trunk (default: 0)")
+    ap.add_argument("--no-refresh-static-tables", action="store_true", default=False, help="Skip refreshing v21_fp card_features/board_table buffers from active Python Oracle on --init-from (default: refresh ON)")
+    ap.add_argument("--enc-v21", action="store_true", default=False, help="Enable native enc_v21 3-slab encoder (auto-enabled when --arch arkos22_es)")
+    ap.add_argument("--critic-warmup-decisions", type=int, default=0, help="Strict Critic-Only Warmup decisions for Arkos 2.2-ES (pol_lr=0, val_enc_grad_scale=0.0, verified 0.00e+00 drift)")
+    ap.add_argument("--search-rgsc-prob", type=float, default=0.0, help="Clean Search-RGSC midgame restart probability in [0.0, 0.35] (0.0=exact no-op; v7_turbo rejected fail-closed)")
+    ap.add_argument("--search-rgsc-seeds", type=str, default="", help="Optional path to clean Search-RGSC JSONL/JSONL.GZ trajectory seed file")
+    ap.add_argument("--search-rgsc-min-turn", type=int, default=10, help="Search-RGSC minimum per-player target turn (inclusive)")
+    ap.add_argument("--search-rgsc-max-turn", type=int, default=28, help="Search-RGSC maximum per-player target turn (inclusive)")
+    ap.add_argument("--search-rgsc-max-buf", type=int, default=8192, help="Search-RGSC total fixed-capacity stratified seed buffer size across pools")
+    ap.add_argument("--no-async-overlap", action="store_true", default=False, help="Disable 2-pool async Rust/GPU ping-pong overlap in PipelinedV21PpoCollector")
+    ap.add_argument("--no-gpu-lock", action="store_true", default=False, help="Skip .coop_locks/gpu_heavy.lock (e.g. dedicated cloud GPU)")
     args = ap.parse_args()
     if args.m5_base:
         # Apply Arkos 2.0 M5-Base preset defaults (CLI explicit flags override preset!)
@@ -4299,6 +7771,20 @@ def main() -> None:
         print(f"[INFO] Zeroing dead --inc-aux-obs-coef={args.inc_aux_obs_coef} because --obs-val-coef={args.obs_val_coef} <= 0 (RT-13)")
         args.inc_aux_obs_coef = 0.0
 
+    assert_valid_combined_rgsc_probs(
+        float(args.rgsc_restart_prob), float(args.search_rgsc_prob), max_total=0.35
+    )
+    if args.arch in ("arkos22_es", "v21_fp"):
+        args.enc_v21 = True
+        argv_a22 = {a.split("=", 1)[0] for a in sys.argv[1:] if a.startswith("--")}
+        if "--intra-logit-z-weight" not in argv_a22:
+            args.intra_logit_z_weight = 0.05
+        args.decouple_uow_ent = True
+        if args.arch == "v21_fp":
+            if "--vrl-head-type" in argv_a22 and str(args.vrl_head_type).strip().lower() != "mse":
+                raise ValueError("--arch v21_fp enforces scalar MSE v_rl (refusing --vrl-head-type != mse)!")
+            args.vrl_head_type = "mse"
+
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = run_dir / "config.json"
@@ -4311,6 +7797,17 @@ def main() -> None:
 
     device = torch.device(args.device)
     use_bf16 = (not args.no_bf16) and device.type == "cuda"
+
+    if args.arch in ("arkos22_es", "v21_fp"):
+        def _run_a22() -> None:
+            run_arkos22_ppo_main(args, device, use_bf16, run_dir)
+
+        if device.type == "cuda" and not bool(args.no_gpu_lock):
+            with gpu_heavy_lock(f"Arkos22 PPO train {run_dir.name}", vram_est_gb=6.0):
+                _run_a22()
+        else:
+            _run_a22()
+        return
 
     def _train() -> None:
         mem_gib = mem_available_gib()
@@ -4422,6 +7919,7 @@ def main() -> None:
                     src_model,
                     enc_v20=True,
                     use_v20_public_history=bool(args.use_v20_public_history),
+                    v20_side_hidden=int(args.v20_side_hidden),
                 )
             if args.graft_option_film:
                 src_model, opt_film_grafted = graft_option_film(src_model)
@@ -4493,7 +7991,9 @@ def main() -> None:
             )
             graft_tags = []
             if v20_grafted:
-                graft_tags.append(f"graft_v20(hist={bool(getattr(model, 'use_v20_public_history', False))})")
+                graft_tags.append(
+                    f"graft_v20(hist={bool(getattr(model, 'use_v20_public_history', False))},side={int(getattr(model, 'v20_side_hidden', V20_SIDE_HIDDEN))})"
+                )
             if opt_film_grafted:
                 graft_tags.append("graft_option_film(zero_init=True)")
             if hl_critic_grafted:
@@ -4568,6 +8068,7 @@ def main() -> None:
                 decouple_uow_ent=bool(args.decouple_uow_ent),
                 enc_v20=bool(args.enc_v20 or args.use_v20_public_history),
                 use_v20_public_history=bool(args.use_v20_public_history),
+                v20_side_hidden=int(args.v20_side_hidden),
             ).to(device)
             ema_init_u = max(0, int(args.ema_init_updates)) if int(args.ema_init_updates) >= 0 else 0
             ema = ModelEMA(model, decay=args.ema_decay, init_updates=ema_init_u)
@@ -4888,9 +8389,31 @@ def main() -> None:
             rgsc_max_turn=int(args.rgsc_max_turn),
             rgsc_max_buf=int(args.rgsc_max_buf),
             rgsc_selfplay_only=(not bool(args.no_rgsc_selfplay_only)),
+            search_rgsc_prob=float(args.search_rgsc_prob),
+            search_rgsc_min_turn=int(args.search_rgsc_min_turn),
+            search_rgsc_max_turn=int(args.search_rgsc_max_turn),
+            search_rgsc_max_buf=int(args.search_rgsc_max_buf),
             collect_history=eff_collect_history,
             enc_v20=eff_enc_v20,
         )
+        legacy_search_rgsc_pool: SearchRgscSeedPool | None = None
+        legacy_search_rgsc_prob = float(args.search_rgsc_prob)
+        if args.search_rgsc_seeds.strip():
+            legacy_search_rgsc_pool = SearchRgscSeedPool.load_jsonl(
+                args.search_rgsc_seeds.strip(),
+                min_turn=int(args.search_rgsc_min_turn),
+                max_turn=int(args.search_rgsc_max_turn),
+            )
+            _s_pushed = collector.inject_search_rgsc_pool(
+                legacy_search_rgsc_pool,
+                prob=legacy_search_rgsc_prob,
+                base_seed=effective_env_seed,
+            )
+            print(
+                f"[SEARCH-RGSC INIT] Loaded {len(legacy_search_rgsc_pool)} clean seeds -> pushed {_s_pushed} "
+                f"(prob={legacy_search_rgsc_prob:.3f})",
+                flush=True,
+            )
         rollout_cg_runner: CudaGraphRolloutRunner | None = (
             CudaGraphRolloutRunner(
                 model,
@@ -5036,6 +8559,18 @@ def main() -> None:
                 f"env_seed={effective_env_seed} ({stag_s:.2f}s, stats/audits reset cleanly)",
                 flush=True,
             )
+            if legacy_search_rgsc_pool is not None and legacy_search_rgsc_prob > 0.0:
+                _l_rf_cnt, _l_rf_push = collector.refill_search_rgsc_if_low(
+                    legacy_search_rgsc_pool,
+                    prob=legacy_search_rgsc_prob,
+                    base_seed=effective_env_seed,
+                )
+                if _l_rf_cnt > 0:
+                    print(
+                        f"[SEARCH-RGSC REFILL post-stagger] refills=+{_l_rf_cnt} (total={collector.search_rgsc_refills}) "
+                        f"pushed=+{_l_rf_push}",
+                        flush=True,
+                    )
 
         next_eval_dec = (
             int(((total_dec // int(args.eval_every_m * 1e6)) + 1) * args.eval_every_m * 1e6)
@@ -5673,6 +9208,19 @@ def main() -> None:
                 upd_dt = max(1e-6, t_upd1 - t_upd0)
                 upd_decs = float(r_stats["n_decisions"]) / upd_dt
 
+                if legacy_search_rgsc_pool is not None and legacy_search_rgsc_prob > 0.0:
+                    _l_rf_cnt, _l_rf_push = collector.refill_search_rgsc_if_low(
+                        legacy_search_rgsc_pool,
+                        prob=legacy_search_rgsc_prob,
+                        base_seed=effective_env_seed,
+                    )
+                    if _l_rf_cnt > 0:
+                        print(
+                            f"[SEARCH-RGSC REFILL u={update_idx} dec={total_dec/1e6:.2f}M] "
+                            f"refills=+{_l_rf_cnt} (total={collector.search_rgsc_refills}) pushed=+{_l_rf_push}",
+                            flush=True,
+                        )
+
                 if update_idx % args.log_every == 0 or update_idx == 1:
                     aud_sum = _summarize_audits(audits_accum)
                     audits_accum.clear()
@@ -5820,6 +9368,9 @@ def main() -> None:
                         "opp_wr_groups": (mixed_opp_orch.group_wr_summary() if mixed_opp_orch is not None else {}),
                         "rgsc_prb_sz": int(rgsc_st.get("prb_len", 0)),
                         "rgsc_restarts": int(rgsc_st.get("restarts", 0)),
+                        "search_rgsc_restarts": int(rgsc_st.get("search_rgsc_restarts", 0)),
+                        "search_rgsc_buf_len": int(rgsc_st.get("search_rgsc_buf_len", 0)),
+                        "search_rgsc_refills": int(rgsc_st.get("search_rgsc_refills", 0)),
                         "rgsc_start_t": round(float(rgsc_st.get("mean_restart_turn", 0.0)), 2),
                         "rgsc_pushed": int(rgsc_st.get("pushed", 0)),
                         "rgsc_popped": int(rgsc_st.get("popped", 0)),
@@ -5855,7 +9406,8 @@ def main() -> None:
                             parts = []
                             for lbl, st_g in mixed_opp_orch.group_wr_summary().items():
                                 if st_g["win_g"] > 0:
-                                    parts.append(f"{lbl}={100.0*st_g['wr']:.1f}%({st_g['tot_g']}){'*' if st_g['retired'] else ''}")
+                                    c_s = f"/c{100.0*st_g['cum_wr']:.1f}%" if st_g.get("cum_wr", -1.0) >= 0.0 else ""
+                                    parts.append(f"{lbl}=r{100.0*st_g['wr']:.1f}%{c_s}({st_g['tot_g']}){'*' if st_g['retired'] else ''}")
                             if parts:
                                 opp_wr_s = " [" + " ".join(parts) + "]"
                         elif ext_opp_mgr is not None and aud_sum.get("vs_opp_games", 0) > 0:
@@ -6010,7 +9562,7 @@ def main() -> None:
         finally:
             metrics_f.close()
 
-    if device.type == "cuda":
+    if device.type == "cuda" and not bool(args.no_gpu_lock):
         with gpu_heavy_lock(f"Route 1 PPO train {run_dir.name}", vram_est_gb=3.5):
             _train()
     else:

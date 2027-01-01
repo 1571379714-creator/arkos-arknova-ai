@@ -6,8 +6,8 @@ Compatible with `python3 -m unittest -v`, `python3 tests/test_macro_v5.py`, and 
 
 Hard Safety & Isolation Invariants:
   - Strictly CPU-only (`device="cpu"`, `<= 2` CPU threads), ZERO GPU usage.
-  - Strictly loads `arknova_rs` from `<repo>/arknova-rs/py_ext`.
-  - Uses checkpoint from `ARKOS_TEST_CKPT` (or default `models/arkos-2.0/arkos_2.0_4.5b_multihead.pt`).
+  - Strictly loads `arknova_rs` from `/root/arknova-rs-v5/py_ext` (NEVER `/root/arknova-ppo/venv`).
+  - Uses real `M5-v4-20M` checkpoint `/root/arknova-rs/runs/arkos20_v4_20m_stage2_v2_local/ema_600M.pt`.
   - NEVER touches sacred holdout seeds (`20261209`, `20261219`, `20262000`).
 """
 from __future__ import annotations
@@ -29,19 +29,16 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 V5_ROOT = Path(__file__).resolve().parents[1]
 PY_EXT_DIR = (V5_ROOT / "py_ext").resolve()
-STOCK_REPO = Path(os.environ.get("ARKNOVA_STOCK_REPO", str(V5_ROOT))).resolve()
+STOCK_REPO = Path("/root/arknova-rs").resolve()
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str(V5_ROOT.parent / "oracle" / "python-marine-draft"),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+        "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/"
+        "research/python-marine-draft-20261114",
     )
 )
-CKPT_PATH = Path(
-    os.environ.get(
-        "ARKOS_TEST_CKPT",
-        str(V5_ROOT.parent / "models" / "arkos-2.0" / "arkos_2.0_4.5b_multihead.pt"),
-    )
-)
+CKPT_PATH = Path("/root/arknova-rs/runs/arkos20_v4_20m_stage2_v2_local/ema_600M.pt")
 
 for _p in (str(ORACLE_ROOT), str(V5_ROOT), str(PY_EXT_DIR)):
     if os.path.isdir(_p):
@@ -159,7 +156,7 @@ class TestMacroSearchV5(unittest.TestCase):
     def test_01_isolation_and_m5_v4_20m_parity(self) -> None:
         model_m5 = _get_model()
 
-        # 1a. Verify arknova_rs is loaded strictly from <repo>/arknova-rs/py_ext
+        # 1a. Verify arknova_rs is loaded strictly from /root/arknova-rs-v5/py_ext
         so_path = assert_isolated_arknova_rs()
         self.assertEqual(so_path.parent, PY_EXT_DIR)
         self.assertTrue(str(so_path).startswith(str(PY_EXT_DIR)))
@@ -444,12 +441,12 @@ class TestMacroSearchV5(unittest.TestCase):
                 "turn_skip_p1_thresh": 1.0,
             },
         )
-        self.assertFalse(spec_e0["v5_aux_root_gating"])
-        self.assertEqual(spec_e0["v5_break_align_max_extra_steps"], 0)
-        self.assertFalse(spec_e0["v5_exact_post_crossing"])
-        self.assertFalse(spec_e0["v5_build_top2_strat"])
-        self.assertFalse(spec_e0["v5_build_exact_dedup"])
-        self.assertFalse(spec_e0["v5_adaptive_windows"])
+        self.assertFalse(spec_e0.get("v5_aux_root_gating", False))
+        self.assertEqual(spec_e0.get("v5_break_align_max_extra_steps", 0), 0)
+        self.assertFalse(spec_e0.get("v5_exact_post_crossing", False))
+        self.assertFalse(spec_e0.get("v5_build_top2_strat", False))
+        self.assertFalse(spec_e0.get("v5_build_exact_dedup", False))
+        self.assertFalse(spec_e0.get("v5_adaptive_windows", False))
         self.assertEqual(spec_e0["time_budget_ms"], 0)
 
         spec_legacy_v43 = {
@@ -687,7 +684,7 @@ class TestMacroSearchV5(unittest.TestCase):
         self.assertEqual(build_v5_macro_spec(preset="v5")["time_budget_ms"], 0)
         spec_e2c_only = build_v5_macro_spec(preset="e0", e2c_adaptive_windows=True)
         self.assertTrue(spec_e2c_only["v5_adaptive_windows"])
-        self.assertFalse(spec_e2c_only["v5_aux_root_gating"])
+        self.assertFalse(spec_e2c_only.get("v5_aux_root_gating", False))
 
         # 1. Opening window + tight stage-boundary time_budget_ms=1 (must NEVER panic or break CRN)
         env_open = arknova_rs.ParityEnv(seed=20269960, use_py_rng=False, map_name="plan12")

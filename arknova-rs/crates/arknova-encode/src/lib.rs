@@ -1,6 +1,8 @@
 //! Pure-Rust zero-copy `v17`/`v18` feature encoder (`arknova/rl/encode.py` VERSION=17 + packed PPO fast-path).
 
+pub mod public_history;
 pub mod v17;
+pub mod v21;
 pub mod vocab;
 
 pub use v17::{
@@ -866,7 +868,7 @@ mod tests {
         st.project_tokens.retain(|x| x.0 != pid1);
         st.set_project_token(pid1, 2, ProjectSlotOwner::Blocked);
 
-        // 2. Place two adjacent size-2 standard enclosures + PettingZoo(used=1/3) + ReptileHouse(used=2/7) + Aviary(used=3/5)
+        // 2. Place two adjacent size-2 standard enclosures + PettingZoo(used=1/3) + ReptileHouse(used=2/5) + Aviary(used=3/5)
         let plain_cells: Vec<usize> = (0..vocab::N_CELLS)
             .filter(|&i| (bits.plain_mask & (1u64 << i)) != 0)
             .collect();
@@ -1014,9 +1016,9 @@ mod tests {
         // EncA (empty size 2): rem=2, used=0; EncB (occupied size 2): rem=0, used=2
         assert_eq!((md_me(ca)[13], md_me(ca)[14]), (2, 0));
         assert_eq!((md_me(cc)[13], md_me(cc)[14]), (0, 2));
-        // PettingZoo(1/3): rem=2, used=1; ReptileHouse(2/7): rem=5, used=2; Aviary(3/5): rem=2, used=3
+        // PettingZoo(1/3): rem=2, used=1; ReptileHouse(2/5): rem=3, used=2; Aviary(3/5): rem=2, used=3
         assert_eq!((md_me(pz_cell)[13], md_me(pz_cell)[14]), (2, 1));
-        assert_eq!((md_me(rh_cell)[13], md_me(rh_cell)[14]), (5, 2));
+        assert_eq!((md_me(rh_cell)[13], md_me(rh_cell)[14]), (3, 2));
         assert_eq!((md_me(av_cell)[13], md_me(av_cell)[14]), (2, 3));
         // Boundary separation: cell cb is adjacent to ca (same bldg 0) AND cc (different bldg 1)
         // So cb's same_bldg_nbr sum MUST be exactly 1 (only ca, NOT cc!)
@@ -1041,7 +1043,7 @@ mod tests {
         assert_eq!(&vg[0..4], &[0.5, 0.0, 1.0, 0.5]);
         assert_eq!(&vg[4..8], &[0.0, 0.5, 0.0, 1.0]);
         assert!((vg[8] - 1.0 / 3.0).abs() < 1e-6 && (vg[9] - 2.0 / 3.0).abs() < 1e-6);
-        assert!((vg[10] - 2.0 / 7.0).abs() < 1e-6 && (vg[11] - 5.0 / 7.0).abs() < 1e-6);
+        assert!((vg[10] - 2.0 / 5.0).abs() < 1e-6 && (vg[11] - 3.0 / 5.0).abs() < 1e-6);
         assert!((vg[12] - 3.0 / 5.0).abs() < 1e-6 && (vg[13] - 2.0 / 5.0).abs() < 1e-6);
         assert_eq!(&vg[14..20], &[0.0; 6], "opp has no special enclosures built");
         assert!((vg[20] - 0.2).abs() < 1e-6); // me tucked 2/10
@@ -1701,5 +1703,123 @@ mod tests {
             assert_eq!(nums_v20[i * vocab::OPT_NUMBERS_V20 + 27 + i], 1.0);
         }
         assert!((nums_v20[6 * vocab::OPT_NUMBERS_V20 + 33] - (2.0 / 3.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_reptile_house_cap5_core_v17_and_v18_zero_ood() {
+        use arknova_core::data::AccommodationKind;
+        use arknova_core::hex::Building;
+        use arknova_core::ids::{BuildingKind, CardId, CellId};
+        use arknova_core::state::{ActionKey, Frame};
+
+        let gd = game_data();
+        let mut st = engine::new_game(20373101, gd, false);
+        for _ in 0..40 {
+            if matches!(st.stack.last(), Some(Frame::Turn { .. })) {
+                break;
+            }
+            let o = engine::legal_options(&st, gd);
+            engine::step_trusted(&mut st, &o[0], gd);
+        }
+        let me = engine::to_move(&st) as usize;
+        let bits = &gd.map(st.players[me].zoo.map_id).bits;
+        let rh_cell = (0..vocab::N_CELLS)
+            .find(|&i| (bits.plain_mask & (1u64 << i)) != 0)
+            .expect("plain cell");
+
+        let make_state_with_rh = |used: u8| {
+            let mut s = st.clone();
+            s.players[me].zoo.buildings.clear();
+            s.players[me].zoo.cell_owner = [CellId::INVALID; vocab::N_CELLS];
+            s.players[me].zoo.buildings.push(Building {
+                id: 0,
+                kind: BuildingKind::ReptileHouse,
+                size: 5,
+                cells: 1u64 << rh_cell,
+                occupied: false,
+                used,
+                name: CardId::NONE,
+                extra_size: 0,
+            });
+            s.players[me].zoo.cell_owner[rh_cell] = 0;
+            s.players[me].zoo.sync_masks(bits);
+            s
+        };
+
+        let st_u2 = make_state_with_rh(2);
+        let st_u3 = make_state_with_rh(3);
+        let st_u5 = make_state_with_rh(5);
+
+        // 1. Core housings() enforces official ReptileHouse capacity = 5 (NOT 7!)
+        let rep_cap2 = gd
+            .cards
+            .iter()
+            .find(|c| {
+                c.accommodations
+                    .iter()
+                    .any(|a| a.kind == AccommodationKind::ReptileHouse && a.capacity == 2)
+                    && c.enc_rock == 0
+                    && c.enc_water == 0
+            })
+            .expect("reptile card with ReptileHouse cap=2");
+        let rep_cap3 = gd
+            .cards
+            .iter()
+            .find(|c| {
+                c.accommodations
+                    .iter()
+                    .any(|a| a.kind == AccommodationKind::ReptileHouse && a.capacity == 3)
+                    && c.enc_rock == 0
+                    && c.enc_water == 0
+            })
+            .expect("reptile card with ReptileHouse cap=3");
+
+        assert!(
+            !arknova_core::actions::animals::housings(&st_u2.players[me], rep_cap3, gd).is_empty(),
+            "used=2/5 must fit cap=3 reptile (rem=3)"
+        );
+        assert!(
+            !arknova_core::actions::animals::housings(&st_u3.players[me], rep_cap2, gd).is_empty(),
+            "used=3/5 must fit cap=2 reptile (rem=2)"
+        );
+        assert!(
+            arknova_core::actions::animals::housings(&st_u3.players[me], rep_cap3, gd).is_empty(),
+            "used=3/5 MUST reject cap=3 reptile (rem=2 < 3; old cap=7 bug would have accepted)"
+        );
+        assert!(
+            arknova_core::actions::animals::housings(&st_u5.players[me], rep_cap2, gd).is_empty(),
+            "used=5/5 MUST reject all reptiles (full!)"
+        );
+
+        // 2. v17/v20 (`enc_v20=true`) encodes exact 5-slot used/rem & normalization
+        let opts = vec![ActionKey::Done];
+        let cfg = EncodeConfig {
+            max_seats: 2,
+            privileged: false,
+            compact_option_cells: true,
+            omit_option_effects: true,
+            v18_housing: true,
+        };
+        let b_v20_u2 = encode_batch_v20(&[(&st_u2, opts.as_slice())], cfg, true, gd);
+        let b_v20_u5 = encode_batch_v20(&[(&st_u5, opts.as_slice())], cfg, true, gd);
+        let md2 = &b_v20_u2.base.maps_dyn[rh_cell * vocab::MAP_DYN_V20..(rh_cell + 1) * vocab::MAP_DYN_V20];
+        let md5 = &b_v20_u5.base.maps_dyn[rh_cell * vocab::MAP_DYN_V20..(rh_cell + 1) * vocab::MAP_DYN_V20];
+        assert_eq!((md2[13], md2[14]), (3, 2));
+        assert_eq!((md5[13], md5[14]), (0, 5));
+        assert!((b_v20_u2.v20_global[10] - 2.0 / 5.0).abs() < 1e-6);
+        assert!((b_v20_u2.v20_global[11] - 3.0 / 5.0).abs() < 1e-6);
+        assert!((b_v20_u5.v20_global[10] - 1.0).abs() < 1e-6);
+        assert!((b_v20_u5.v20_global[11] - 0.0).abs() < 1e-6);
+
+        // 3. Reverse (0-OOD guard): frozen v18 (`enc_v20=false`) is 0.000e+00 invariant to ReptileHouse cap/used!
+        let b_v18_u2 = encode_batch(&[(&st_u2, opts.as_slice())], cfg, gd);
+        let b_v18_u5 = encode_batch(&[(&st_u5, opts.as_slice())], cfg, gd);
+        assert_eq!(b_v18_u2.scalars, b_v18_u5.scalars, "v18 scalars must have 0.000e+00 drift");
+        assert_eq!(b_v18_u2.maps_dyn, b_v18_u5.maps_dyn, "v18 maps_dyn must have 0.000e+00 drift");
+        assert_eq!(b_v18_u2.set_extras, b_v18_u5.set_extras, "v18 set_extras must have 0.000e+00 drift");
+        assert_eq!(
+            b_v18_u2.option_numbers, b_v18_u5.option_numbers,
+            "v18 option_numbers must have 0.000e+00 drift"
+        );
     }
 }

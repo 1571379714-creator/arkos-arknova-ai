@@ -30,6 +30,26 @@ class ModelSpec:
 
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
+    "2.2-1.80b": ModelSpec(
+        alias="2.2-1.80b",
+        release_tag="arkos-2.2",
+        filename="arkos_2.2_1.80b_vobs_v2.pt",
+        sha256="e13ab2e4856243fa6f89d0ff1e7922370d3ed1cb2fb8d4a7f16e3e3a47de805e",
+        subdir="arkos-2.2",
+        max_seats=2,
+        engine_family="v22",
+        description="Arkos 2.2 (1.80B FastArkNovaV21FPNet, enc_v21, 2P Marine Draft all 25 maps, zero-leak V_obs v2 + MacroSearch v10)",
+    ),
+    "2.2-universal": ModelSpec(
+        alias="2.2-universal",
+        release_tag="arkos-2.2",
+        filename="arkos_2.2_universal_600m_vobs_v2.pt",
+        sha256="893b8c8617faba773ff6e42b24013c35d92f643c2e6276fa48f0d35f9a82e60e",
+        subdir="arkos-2.2",
+        max_seats=4,
+        engine_family="v22u",
+        description="Arkos 2.2 Universal 600M (FastArkNovaV21UFPNet, enc_v21u, 2P/3P/4P x Base/Marine x Draft/NoDraft/Peaceful x all 25 maps, zero-leak V_obs v2 ECE=1.12% + MacroSearch v10/v10-MP)",
+    ),
     "2.0-4.5b": ModelSpec(
         alias="2.0-4.5b",
         release_tag="arkos-2.0",
@@ -58,21 +78,30 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         subdir="arkos-1.9",
         max_seats=4,
         engine_family="v19",
-        description="Arkos 1.9 Universal 600M (2P/3P/4P x Base/Marine x all 25 maps, V_obs zero-leak)",
+        description="Arkos 1.9 Universal 600M (legacy 2P/3P/4P x Base/Marine x all 25 maps, V_obs zero-leak)",
     ),
 }
 
 _ALIASES = {
+    "2.2": "2.2-1.80b",
+    "1.80b": "2.2-1.80b",
+    "180b": "2.2-1.80b",
+    "arkos-2.2": "2.2-1.80b",
+    "flagship": "2.2-1.80b",
+    "u22": "2.2-universal",
+    "2.2u": "2.2-universal",
+    "2.2-u": "2.2-universal",
+    "2.2-600m": "2.2-universal",
+    "arkos-2.2-universal": "2.2-universal",
+    "universal": "2.2-universal",
     "2.0": "2.0-4.5b",
     "4.5b": "2.0-4.5b",
     "arkos-2.0": "2.0-4.5b",
     "2.0-multihead": "2.0-4.5b",
-    "flagship": "2.0-4.5b",
     "2.0-vobs": "2.0-4.5b-vobs",
     "4.5b-vobs": "2.0-4.5b-vobs",
     "1.9": "1.9-universal",
     "u19": "1.9-universal",
-    "universal": "1.9-universal",
     "arkos-1.9": "1.9-universal",
 }
 
@@ -180,8 +209,8 @@ def ensure_model(
 if __name__ == "__main__":
     import argparse
 
-    ap = argparse.ArgumentParser(description="Download and verify Arkos 1.8 / 1.9 checkpoints from GitHub Releases.")
-    ap.add_argument("models", nargs="*", default=["1.9-universal"], help="Model aliases to download")
+    ap = argparse.ArgumentParser(description="Download and verify Arkos checkpoints from GitHub Releases.")
+    ap.add_argument("models", nargs="*", default=["2.2", "2.2-universal"], help="Model aliases to download")
     ap.add_argument("--models-dir", default=None, help="Target models directory (default: ./models)")
     ap.add_argument("--list", action="store_true", help="List available models")
     args = ap.parse_args()

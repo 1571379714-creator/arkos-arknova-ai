@@ -1,4 +1,4 @@
-"""Zero-Go / Zero-Node interactive terminal play against Arkos 2.0 (4.5B) & Arkos 1.9 Universal."""
+"""Zero-Go / Zero-Node interactive terminal play against Arkos 2.2 (1.80B / Universal 600M) & legacy models."""
 from __future__ import annotations
 
 import argparse
@@ -18,8 +18,12 @@ def _fmt_player(p: dict[str, Any]) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Play Ark Nova in the terminal against Arkos 2.0 (4.5B) / 1.9 Universal.")
-    ap.add_argument("--model", default="2.0", help="2.0 (2P Marine Draft 25 maps) | 1.9-universal (2P-4P all modes) | path/to.pt")
+    ap = argparse.ArgumentParser(description="Play Ark Nova in the terminal against Arkos 2.2 (1.80B / Universal 600M).")
+    ap.add_argument(
+        "--model",
+        default="2.2",
+        help="2.2 (2P Marine Draft 25 maps) | 2.2-universal (2P-4P all modes) | 2.0 | 1.9-universal | path/to.pt",
+    )
     ap.add_argument("--preset", default="high", help="low (0-sim) | medium | high | max | ultra")
     ap.add_argument("--players", type=int, default=2, choices=(2, 3, 4))
     ap.add_argument("--ruleset", default="marine", choices=("base", "marine"))

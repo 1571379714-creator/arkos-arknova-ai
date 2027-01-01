@@ -4,11 +4,11 @@ History-Aware BeliefNet V2 + 5-Way Opponent Next-Turn Intent (`HIST_DIM = 128`).
 
 Hard Safety & Isolation Invariants:
   - Strictly CPU-only (`HIP_VISIBLE_DEVICES=""`, `CUDA_VISIBLE_DEVICES=""`, `<= 2` CPU threads).
-  - Strictly loads `arknova_rs` from `<repo>/arknova-rs/py_ext`.
-  - NEVER touches sacred holdout seeds.
+  - Strictly loads `arknova_rs` from `/root/arknova-rs-v6/py_ext` (NEVER `v5` or `/root/arknova-ppo/venv`).
+  - NEVER touches `/root/arknova-rs/`, `/root/arknova-rs-v5/`, RX 9070, or sacred holdout seeds.
 
 Verifies:
-  1. `0.00e+00` frozen drift vs base checkpoint (and V1 multihead warm-start) + `.so` isolation.
+  1. `0.00e+00` frozen drift vs `ema_2400M.pt` (and V1 `ema_2400M_multihead.pt` warm-start) + `.so` isolation.
   2. `0.00e+00` privilege leak across ALL 6 public heads (`V_obs`, `aux_inc_obs`, `BeliefFinal`,
      `BeliefHand`, `ValErr`, `OppIntent`) WITH non-zero `pub_history` (packed & unpacked) + non-vacuous
      `obs_history_enc` sensitivity.
@@ -16,9 +16,9 @@ Verifies:
      and live `MacroSearcher` (mutating opponent hidden hand & deck yields `0.00e+00` diff).
   4. `opp_next_turn_action` exact ground-truth alignment (`arknova_rs.compute_opp_next_turn_targets`
      synthetic edge-cases + live `PpoVecEnv(collect_history=True)` SelfPlay & VsOpponent).
-  5. `18793` stripped `vobs` reload compatibility (`strict=True`, zero `obs_belief*`/`obs_history*`/
-     `obs_opp_intent*` keys, `0.00e+00` parity).
-  6. Full live `arknova-rs/py_ext/*.so` `run_single_macro_search` (packed & unpacked, `0` CG
+  5. `18793` stripped `vobs` reload compatibility under BOTH v6 and stock `/root/arknova-rs/python/ppo/model_ppo.py`
+     (`strict=True`, zero `obs_belief*`/`obs_history*`/`obs_opp_intent*` keys, `0.00e+00` parity).
+  6. Full live `/root/arknova-rs-v6/py_ext/*.so` `run_single_macro_search` (packed & unpacked, `0` CG
      pollution on `root_belief`) & `run_macro_v5_h2h` CPU E2E with `use_learned_belief=True, opp_intent_beta=0.35`
      (`fail=0, trunc=0`, `opp_intent_biased_replies > 0`) + `0.00e+00` backward parity when flags are OFF.
 """
@@ -38,25 +38,17 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 V6_ROOT = Path(__file__).resolve().parents[1]
 PY_EXT_DIR = (V6_ROOT / "py_ext").resolve()
-STOCK_REPO = Path(os.environ.get("ARKNOVA_STOCK_REPO", str(V6_ROOT))).resolve()
+STOCK_REPO = Path("/root/arknova-rs").resolve()
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str(V6_ROOT.parent / "oracle" / "python-marine-draft"),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+        "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/"
+        "research/python-marine-draft-20261114",
     )
 )
-CKPT_3B = Path(
-    os.environ.get(
-        "ARKOS_TEST_BASE_CKPT",
-        str(V6_ROOT.parent / "models" / "arkos-2.0" / "arkos_2.0_4.5b_vobs.pt"),
-    )
-)
-CKPT_V1_MH = Path(
-    os.environ.get(
-        "ARKOS_TEST_MH_CKPT",
-        str(V6_ROOT.parent / "models" / "arkos-2.0" / "arkos_2.0_4.5b_multihead.pt"),
-    )
-)
+CKPT_3B = Path("/root/arknova-rs/runs/arkos20_v4_20m_a100_3b/ema_2400M.pt")
+CKPT_V1_MH = Path("/root/arknova-rs-v5/runs/arkos20_3b_multihead_belief/ema_2400M_multihead.pt")
 
 for _p in (str(ORACLE_ROOT), str(V6_ROOT), str(PY_EXT_DIR)):
     if os.path.isdir(_p):
@@ -745,7 +737,7 @@ class TestBeliefV2History(unittest.TestCase):
         )
 
     def test_06_live_so_macro_search_and_h2h_e2e(self) -> None:
-        """Test 6: Live `arknova-rs/py_ext/*.so` `run_single_macro_search` (packed &
+        """Test 6: Live `/root/arknova-rs-v6/py_ext/*.so` `run_single_macro_search` (packed &
         unpacked, 0 CG pollution on `root_belief`) & `run_macro_v5_h2h` CPU E2E with
         `use_learned_belief=True, opp_intent_beta=0.35`, plus `0.00e+00` backward parity when OFF."""
         self.assertIn("opp_intent_biased_replies", BELIEF_TELEMETRY_KEYS)

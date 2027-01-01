@@ -54,7 +54,11 @@ if str(_REPO_DIR) not in sys.path:
     sys.path.insert(0, str(_REPO_DIR))
 
 from python.gpu_lock import gpu_heavy_lock  # noqa: E402
-from python.ppo.buffers import GpuRolloutBuffer  # noqa: E402
+from python.ppo.buffers import (  # noqa: E402
+    GpuRolloutBuffer,
+    V21GpuRolloutBuffer,
+    slice_v21_slab_to_legacy_batch,
+)
 from python.ppo.distill_20m import (  # noqa: E402
     MAP_NAME_TO_IDX,
     ORACLE_MAP_NAMES_25,
@@ -74,12 +78,23 @@ from python.ppo.model_ppo import (  # noqa: E402
     save_ppo_checkpoint,
 )
 from python.ppo.train_ppo import (  # noqa: E402
+    ARKOS22_ARCH_PRESETS,
     PipelinedPpoCollector,
+    PipelinedV21PpoCollector,
+    _FallbackThreeGenOppAdapter,
     _compile_net_submodules,
+    _infer_arkos22_preset_name,
     _per_group_inc_aux_loss,
     _summarize_audits,
+    build_arkos22_es_model,
+    build_arkos22_ppo_optimizer,
     build_ppo_optimizer,
+    build_three_gen_opp_pool,
+    compute_arkos22_policy_metrics,
     compute_ragged_kl_div,
+    load_arkos22_train_ckpt,
+    read_opp_pool_graph_stats,
+    save_arkos22_train_ckpt,
 )
 
 # Teacher IDs: 0 = T_MAIN (4.5B unbanned), 1 = T_BU (T_bu_20m ban=sponsors)
@@ -886,11 +901,934 @@ def distill_update_21(
     }
 
 
+# ============================================================================
+# Arkos 2.2-ES (`--arch arkos22_es`, Native `enc_v21`) Multi-Teacher DAgger
+# ============================================================================
+
+
+def _slice_v21_ragged_batch(
+    v21_batch: dict[str, Any],
+    sel: torch.Tensor,
+    rmask: torch.Tensor,
+) -> tuple[dict[str, Any], torch.Tensor | None]:
+    """Slice a subset of rows `sel` from a native `enc_v21` 3-slab batch (remapping ragged `owner`)."""
+    b_sub = int(sel.shape[0])
+    int_s = v21_batch["int_slab"]
+    out: dict[str, Any] = {
+        "encoder_version": 21,
+        "batch_size": b_sub,
+        "pack_len": int(v21_batch.get("pack_len", int(int_s["i16_slab"].shape[1]) - 4)),
+        "fp16_slab": v21_batch["fp16_slab"].index_select(0, sel),
+        "int_slab": {
+            "u8_slab": int_s["u8_slab"].index_select(0, sel),
+            "i16_slab": int_s["i16_slab"].index_select(0, sel),
+        },
+    }
+    if "priv_slab" in v21_batch and isinstance(v21_batch["priv_slab"], dict):
+        ps = v21_batch["priv_slab"]
+        out["priv_slab"] = {
+            "priv_sets": ps["priv_sets"].index_select(0, sel),
+            "priv_fp16_slab": ps["priv_fp16_slab"].index_select(0, sel),
+        }
+    omask: torch.Tensor | None = None
+    if "opt_slab" in v21_batch and isinstance(v21_batch["opt_slab"], dict):
+        oslab = v21_batch["opt_slab"]
+        owner_full = oslab["owner"].long()
+        omask = rmask.index_select(0, owner_full)
+        remap = torch.full((int(rmask.shape[0]),), -1, dtype=torch.int64, device=sel.device)
+        remap[sel] = torch.arange(b_sub, dtype=torch.int64, device=sel.device)
+        sub_owner = remap.index_select(0, owner_full[omask])
+        sub_counts = oslab["counts"].index_select(0, sel)
+        out["opt_slab"] = {
+            "fp16": oslab["fp16"][omask],
+            "i16_slab": oslab["i16_slab"][omask],
+            "u8_slab": oslab["u8_slab"][omask],
+            "counts": sub_counts,
+            "owner": sub_owner,
+        }
+        out["counts"] = sub_counts
+        out["owner"] = sub_owner
+        out["total_options"] = int(sub_owner.shape[0])
+    return out, omask
+
+
+def compute_balanced_kl_div(
+    t_logp: torch.Tensor,
+    s_logp: torch.Tensor,
+    owner: torch.Tensor,
+    batch_size: int,
+    *,
+    alpha_rkl: float = 0.35,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Balanced Forward+Reverse KL: `(1 - alpha) * KL(pi_T || pi_S) + alpha * KL(pi_S || pi_T)`.
+
+    Preserves crisp teacher entropy (~0.41) while avoiding pure Reverse-KL mode collapse.
+    Safely clamps banned teacher log-probs (`-1e30`) to `-30.0` inside RKL so `0 * 1e30` never explodes.
+    """
+    a = float(max(0.0, min(1.0, alpha_rkl)))
+    fkl = compute_ragged_kl_div(t_logp, s_logp, owner, batch_size)
+    if a <= 0.0:
+        return fkl, fkl, fkl.new_zeros(())
+    t_lp_safe = t_logp.float().clamp_min(-30.0)
+    rkl = compute_ragged_kl_div(s_logp, t_lp_safe, owner, batch_size)
+    return (1.0 - a) * fkl + a * rkl, fkl, rkl
+
+
+class MultiTeacherV21Router:
+    """Episode-consistent heterogeneous multi-teacher router (`v20`/`v18`/`v21` teachers on native `v21` slabs).
+
+    Routes each episode to ONE consistent frozen teacher via `hash_episode_bucket(ep_id)` matching
+    `teacher_weights` (e.g. `75% 2.0-5.5B + 15% T_bu_20m + 10% 4.5B`, ZERO split-map conflict hack!).
+    Projects `v21` slabs directly to `v20`/`v18` on GPU via `slice_v21_slab_to_legacy_batch` (0 extra Rust encodes).
+    """
+
+    def __init__(
+        self,
+        teachers: list[Any],
+        weights: list[float],
+        device: torch.device,
+    ) -> None:
+        if not teachers:
+            raise ValueError("MultiTeacherV21Router requires at least 1 frozen teacher!")
+        if len(weights) != len(teachers):
+            raise ValueError(f"len(weights)={len(weights)} != len(teachers)={len(teachers)}")
+        w_arr = np.asarray(weights, dtype=np.float64)
+        if np.any(w_arr < 0.0) or float(w_arr.sum()) <= 0.0:
+            raise ValueError(f"Invalid teacher weights: {weights}")
+        w_norm = w_arr / float(w_arr.sum())
+        cum = np.cumsum(w_norm)
+        cum[-1] = 1.0
+        self.teachers = list(teachers)
+        self.weights = [float(x) for x in w_norm]
+        self.cum_thresh = torch.tensor(
+            [int(round(c * 10000.0)) for c in cum], dtype=torch.int64, device=device
+        )
+        self.device = device
+        self._step_ep_ids: torch.Tensor | None = None
+        self._boot_ep_ids: torch.Tensor | None = None
+        for t in self.teachers:
+            t.eval()
+            for p in t.parameters():
+                p.requires_grad_(False)
+
+    def eval(self) -> MultiTeacherV21Router:
+        for t in self.teachers:
+            t.eval()
+        return self
+
+    def route_episode_ids(self, ep_ids: torch.Tensor | None, b: int) -> torch.Tensor:
+        if len(self.teachers) == 1:
+            return torch.zeros((int(b),), dtype=torch.int64, device=self.device)
+        if ep_ids is None:
+            return torch.zeros((int(b),), dtype=torch.int64, device=self.device)
+        h = hash_episode_bucket(ep_ids.to(self.device), mod=10000, salt=0xA22D)
+        tid = torch.zeros((int(b),), dtype=torch.int64, device=self.device)
+        for k in range(1, len(self.teachers)):
+            tid = torch.where(h >= self.cum_thresh[k - 1], torch.full_like(tid, k), tid)
+        return tid
+
+    def _run_one_teacher_act(
+        self,
+        net: Any,
+        v21_sub: dict[str, Any],
+        *,
+        need_value: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        pk = int(v21_sub.get("pack_len", 1))
+        if hasattr(net, "forward_joint_pqv"):
+            if need_value and "priv_slab" in v21_sub:
+                out = net.forward_joint_pqv(v21_sub, pack_len=pk, value_head="rl")
+                return out["logp"].float(), out["v_win"].float(), out["v_mgn"].float()
+            out = net.forward_policy_only(v21_sub, pack_len=pk)
+            return out["logp"].float(), None, None
+        leg = slice_v21_slab_to_legacy_batch(
+            v21_sub,
+            enc_v20=bool(getattr(net, "enc_v20", False)),
+            collect_history=bool(getattr(net, "use_v20_public_history", False)),
+            include_priv=bool(need_value),
+        )
+        lp, vw, vm = net.forward_act(leg, pack_len=pk, need_value=need_value)
+        return lp.float(), (vw.float() if vw is not None else None), (vm.float() if vm is not None else None)
+
+    def _run_one_teacher_val(self, net: Any, v21_sub: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor]:
+        pk = int(v21_sub.get("pack_len", 1))
+        if hasattr(net, "forward_value_only"):
+            vout = net.forward_value_only(v21_sub, pack_len=pk, value_head="rl")
+            return vout["v_win"].float(), vout["v_mgn"].float()
+        leg = slice_v21_slab_to_legacy_batch(
+            v21_sub,
+            enc_v20=bool(getattr(net, "enc_v20", False)),
+            collect_history=bool(getattr(net, "use_v20_public_history", False)),
+            include_priv=True,
+        )
+        vw, vm = net.forward_value(leg, pack_len=pk)
+        return vw.float(), vm.float()
+
+    @torch.no_grad()
+    def forward_act_v21(
+        self,
+        v21_batch: dict[str, Any],
+        *,
+        ep_ids: torch.Tensor | None = None,
+        need_value: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor]:
+        b = int(v21_batch["fp16_slab"].shape[0])
+        m = int(v21_batch["opt_slab"]["owner"].shape[0])
+        eff_ep = ep_ids if ep_ids is not None else self._step_ep_ids
+        tid = self.route_episode_ids(eff_ep, b)
+        out_lp = torch.empty((m,), dtype=torch.float32, device=self.device)
+        out_vw = torch.empty((b,), dtype=torch.float32, device=self.device) if need_value else None
+        out_vm = torch.empty((b,), dtype=torch.float32, device=self.device) if need_value else None
+
+        for k, net in enumerate(self.teachers):
+            rmask = tid == k
+            sel = rmask.nonzero(as_tuple=True)[0]
+            if sel.numel() == 0:
+                continue
+            if sel.numel() == b:
+                lp_k, vw_k, vm_k = self._run_one_teacher_act(net, v21_batch, need_value=need_value)
+                out_lp.copy_(lp_k)
+                if need_value and out_vw is not None and out_vm is not None:
+                    assert vw_k is not None and vm_k is not None
+                    out_vw.copy_(vw_k)
+                    out_vm.copy_(vm_k)
+                break
+            sub_v21, omask = _slice_v21_ragged_batch(v21_batch, sel, rmask)
+            assert omask is not None
+            lp_k, vw_k, vm_k = self._run_one_teacher_act(net, sub_v21, need_value=need_value)
+            out_lp[omask] = lp_k
+            if need_value and out_vw is not None and out_vm is not None:
+                assert vw_k is not None and vm_k is not None
+                out_vw.index_copy_(0, sel, vw_k)
+                out_vm.index_copy_(0, sel, vm_k)
+        return out_lp, out_vw, out_vm, tid
+
+    @torch.no_grad()
+    def forward_value_v21(
+        self,
+        v21_batch: dict[str, Any],
+        *,
+        ep_ids: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        b = int(v21_batch["fp16_slab"].shape[0])
+        boot_ep = self._boot_ep_ids
+        self._boot_ep_ids = None
+        eff_ep = ep_ids if ep_ids is not None else (boot_ep if (boot_ep is not None and int(boot_ep.shape[0]) == b) else None)
+        tid = self.route_episode_ids(eff_ep, b)
+        out_vw = torch.empty((b,), dtype=torch.float32, device=self.device)
+        out_vm = torch.empty((b,), dtype=torch.float32, device=self.device)
+        for k, net in enumerate(self.teachers):
+            rmask = tid == k
+            sel = rmask.nonzero(as_tuple=True)[0]
+            if sel.numel() == 0:
+                continue
+            if sel.numel() == b:
+                vw_k, vm_k = self._run_one_teacher_val(net, v21_batch)
+                out_vw.copy_(vw_k)
+                out_vm.copy_(vm_k)
+                break
+            sub_v21, _ = _slice_v21_ragged_batch(v21_batch, sel, rmask)
+            vw_k, vm_k = self._run_one_teacher_val(net, sub_v21)
+            out_vw.index_copy_(0, sel, vw_k)
+            out_vm.index_copy_(0, sel, vm_k)
+        return {"v_win": out_vw, "v_mgn": out_vm}
+
+
+class MultiTeacherV21DAggerActor:
+    """Per-episode DAgger rollout actor mixing `MultiTeacherV21Router` (prob `beta`) and `Arkos22ESNet` student."""
+
+    def __init__(self, student: Any, router: MultiTeacherV21Router, teacher_prob: float = 1.0) -> None:
+        self.student = student
+        self.router = router
+        self.teacher_prob = float(teacher_prob)
+        self._step_ep_ids: torch.Tensor | None = None
+        self._boot_ep_ids: torch.Tensor | None = None
+
+    def eval(self) -> MultiTeacherV21DAggerActor:
+        self.student.eval()
+        self.router.eval()
+        return self
+
+    def set_step_context(self, ep_ids_np: np.ndarray) -> None:
+        arr = np.asarray(ep_ids_np, dtype=np.uint64).view(np.int64)
+        self._step_ep_ids = torch.from_numpy(arr.copy()).to(
+            self.router.device, non_blocking=(self.router.device.type == "cuda")
+        )
+        self.router._step_ep_ids = self._step_ep_ids
+
+    def set_bootstrap_context(self, ep_ids_np: np.ndarray) -> None:
+        arr = np.asarray(ep_ids_np, dtype=np.uint64).view(np.int64)
+        self._boot_ep_ids = torch.from_numpy(arr.copy()).to(
+            self.router.device, non_blocking=(self.router.device.type == "cuda")
+        )
+        self.router._boot_ep_ids = self._boot_ep_ids
+
+    @torch.no_grad()
+    def forward_act_v21(
+        self,
+        v21_batch: dict[str, Any],
+        *,
+        pack_len: int | None = None,
+        need_value: bool = True,
+        value_head: str = "rl",
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        beta = float(self.teacher_prob)
+        if beta >= 1.0 - 1e-6:
+            lp, vw, vm, _ = self.router.forward_act_v21(v21_batch, need_value=need_value)
+            return lp, vw, vm
+        if beta <= 1e-6:
+            if need_value and "priv_slab" in v21_batch:
+                out = self.student.forward_joint_pqv(v21_batch, pack_len=pack_len, value_head=value_head)
+                return out["logp"].float(), out["v_win"].float(), out["v_mgn"].float()
+            out = self.student.forward_policy_only(v21_batch, pack_len=pack_len)
+            return out["logp"].float(), None, None
+
+        assert self._step_ep_ids is not None
+        h_mix = hash_episode_bucket(self._step_ep_ids, mod=10000, salt=0xD466)
+        thr = int(round(beta * 10000.0))
+        t_mask = h_mix < thr
+        s_mask = ~t_mask
+        t_sel = t_mask.nonzero(as_tuple=True)[0]
+        s_sel = s_mask.nonzero(as_tuple=True)[0]
+        b = int(t_mask.shape[0])
+        if t_sel.numel() == b:
+            lp, vw, vm, _ = self.router.forward_act_v21(v21_batch, need_value=need_value)
+            return lp, vw, vm
+        if s_sel.numel() == b:
+            out = self.student.forward_joint_pqv(v21_batch, pack_len=pack_len, value_head=value_head)
+            return out["logp"].float(), (out["v_win"].float() if need_value else None), (out["v_mgn"].float() if need_value else None)
+
+        m = int(v21_batch["opt_slab"]["owner"].shape[0])
+        out_lp = torch.empty((m,), dtype=torch.float32, device=self.router.device)
+        out_vw = torch.empty((b,), dtype=torch.float32, device=self.router.device) if need_value else None
+        out_vm = torch.empty((b,), dtype=torch.float32, device=self.router.device) if need_value else None
+
+        sub_t, om_t = _slice_v21_ragged_batch(v21_batch, t_sel, t_mask)
+        assert om_t is not None
+        lp_t, vw_t, vm_t, _ = self.router.forward_act_v21(
+            sub_t, ep_ids=self._step_ep_ids.index_select(0, t_sel), need_value=need_value
+        )
+        out_lp[om_t] = lp_t
+        if need_value and out_vw is not None and out_vm is not None:
+            assert vw_t is not None and vm_t is not None
+            out_vw.index_copy_(0, t_sel, vw_t)
+            out_vm.index_copy_(0, t_sel, vm_t)
+
+        sub_s, om_s = _slice_v21_ragged_batch(v21_batch, s_sel, s_mask)
+        assert om_s is not None
+        out_s = self.student.forward_joint_pqv(sub_s, pack_len=pack_len, value_head=value_head)
+        out_lp[om_s] = out_s["logp"].float()
+        if need_value and out_vw is not None and out_vm is not None:
+            out_vw.index_copy_(0, s_sel, out_s["v_win"].float())
+            out_vm.index_copy_(0, s_sel, out_s["v_mgn"].float())
+        return out_lp, out_vw, out_vm
+
+    @torch.no_grad()
+    def forward_value_v21(
+        self,
+        v21_batch: dict[str, Any],
+        *,
+        pack_len: int | None = None,
+        value_head: str = "rl",
+    ) -> dict[str, torch.Tensor]:
+        beta = float(self.teacher_prob)
+        b = int(v21_batch["fp16_slab"].shape[0])
+        boot_ep = self._boot_ep_ids
+        self._boot_ep_ids = None
+        self.router._boot_ep_ids = None
+        eff_ep = boot_ep if (boot_ep is not None and int(boot_ep.shape[0]) == b) else None
+        if beta >= 1.0 - 1e-6:
+            return self.router.forward_value_v21(v21_batch, ep_ids=eff_ep)
+        if beta <= 1e-6 or eff_ep is None:
+            return self.student.forward_value_only(v21_batch, pack_len=pack_len, value_head=value_head)
+
+        h_mix = hash_episode_bucket(eff_ep, mod=10000, salt=0xD466)
+        thr = int(round(beta * 10000.0))
+        t_mask = h_mix < thr
+        s_mask = ~t_mask
+        t_sel = t_mask.nonzero(as_tuple=True)[0]
+        s_sel = s_mask.nonzero(as_tuple=True)[0]
+        if t_sel.numel() == b:
+            return self.router.forward_value_v21(v21_batch, ep_ids=eff_ep)
+        if s_sel.numel() == b:
+            return self.student.forward_value_only(v21_batch, pack_len=pack_len, value_head=value_head)
+
+        out_vw = torch.empty((b,), dtype=torch.float32, device=self.router.device)
+        out_vm = torch.empty((b,), dtype=torch.float32, device=self.router.device)
+        sub_t, _ = _slice_v21_ragged_batch(v21_batch, t_sel, t_mask)
+        vt = self.router.forward_value_v21(sub_t, ep_ids=eff_ep.index_select(0, t_sel))
+        out_vw.index_copy_(0, t_sel, vt["v_win"])
+        out_vm.index_copy_(0, t_sel, vt["v_mgn"])
+        sub_s, _ = _slice_v21_ragged_batch(v21_batch, s_sel, s_mask)
+        vs = self.student.forward_value_only(sub_s, pack_len=pack_len, value_head=value_head)
+        out_vw.index_copy_(0, s_sel, vs["v_win"].float())
+        out_vm.index_copy_(0, s_sel, vs["v_mgn"].float())
+        return {"v_win": out_vw, "v_mgn": out_vm}
+
+
+def distill_update_arkos22(
+    student: Any,
+    router: MultiTeacherV21Router,
+    optimizer: torch.optim.Optimizer,
+    rollout_buf: V21GpuRolloutBuffer,
+    rng: np.random.Generator,
+    *,
+    minibatch_size: int = 4096,
+    max_grad_norm: float = 1.5,
+    use_bf16: bool = True,
+    alpha_rkl: float = 0.35,
+    kd_pol_coef: float = 1.0,
+    kd_val_coef: float = 0.50,
+    kd_mgn_coef: float = 0.25,
+    ret_val_blend: float = 0.50,
+    aux_coef: float = 0.02,
+    inc_aux_coef: float = 0.05,
+    logit_z_coef: float = 0.0015,
+    intra_logit_z_weight: float = 0.05,
+    build_ent_scale: float = 0.15,
+    decouple_uow_ent: bool = True,
+    teacher_temp: float = 1.0,
+) -> dict[str, float]:
+    """1 epoch of multi-teacher balanced FKL+RKL online DAgger distillation onto native `Arkos22ESNet`."""
+    student.train()
+    n_tot = int(rollout_buf.cur_steps)
+    dev = rollout_buf.device
+    is_cuda = dev.type == "cuda"
+    t0 = time.perf_counter()
+
+    ep_arr = np.asarray(rollout_buf.episode_id_cpu[:n_tot], dtype=np.uint64).view(np.int64)
+    ep_ids_all_gpu = torch.from_numpy(ep_arr.copy()).to(dev, non_blocking=is_cuda)
+
+    perm = rng.permutation(n_tot)
+    chunks = [perm[i : i + int(minibatch_size)] for i in range(0, n_tot, int(minibatch_size))]
+    mb_meta = rollout_buf.prepare_epoch_minibatches(chunks)
+
+    acc = torch.zeros(16, dtype=torch.float32, device=dev)
+    max_raw_logit_gpu = torch.zeros((), dtype=torch.float32, device=dev)
+    n_steps = 0
+    nan_skips = 0
+    all_params = [p for p in student.parameters() if p.requires_grad]
+
+    for b0, b1, m0, m1, mb_pk in mb_meta:
+        batch, targets, mb_pk = rollout_buf.gather_prepared_minibatch(b0, b1, m0, m1, mb_pk)
+        b_sz = int(b1 - b0)
+        ep_mb = ep_ids_all_gpu.index_select(0, rollout_buf._ep_idx_gpu[b0:b1])
+
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
+            t_logp, t_vwin, t_vmgn, _tid = router.forward_act_v21(batch, ep_ids=ep_mb, need_value=True)
+            assert t_vwin is not None and t_vmgn is not None
+            if abs(float(teacher_temp) - 1.0) > 1e-6:
+                owner_l = batch["owner"].long()
+                scaled = t_logp.float() / float(teacher_temp)
+                rmax = torch.full((b_sz,), -1e9, dtype=torch.float32, device=dev)
+                rmax.scatter_reduce_(0, owner_l, scaled, reduce="amax", include_self=True)
+                ex = (scaled - rmax.index_select(0, owner_l)).exp()
+                rsum = torch.zeros((b_sz,), dtype=torch.float32, device=dev)
+                rsum.index_add_(0, owner_l, ex)
+                t_logp = (scaled - rmax.index_select(0, owner_l)) - rsum.clamp_min(1e-12).log().index_select(0, owner_l)
+
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
+            out = student.forward_joint_pqv(batch, pack_len=mb_pk, value_head="rl")
+
+        s_logp = out["logp"].float()
+        owner = out["owner"].long()
+        loss_kd_pol, loss_fkl, loss_rkl = compute_balanced_kl_div(
+            t_logp.detach(), s_logp, owner, b_sz, alpha_rkl=float(alpha_rkl)
+        )
+
+        td_v = targets["td_valid"].float()
+        t_vw_f = t_vwin.detach().float()
+        t_vm_f = t_vmgn.detach().float()
+        r_vw_f = targets["ret_win"].float()
+        r_vm_f = targets["ret_mgn"].float()
+
+        v_kd, m_kd = student.hl_gauss_loss(out["val_logits"], t_vw_f, out["mgn_logits"], t_vm_f)
+        v_mc, m_mc = student.hl_gauss_loss(out["val_logits"], r_vw_f, out["mgn_logits"], r_vm_f, mask=td_v)
+        loss_v = (1.0 - float(ret_val_blend)) * v_kd + float(ret_val_blend) * v_mc
+        loss_m = (1.0 - float(ret_val_blend)) * m_kd + float(ret_val_blend) * m_mc
+
+        total_loss = float(kd_pol_coef) * loss_kd_pol + float(kd_val_coef) * loss_v + float(kd_mgn_coef) * loss_m
+
+        loss_aux = torch.zeros((), dtype=torch.float32, device=dev)
+        if float(aux_coef) > 0.0 and "aux_valid" in targets and out.get("aux_binary") is not None:
+            am = targets["aux_valid"].float()
+            abin = F.binary_cross_entropy_with_logits(
+                out["aux_binary"].float(), targets["aux_binary"].float(), reduction="none"
+            ).mean(dim=1)
+            loss_aux = (abin * am).sum() / am.sum().clamp_min(1.0)
+            total_loss = total_loss + float(aux_coef) * loss_aux
+
+        loss_inc = torch.zeros((), dtype=torch.float32, device=dev)
+        if float(inc_aux_coef) > 0.0 and "inc_aux_targets" in targets and out.get("aux_inc_world") is not None:
+            loss_inc, _, _ = _per_group_inc_aux_loss(
+                out["aux_inc_world"].float(), targets["inc_aux_targets"], targets["inc_aux_weights"]
+            )
+            total_loss = total_loss + float(inc_aux_coef) * loss_inc
+
+        ent_row, loss_z, lz_mean = compute_arkos22_policy_metrics(
+            s_logp,
+            out["raw_logits"],
+            owner,
+            batch["counts"],
+            b_sz,
+            batch=batch,
+            model=student,
+            state=out.get("state"),
+            build_ent_scale=float(build_ent_scale),
+            decouple_build_cat=True,
+            intra_logit_z_weight=float(intra_logit_z_weight),
+            decouple_uow_ent=bool(decouple_uow_ent),
+        )
+        if float(logit_z_coef) > 0.0:
+            total_loss = total_loss + float(logit_z_coef) * loss_z
+
+        optimizer.zero_grad(set_to_none=True)
+        total_loss.backward()
+        gn = torch.nn.utils.clip_grad_norm_(all_params, float(max_grad_norm))
+        fin = torch.isfinite(total_loss.detach() + gn.detach().float())
+        if not bool(fin.item()):
+            nan_skips += 1
+            optimizer.zero_grad(set_to_none=True)
+            continue
+        optimizer.step()
+        n_steps += 1
+
+        with torch.no_grad():
+            s_vw = out["v_win"].detach().float()
+            s_vm = out["v_mgn"].detach().float()
+            top1 = compute_top1_agreement(t_logp, s_logp, owner, batch["counts"])
+            ev_v = 1.0 - (s_vw - t_vw_f).pow(2).mean() / t_vw_f.var(unbiased=False).clamp_min(1e-6)
+            ev_m = 1.0 - (s_vm - t_vm_f).pow(2).mean() / t_vm_f.var(unbiased=False).clamp_min(1e-6)
+            val_sat = (s_vw.abs() >= 0.80).float().mean()
+            t_p = t_logp.float().exp()
+            t_ent = -(torch.where(t_p > 1e-12, t_p * t_logp.float(), torch.zeros_like(t_p))).sum() / float(b_sz)
+            s_ent = ent_row.detach().mean()
+            acc[0] += loss_kd_pol.detach()
+            acc[1] += loss_fkl.detach()
+            acc[2] += loss_rkl.detach()
+            acc[3] += loss_v.detach()
+            acc[4] += loss_m.detach()
+            acc[5] += loss_aux.detach()
+            acc[6] += loss_inc.detach()
+            acc[7] += lz_mean.detach()
+            acc[8] += total_loss.detach()
+            acc[9] += gn.detach().float()
+            acc[10] += top1
+            acc[11] += ev_v
+            acc[12] += ev_m
+            acc[13] += t_ent
+            acc[14] += s_ent
+            acc[15] += val_sat
+            rl_t = out.get("raw_logits")
+            if rl_t is not None and rl_t.numel() > 0:
+                max_raw_logit_gpu = torch.maximum(max_raw_logit_gpu, rl_t.detach().float().abs().max())
+
+    inv = 1.0 / max(1, n_steps)
+    vals = (acc * inv).cpu().tolist()
+    max_rl_val = float(max_raw_logit_gpu.item())
+    return {
+        "kd_kl": vals[0],
+        "kd_fkl": vals[1],
+        "kd_rkl": vals[2],
+        "loss_v": vals[3],
+        "loss_m": vals[4],
+        "loss_aux": vals[5],
+        "loss_inc": vals[6],
+        "logit_z": vals[7],
+        "total_loss": vals[8],
+        "grad_norm": vals[9],
+        "top1_agree": vals[10],
+        "ev_win_kd": vals[11],
+        "ev_mgn_kd": vals[12],
+        "t_ent": vals[13],
+        "s_ent": vals[14],
+        "val_sat": vals[15],
+        "max_raw_logit": max_rl_val,
+        "nan_skips": float(nan_skips),
+        "train_s": time.perf_counter() - t0,
+    }
+
+
+def _load_any_frozen_teacher(path: str | Path, device: torch.device) -> Any:
+    raw = torch.load(path, map_location="cpu", weights_only=False)
+    if str(raw.get("arch", "")) == "arkos22_es" or "v_rl_win_head.net.0.weight" in raw.get("model", {}):
+        net, _ = load_arkos22_train_ckpt(path, device, use_ema=True)
+    else:
+        net, _ = load_ppo_checkpoint(path, device, use_ema=True)
+    net.eval()
+    for p in net.parameters():
+        p.requires_grad_(False)
+    return net
+
+
+def init_arkos22_dagger_student_and_opt(
+    *,
+    arch_preset: str,
+    val_enc_grad_scale: float,
+    ema_decay: float,
+    lr_max: float,
+    weight_decay: float,
+    fused_adam: bool,
+    device: torch.device,
+    resume_path: str | Path = "",
+) -> tuple[Any, ModelEMA, torch.optim.Optimizer, bool, int, int]:
+    """Build or resume `Arkos22ESNet` student + EMA BEFORE constructing AdamW optimizer.
+
+    Ensures `--resume` binds AdamW directly to the resumed `student.parameters()` (never an
+    orphaned fresh model) and restores optimizer state cleanly onto those live parameters.
+    """
+    raw: dict[str, Any] | None = None
+    total_dec = 0
+    upd_idx = 0
+    if str(resume_path).strip():
+        student, meta, raw = load_arkos22_train_ckpt(str(resume_path).strip(), device, use_ema=False, return_raw=True)
+        student.cfg.val_enc_grad_scale = float(val_enc_grad_scale)
+        ema = ModelEMA(student, decay=float(ema_decay))
+        ema_sd = raw.get("ema_model") if raw.get("ema_model") is not None else raw.get("ema")
+        if ema_sd is not None:
+            ema.ema.load_state_dict(ema_sd, strict=True)
+            ema.updates = int(raw.get("ema_updates", 0))
+        total_dec = int(meta.get("total_decisions", 0))
+        upd_idx = int(meta.get("update", 0))
+    else:
+        student = build_arkos22_es_model(
+            arch_preset,
+            val_enc_grad_scale=float(val_enc_grad_scale),
+            strict_v21_inputs=True,
+        ).to(device)
+        ema = ModelEMA(student, decay=float(ema_decay))
+
+    optimizer, use_fused = build_arkos22_ppo_optimizer(
+        student,
+        lr=float(lr_max),
+        val_lr_mult=1.0,
+        weight_decay=float(weight_decay),
+        fused_adam=bool(fused_adam),
+        device=device,
+    )
+    if raw is not None and "optimizer" in raw:
+        try:
+            optimizer.load_state_dict(raw["optimizer"])
+            for pg in optimizer.param_groups:
+                pg["fused"] = bool(use_fused)
+        except ValueError:
+            pass
+    return student, ema, optimizer, use_fused, total_dec, upd_idx
+
+
+def build_arkos22_dagger_shared_opp_pool(
+    teachers: list[Any],
+    teacher_paths: list[str],
+    teacher_weights: list[float],
+    *,
+    pool_fraction: float,
+    device: torch.device,
+    use_bf16: bool,
+    want_opp_cg: bool,
+    allow_rocm_cg: bool,
+) -> tuple[Any | None, list[tuple[int, float]]]:
+    """Register already-loaded frozen `teachers` directly into `ThreeGenOpponentPool` (ZERO duplicate VRAM!)."""
+    pf = float(pool_fraction)
+    if pf <= 0.0:
+        return None, []
+    opp_pool = build_three_gen_opp_pool(
+        device,
+        bf16=use_bf16,
+        fast_inference=True,
+        use_cuda_graph=want_opp_cg,
+        allow_rocm=allow_rocm_cg,
+    )
+    opp_groups: list[tuple[int, float]] = []
+    for idx_t, (t_net, tp, tw) in enumerate(zip(teachers, teacher_paths, teacher_weights), start=1):
+        opp_pool.register_model(
+            idx_t,
+            t_net,
+            name=Path(tp).stem,
+            ckpt_path=str(tp),
+        )
+        opp_groups.append((idx_t, pf * float(tw)))
+    return opp_pool, opp_groups
+
+
+def run_arkos22_dagger_main(
+    args: argparse.Namespace,
+    device: torch.device,
+    use_bf16: bool,
+    run_dir: Path,
+) -> None:
+    """Multi-Teacher Balanced FKL+RKL Online DAgger Pre-Warm for fresh `Arkos22ESNet` (`enc_v21`)."""
+    rng = np.random.default_rng(int(args.seed))
+    torch.manual_seed(int(args.seed))
+
+    if args.teacher_ckpts.strip():
+        t_paths = [p.strip() for p in args.teacher_ckpts.split(",") if p.strip()]
+    else:
+        t_paths = [p.strip() for p in (args.t_main, args.t_bu) if p and p.strip()]
+    if not t_paths:
+        raise ValueError("--arch arkos22_es requires --teacher-ckpts (or --t-main/--t-bu)!")
+
+    if args.teacher_weights.strip():
+        t_weights = [float(x.strip()) for x in args.teacher_weights.split(",") if x.strip()]
+        if len(t_weights) != len(t_paths):
+            raise ValueError(f"--teacher-weights len {len(t_weights)} != --teacher-ckpts len {len(t_paths)}")
+    else:
+        t_weights = [1.0 / float(len(t_paths))] * len(t_paths)
+
+    teachers = [_load_any_frozen_teacher(p, device) for p in t_paths]
+    router = MultiTeacherV21Router(teachers, t_weights, device)
+
+    student, ema, optimizer, use_fused, total_dec, upd_idx = init_arkos22_dagger_student_and_opt(
+        arch_preset=str(args.arch_preset),
+        val_enc_grad_scale=float(args.val_enc_grad_scale),
+        ema_decay=float(args.ema_decay),
+        lr_max=float(args.lr_max),
+        weight_decay=float(args.weight_decay),
+        fused_adam=bool(args.fused_adam),
+        device=device,
+        resume_path=str(args.resume),
+    )
+
+    is_rocm_dev = bool(getattr(torch.version, "hip", None))
+    rcg_mode = str(getattr(args, "rollout_cuda_graph", "auto") or "auto").strip().lower()
+    want_opp_cg = (device.type == "cuda") and (
+        rcg_mode == "on" or (rcg_mode == "auto" and not is_rocm_dev)
+    )
+    allow_rocm_cg = bool(rcg_mode == "on" and is_rocm_dev)
+
+    opp_pool, opp_groups = build_arkos22_dagger_shared_opp_pool(
+        teachers,
+        t_paths,
+        router.weights,
+        pool_fraction=float(args.pool_fraction),
+        device=device,
+        use_bf16=use_bf16,
+        want_opp_cg=want_opp_cg,
+        allow_rocm_cg=allow_rocm_cg,
+    )
+
+    maps_25 = list(ORACLE_MAP_NAMES_25)
+    collector = PipelinedV21PpoCollector(
+        envs_per_pool=int(args.envs_per_pool),
+        base_seed=int(args.seed),
+        num_threads=int(args.threads),
+        privileged=True,
+        pool_fraction=float(args.pool_fraction),
+        max_decisions=2500,
+        device=device,
+        init_pool_active=(float(args.pool_fraction) > 0.0),
+        num_pools=int(args.num_pools),
+        map_pool=maps_25,
+        map_weights=[],
+        asym_selfplay_prob=0.10,
+        asym_excluded_maps=["map0", "plana"],
+        pack_len_align=16,
+        collect_inc_aux=True,
+        async_overlap=(not bool(getattr(args, "no_async_overlap", False))),
+    )
+    if opp_pool is not None:
+        collector.sync_opp_pool(opp_pool)
+        collector.set_group_fractions(opp_groups, immediate=True)
+
+    max_steps = int(args.num_pools) * int(args.envs_per_pool) * int(args.horizon) + 256
+    rollout_buf = V21GpuRolloutBuffer(
+        max_steps=max_steps,
+        device=device,
+        privileged=True,
+        pack_len_align=16,
+        collect_inc_aux=True,
+    )
+
+    milestones = sorted(float(x) for x in args.save_milestones_m.split(",") if x.strip())
+    saved_ms: set[float] = {m for m in milestones if total_dec >= m * 1e6}
+    target_dec = int(round(float(args.total_m) * 1e6))
+    stage1a_dec = float(args.stage1a_m) * 1e6
+    pure_dec = float(args.dagger_pure_m) * 1e6
+    actor = MultiTeacherV21DAggerActor(student, router, teacher_prob=1.0)
+
+    if int(args.stagger_rounds) > 0 and int(args.stagger_horizon) > 0:
+        stag_s = collector.stagger_envs(
+            actor,
+            opp_pool,
+            rounds=int(args.stagger_rounds),
+            horizon=int(args.stagger_horizon),
+            use_bf16=use_bf16,
+        )
+        _ = collector.drain_audits()
+        print(f"[A22 DAGGER STAGGER] R={args.stagger_rounds}x{args.stagger_horizon} ({stag_s:.2f}s)", flush=True)
+
+    n_params = sum(p.numel() for p in student.parameters())
+    print(
+        f"[A22 DAGGER INIT] preset={_infer_arkos22_preset_name(student.cfg)} ({n_params/1e6:.2f}M) | "
+        f"teachers={len(teachers)} weights={[round(w,3) for w in router.weights]} alpha_rkl={args.alpha_rkl:.2f} | "
+        f"Stage1a 0->{args.stage1a_m:.0f}M -> Mix -> Pure {args.dagger_pure_m:.0f}->{args.total_m:.0f}M | "
+        f"fused={use_fused}",
+        flush=True,
+    )
+
+    metrics_f = (run_dir / "metrics.jsonl").open("a", encoding="utf-8")
+    t_start = time.perf_counter()
+    dec_start = total_dec
+    audits_accum: list[dict[str, Any]] = []
+    delayed_patched_accum = 0
+    delayed_ignored_accum = 0
+    try:
+        while total_dec < target_dec:
+            if total_dec < stage1a_dec:
+                phase = "1a"
+                beta = 1.0
+            elif total_dec < pure_dec:
+                phase = "1b-mix"
+                frac = (total_dec - stage1a_dec) / max(1.0, pure_dec - stage1a_dec)
+                beta = 0.50 * (1.0 - frac)
+            else:
+                phase = "1b-stu"
+                beta = 0.0
+            actor.teacher_prob = beta
+
+            cur_lr = cosine_lr(
+                float(total_dec),
+                float(target_dec),
+                float(args.lr_max),
+                float(args.lr_min),
+                int(args.lr_warmup_updates),
+                upd_idx,
+            )
+            for pg in optimizer.param_groups:
+                pg["lr"] = cur_lr
+
+            t_u0 = time.perf_counter()
+            r_stats = collector.collect_rollout(
+                rollout_buf,
+                actor,
+                opp_pool,
+                horizon=int(args.horizon),
+                use_bf16=use_bf16,
+                gamma=1.0,
+                lam=0.95,
+                turn_gae=True,
+                margin_reward_coef=0.0,
+                collect_aux=True,
+                aux_boot_weight=(0.25 if total_dec >= 2_000_000 else 0.0),
+                aux_target_net=ema.ema,
+                collect_inc_aux=True,
+                inc_aux_boot_weight=(0.25 if total_dec >= 5_000_000 else 0.0),
+                inc_aux_target_net=ema.ema,
+                value_head="rl",
+            )
+            audits_accum.extend(collector.drain_audits())
+            delayed_patched_accum += int(r_stats.get("delayed_patched", 0))
+            delayed_ignored_accum += int(r_stats.get("delayed_ignored", 0))
+            u_stats = distill_update_arkos22(
+                student,
+                router,
+                optimizer,
+                rollout_buf,
+                rng,
+                minibatch_size=int(args.minibatch_size),
+                max_grad_norm=float(args.max_grad_norm),
+                use_bf16=use_bf16,
+                alpha_rkl=float(args.alpha_rkl),
+                kd_pol_coef=float(args.kd_pol_coef),
+                kd_val_coef=float(args.kd_val_coef),
+                kd_mgn_coef=float(args.kd_mgn_coef),
+                ret_val_blend=float(args.ret_val_blend),
+                aux_coef=float(args.aux_coef),
+                inc_aux_coef=float(args.inc_aux_coef),
+                logit_z_coef=float(args.logit_z_coef),
+                intra_logit_z_weight=float(args.intra_logit_z_weight),
+                teacher_temp=float(args.teacher_temp),
+            )
+            ema.update(student)
+
+            n_step = int(rollout_buf.cur_steps)
+            total_dec += n_step
+            upd_idx += 1
+            u_dt = time.perf_counter() - t_u0
+            e2e_s = (total_dec - dec_start) / max(1e-6, time.perf_counter() - t_start)
+
+            if upd_idx % int(args.log_every) == 0 or total_dec >= target_dec:
+                aud = _summarize_audits(audits_accum)
+                audits_accum.clear()
+                opp_cg_hits, opp_cg_fb = read_opp_pool_graph_stats(opp_pool)
+                rec = {
+                    "update": upd_idx,
+                    "decisions": total_dec,
+                    "arch": "arkos22_es",
+                    "arch_preset": _infer_arkos22_preset_name(student.cfg),
+                    "phase": phase,
+                    "beta": round(beta, 3),
+                    "lr": cur_lr,
+                    "async_overlap": int(collector.async_overlap),
+                    "dec_s_upd": round(n_step / max(1e-6, u_dt), 1),
+                    "dec_s_e2e": round(e2e_s, 1),
+                    "rollout_s": round(float(r_stats.get("rollout_s", 0.0)), 3),
+                    "train_s": round(float(u_stats["train_s"]), 3),
+                    **{k: round(float(v), 5) for k, v in u_stats.items() if k != "train_s"},
+                    "delayed_patched": int(delayed_patched_accum),
+                    "delayed_ignored": int(delayed_ignored_accum),
+                    "cg_fb": 0,
+                    "opp_cg_hits": opp_cg_hits,
+                    "opp_cg_fb": opp_cg_fb,
+                    "audit": aud,
+                }
+                delayed_patched_accum = 0
+                delayed_ignored_accum = 0
+                metrics_f.write(json.dumps(rec) + "\n")
+                metrics_f.flush()
+                print(
+                    f"[A22-DAGGER u={upd_idx:4d} dec={total_dec/1e6:6.2f}M {phase:6s} b={beta:.2f}] "
+                    f"e2e={e2e_s:7,.0f}/s | kl={u_stats['kd_kl']:.4f} (f={u_stats['kd_fkl']:.4f} r={u_stats['kd_rkl']:.4f}) "
+                    f"top1={u_stats['top1_agree']*100:5.1f}% s_ent={u_stats['s_ent']:.3f}/{u_stats['t_ent']:.3f} "
+                    f"evV={u_stats['ev_win_kd']:+.3f} gn={u_stats['grad_norm']:.2f} "
+                    f"maxL={u_stats.get('max_raw_logit', 0.0):.2f} "
+                    f"dt={rec['delayed_patched']}/{rec['delayed_ignored']} "
+                    f"opp_cg={opp_cg_hits}/{opp_cg_fb}",
+                    flush=True,
+                )
+
+            meta_save = {
+                "total_decisions": total_dec,
+                "update": upd_idx,
+                "stage": "distill_arkos22_es",
+                "arch_preset": _infer_arkos22_preset_name(student.cfg),
+                "alpha_rkl": float(args.alpha_rkl),
+                "teacher_ckpts": t_paths,
+                "teacher_weights": router.weights,
+            }
+            for ms in milestones:
+                if ms not in saved_ms and total_dec >= ms * 1e6:
+                    saved_ms.add(ms)
+                    save_arkos22_train_ckpt(run_dir / f"ema_{int(round(ms))}M.pt", student, ema=ema, optimizer=None, meta=meta_save)
+                    save_arkos22_train_ckpt(run_dir / "latest.pt", student, ema=ema, optimizer=optimizer, meta=meta_save)
+
+        meta_fin = {
+            "total_decisions": total_dec,
+            "update": upd_idx,
+            "stage": "distill_arkos22_es_final",
+            "arch_preset": _infer_arkos22_preset_name(student.cfg),
+            "alpha_rkl": float(args.alpha_rkl),
+            "teacher_ckpts": t_paths,
+            "teacher_weights": router.weights,
+        }
+        save_arkos22_train_ckpt(run_dir / "distill_ema.pt", student, ema=ema, optimizer=None, meta=meta_fin)
+        save_arkos22_train_ckpt(run_dir / "latest.pt", student, ema=ema, optimizer=optimizer, meta=meta_fin)
+        print(f"[A22-DAGGER DONE] Saved {run_dir / 'distill_ema.pt'} @ {total_dec/1e6:.2f}M", flush=True)
+    finally:
+        metrics_f.close()
+        collector.close()
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Arkos 2.1 Phase 1b: Dual-Grandmaster Online DAgger Distillation -> M6-Pro.")
+    ap = argparse.ArgumentParser(description="Arkos 2.1 / 2.2 Online DAgger Distillation (M6-Pro & Arkos 2.2-ES).")
     ap.add_argument("--run-dir", type=str, required=True)
-    ap.add_argument("--t-main", type=str, required=True, help="Unbanned Arkos 2.0 4.5B champion checkpoint")
-    ap.add_argument("--t-bu", type=str, required=True, help="Modern Build-II grandmaster T_bu_20m (ban=sponsors)")
+    ap.add_argument("--arch", type=str, default="m6_pro", choices=["m6_pro", "arkos22_es"], help="Student architecture ('m6_pro' legacy v18/v19 or 'arkos22_es' native enc_v21)")
+    ap.add_argument("--arch-preset", type=str, default="wide_trunk", choices=list(ARKOS22_ARCH_PRESETS.keys()), help="Arkos 2.2-ES preset when --arch arkos22_es")
+    ap.add_argument("--teacher-ckpts", type=str, default="", help="Comma-separated frozen teacher checkpoints for --arch arkos22_es (e.g. '2.0-5.5B,T_bu_20m,4.5B')")
+    ap.add_argument("--teacher-weights", type=str, default="0.75,0.15,0.10", help="Comma-separated episode routing weights matching --teacher-ckpts")
+    ap.add_argument("--alpha-rkl", type=float, default=0.35, help="Balanced Reverse-KL weight in (1-alpha)*FKL + alpha*RKL for --arch arkos22_es (0.35 preserves ent~0.41)")
+    ap.add_argument("--val-enc-grad-scale", type=float, default=0.08, help="Critic->shared-encoder grad scale for --arch arkos22_es")
+    ap.add_argument("--t-main", type=str, default="", help="Unbanned Arkos 2.0 4.5B champion checkpoint (required for legacy --arch m6_pro)")
+    ap.add_argument("--t-bu", type=str, default="", help="Modern Build-II grandmaster T_bu_20m (ban=sponsors; required for legacy --arch m6_pro)")
     ap.add_argument("--opp-19", type=str, default="", help="Optional 1.9-600M sparring opponent checkpoint")
     ap.add_argument("--ce-lite", action="store_true", default=False, help="Enable 1-layer 192d CrossEntityV2 on M6-Pro (~33.8M)")
     ap.add_argument(
@@ -943,6 +1881,8 @@ def main() -> None:
     ap.add_argument("--stagger-horizon", type=int, default=16)
     ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--resume", type=str, default="")
+    ap.add_argument("--rollout-cuda-graph", type=str, default="auto", choices=["auto", "on", "off"], help="Opponent CUDA/HIP Graph mode for --arch arkos22_es")
+    ap.add_argument("--no-async-overlap", action="store_true", default=False, help="Disable 2-pool async Rust/GPU ping-pong overlap for --arch arkos22_es")
     ap.add_argument("--no-gpu-lock", action="store_true", default=False)
     args = ap.parse_args()
 
@@ -963,6 +1903,20 @@ def main() -> None:
     use_bf16 = (not args.no_bf16) and (device.type == "cuda")
     rng = np.random.default_rng(int(args.seed))
     torch.manual_seed(int(args.seed))
+
+    if args.arch == "arkos22_es":
+        def _run_a22_dagger() -> None:
+            run_arkos22_dagger_main(args, device, use_bf16, run_dir)
+
+        if args.no_gpu_lock or device.type != "cuda":
+            _run_a22_dagger()
+        else:
+            with gpu_heavy_lock(f"distill_21 arkos22_es -> {run_dir.name}", vram_est_gb=8.0):
+                _run_a22_dagger()
+        return
+
+    if not args.t_main.strip() or not args.t_bu.strip():
+        raise ValueError("Legacy --arch m6_pro requires both --t-main and --t-bu!")
 
     def _run() -> None:
         # 1. Load frozen dual grandmasters (+ optional 1.9-600M sparring opponent)

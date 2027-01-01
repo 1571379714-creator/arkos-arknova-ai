@@ -4,7 +4,7 @@
 
 > **在线试玩（推荐 · 完整神经网络对弈与教练）**：**[https://arknova.141777.xyz](https://arknova.141777.xyz)**  
 > **纯静态离线版（GitHub Pages · 浏览器本地 WASM）**：[https://1571379714-creator.github.io/arkos-arknova-ai/](https://1571379714-creator.github.io/arkos-arknova-ai/)  
-> **预训练模型权重**：[GitHub Releases](https://github.com/1571379714-creator/arkos-arknova-ai/releases) · **模型卡与研究归档**：[`docs/`](docs/) / [`benchmarks/`](benchmarks/)
+> **预训练模型权重**：[GitHub Releases (`arkos-2.2`)](https://github.com/1571379714-creator/arkos-arknova-ai/releases) · **模型卡与研究归档**：[`Arkos 2.2 模型卡`](docs/models/arkos-2.2/MODEL_CARD.md) / [`benchmarks/`](benchmarks/)
 
 ---
 
@@ -106,8 +106,8 @@
 
 ### Q6：支持 3–4 人、基础版或推广卡吗？需要手动切模型吗？
 全部支持，系统会按你的房间设置**自动选择最匹配的模型**：
-- 标准 2 人海洋世界动作轮抽（全 25 图，含/不含推广卡）→ 自动使用双人旗舰模型；
-- 3–4 人全模式，以及 2 人基础版、非轮抽、和平模式 → 自动使用全人数通用模型。
+- 标准 2 人海洋世界动作轮抽（全 25 图，含/不含推广卡）→ 自动使用 **Arkos 2.2（1.80B 双人旗舰）+ MacroSearch v10**；
+- 3–4 人全模式，以及 2 人基础版、非轮抽、和平模式 → 自动使用 **Arkos 2.2 Universal（600M 全人数通用模型）+ MacroSearch v10 / v10-MP**。
 
 ### Q7：本地启动常见报错怎么处理？
 1. **没有独显或 GPU 初始化报错**：启动命令加 `--device cpu`；
@@ -128,7 +128,7 @@ pip install torch numpy
 
 python scripts/play_local.py --device auto --port 18793 --build
 ```
-*（无独显加 `--device cpu`；仅玩 2P 海洋轮抽可加 `--no-19`。）*
+*（无独显加 `--device cpu`；仅玩 2P 海洋轮抽可加 `--no-universal`。）*
 
 ### 2. 极简终端人机对战（免 Go、免 Node）
 ```bash
@@ -136,7 +136,7 @@ cd arknova-rs && cargo build --release -p arknova-py
 mkdir -p py_ext && cp target/release/libarknova_rs.so py_ext/arknova_rs.so
 cd ..
 
-python -m arkos_bot_api.cli_play --model 2.0 --preset high --maps map0,plana
+python -m arkos_bot_api.cli_play --model 2.2 --preset high --maps map0,plana
 ```
 
 ### 3. 第三方引擎跨引擎对战（`arkos_bot_api`）
@@ -144,13 +144,13 @@ python -m arkos_bot_api.cli_play --model 2.0 --preset high --maps map0,plana
 ```bash
 # 外部 Bot 暴露 POST /choose_action 接入配对镜像裁判机
 python -m arkos_bot_api.match_runner \
-  --arkos-model 2.0 --arkos-preset high \
+  --arkos-model 2.2 --arkos-preset high \
   --external-http http://127.0.0.1:9000/choose_action \
   --external-name my-bot --deals 20 --maps map0,plana,plan13
 
 # 将 Arkos 作为 HTTP REST 或 --stdio 引擎接入外部框架
-python -m arkos_bot_api.server --model 2.0 --preset high --port 18800
-python -m arkos_bot_api.server --stdio --model 2.0 --preset high
+python -m arkos_bot_api.server --model 2.2 --preset high --port 18800
+python -m arkos_bot_api.server --stdio --model 2.2-universal --preset high
 ```
 
 ---

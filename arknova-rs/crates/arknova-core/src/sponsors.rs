@@ -1432,6 +1432,7 @@ pub fn expedition_apply(state: &mut GameState, option: &ActionKey, data: &GameDa
             state.discard.extend_from_slice(&pouched);
             pl.remove_card_token(cid);
             if !pouched.is_empty() {
+                crate::public_events::mark_hidden_reveal(state);
                 crate::public_events::emit_if(state.probing_venom, || {
                     crate::public_events::PublicEvent::PouchRelease {
                         player: p,

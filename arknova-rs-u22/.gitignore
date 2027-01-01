@@ -1,0 +1,14 @@
+/target/
+*.so
+*.pyd
+*.pyc
+__pycache__/
+.pytest_cache/
+*.egg-info/
+.DS_Store
+/runs/
+*.pt
+experiments/**/*.pt
+
+/.arkos19_v43_mp_backup/
+/verify_out/

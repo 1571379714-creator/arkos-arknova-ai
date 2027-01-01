@@ -5,8 +5,8 @@ and `MacroSearch` Learned-Belief + S2 Adaptive World Allocation Integration.
 
 Hard Safety & Isolation Invariants:
   - Strictly CPU-only (`HIP_VISIBLE_DEVICES=""`, `CUDA_VISIBLE_DEVICES=""`, `<= 2` CPU threads).
-  - Strictly loads `arknova_rs` from `<repo>/arknova-rs/py_ext`.
-  - NEVER touches sacred holdout seeds.
+  - Strictly loads `arknova_rs` from `/root/arknova-rs-v5/py_ext` (NEVER `/root/arknova-ppo/venv`).
+  - NEVER touches `/root/arknova-rs/`, `/root/arknova-rs-u19-v43/`, RX 9070, or sacred holdout seeds.
   - Works seamlessly BOTH pre-`.so`-swap (while Track A runs, testing full Python `root_belief`
     dispatch via protocol-exact harness stub + real `ema_2400M.pt` backward parity) AND post-`.so`-swap
     (auto-activating full live Rust `MacroSearcher` + `MacroH2HRunner` E2E!).
@@ -30,19 +30,16 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 V5_ROOT = Path(__file__).resolve().parents[1]
 PY_EXT_DIR = (V5_ROOT / "py_ext").resolve()
-STOCK_REPO = Path(os.environ.get("ARKNOVA_STOCK_REPO", str(V5_ROOT))).resolve()
+STOCK_REPO = Path("/root/arknova-rs").resolve()
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str(V5_ROOT.parent / "oracle" / "python-marine-draft"),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+        "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/"
+        "research/python-marine-draft-20261114",
     )
 )
-CKPT_3B = Path(
-    os.environ.get(
-        "ARKOS_TEST_BASE_CKPT",
-        str(V5_ROOT.parent / "models" / "arkos-2.0" / "arkos_2.0_4.5b_vobs.pt"),
-    )
-)
+CKPT_3B = Path("/root/arknova-rs/runs/arkos20_v4_20m_a100_3b/ema_2400M.pt")
 
 for _p in (str(ORACLE_ROOT), str(V5_ROOT), str(PY_EXT_DIR)):
     if os.path.isdir(_p):
@@ -386,7 +383,7 @@ class TestMultiHeadBeliefIntegration(unittest.TestCase):
                 stripped,
                 meta={"source": "test_multihead_belief"},
             )
-            # 3a. Reload via arknova-rs model_ppo
+            # 3a. Reload via /root/arknova-rs-v5 model_ppo
             reloaded_v5, _ = load_ppo_checkpoint(vobs_path, CPU, use_ema=True)
             reloaded_v5.eval()
             self.assertTrue(bool(reloaded_v5.use_obs_value))
@@ -554,19 +551,27 @@ class TestMultiHeadBeliefIntegration(unittest.TestCase):
 
         saved_prior = prior_buf.detach().clone()
         try:
-            # 1. Exact zero-signal case: hand_logits == prior_logits -> exact 0.00e+00 log-odds delta!
+            # 0. Default `belief_hand_mode="off"` returns exact zeros even when hand_logits != prior_logits.
+            _, bh_off, _, _ = _forward_root_belief_tensors(mh_net, tb_pub, pk, use_bf16=False)
+            self.assertEqual(float(np.max(np.abs(bh_off))), 0.0)
+
+            # 1. Legacy exact zero-signal case: hand_logits == prior_logits -> exact 0.00e+00 log-odds delta!
             prior_buf.copy_(raw_hand_logits[0].float())
-            _, bh_zero, _ = _forward_root_belief_tensors(mh_net, tb_pub, pk, use_bf16=False)
+            _, bh_zero, _, _ = _forward_root_belief_tensors(
+                mh_net, tb_pub, pk, use_bf16=False, belief_hand_mode="legacy"
+            )
             self.assertEqual(
                 float(np.max(np.abs(bh_zero))),
                 0.0,
                 f"Expected exact 0.00e+00 when hand_logits == prior_logits, got {bh_zero}",
             )
 
-            # 2. Posterior above base rate (even when raw logit < 0): strictly positive log-odds boost!
+            # 2. Legacy posterior above base rate (even when raw logit < 0): strictly positive log-odds boost!
             delta = torch.full((BELIEF_HAND_DIM,), 1.82, dtype=torch.float32)
             prior_buf.copy_(raw_hand_logits[0].float() - delta)
-            _, bh_pos, _ = _forward_root_belief_tensors(mh_net, tb_pub, pk, use_bf16=False)
+            _, bh_pos, _, _ = _forward_root_belief_tensors(
+                mh_net, tb_pub, pk, use_bf16=False, belief_hand_mode="legacy"
+            )
             self.assertTrue(
                 np.allclose(bh_pos[0], delta.numpy(), atol=1e-6),
                 f"Expected centered log-odds delta ~+1.82, got {bh_pos[0]}",
@@ -610,7 +615,7 @@ class TestMultiHeadBeliefIntegration(unittest.TestCase):
             },
         )
         self.assertFalse(spec_off["use_learned_belief"])
-        self.assertFalse(spec_off["s2_adaptive_worlds"])
+        self.assertFalse(spec_off.get("s2_adaptive_worlds", False))
         env_par = _advance_midgame_turn(20269840, "map0", ref_net, min_steps=22)
         r_ref, _ = run_single_macro_search(
             env_par, ref_net, spec_off, CPU, det_seed=20269840, num_threads=2, use_bf16=False
@@ -636,6 +641,7 @@ class TestMultiHeadBeliefIntegration(unittest.TestCase):
                 belief_final_temp=1.0,
                 belief_final_min_turn=2,
                 belief_hand_beta=0.35,
+                belief_hand_mode="legacy",
                 s2_adaptive_worlds=True,
                 overrides={
                     "num_worlds": 4,

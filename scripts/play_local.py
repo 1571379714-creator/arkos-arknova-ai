@@ -1,10 +1,10 @@
-"""Cross-platform local launcher for Ark Nova Web UI with Arkos 2.0 (4.5B + BeliefNet V1) & Arkos 1.9 Universal.
+"""Cross-platform local launcher for Ark Nova Web UI with Arkos 2.2 (1.80B) & Arkos 2.2 Universal (600M).
 
 Removes all Windows-only / WSL-only / ROCm-only hardcoded paths:
-  1. Downloads & SHA256-verifies Arkos 2.0 (4.5B multi-head flagship, 2P Marine Draft all 25 maps)
-     and Arkos 1.9 Universal (600M, 3P/4P & Base/Non-Draft/Peaceful) from GitHub Releases.
-  2. Optionally builds (--build) the Rust PyO3 extensions (`arknova-rs` for 2.0 and `macro-search/v43-mp`
-     for 1.9), Go local backend (with portable overlay.local.json), and SvelteKit frontend automatically.
+  1. Downloads & SHA256-verifies Arkos 2.2 (1.80B flagship, 2P Marine Draft all 25 maps)
+     and Arkos 2.2 Universal (600M, 3P/4P & Base/Non-Draft/Peaceful) from GitHub Releases.
+  2. Optionally builds (--build) the Rust PyO3 extensions (`arknova-rs` for 2.2 and `arknova-rs-u22`
+     for 2.2 Universal), Go local backend (with portable overlay.local.json), and SvelteKit frontend automatically.
   3. Starts the local-only server on 127.0.0.1:<port> (remote multiplayer is permanently disabled).
 
 Usage:
@@ -113,10 +113,16 @@ def _build_frontend(web18793: Path) -> Path:
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="One-command local Ark Nova Web UI launcher (Arkos 2.0 4.5B + Arkos 1.9 Universal)."
+        description="One-command local Ark Nova Web UI launcher (Arkos 2.2 1.80B + Arkos 2.2 Universal 600M)."
     )
-    ap.add_argument("--model", default="2.0", help="Primary 2P Marine Draft model alias or .pt path (default: 2.0)")
-    ap.add_argument("--no-19", action="store_true", help="Skip downloading Arkos 1.9 Universal (3P/4P & Base/Non-Draft)")
+    ap.add_argument("--model", default="2.2", help="Primary 2P Marine Draft model alias or .pt path (default: 2.2)")
+    ap.add_argument(
+        "--no-universal",
+        "--no-19",
+        dest="no_universal",
+        action="store_true",
+        help="Skip downloading/building Arkos 2.2 Universal (3P/4P & Base/Non-Draft/Peaceful)",
+    )
     ap.add_argument("--models-dir", default=None, help="Directory for model weights (default: ./models)")
     ap.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
     ap.add_argument("--port", type=int, default=18793, help="Local HTTP port (bound strictly to 127.0.0.1)")
@@ -125,11 +131,12 @@ def main() -> None:
     args = ap.parse_args()
 
     models_dir = Path(args.models_dir).expanduser().resolve() if args.models_dir else default_models_dir()
-    ckpt_20 = ensure_model(args.model, models_dir=models_dir, auto_download=(not args.no_download))
-    print(f"[ok] Arkos 2.0 checkpoint ready: {ckpt_20}")
-    if not args.no_19:
-        ckpt_19 = ensure_model("1.9-universal", models_dir=models_dir, auto_download=(not args.no_download))
-        print(f"[ok] Arkos 1.9 Universal checkpoint ready: {ckpt_19}")
+    ckpt_primary = ensure_model(args.model, models_dir=models_dir, auto_download=(not args.no_download))
+    print(f"[ok] Primary 2P Marine Draft checkpoint ready: {ckpt_primary}")
+    ckpt_u22: Path | None = None
+    if not args.no_universal:
+        ckpt_u22 = ensure_model("2.2-universal", models_dir=models_dir, auto_download=(not args.no_download))
+        print(f"[ok] Arkos 2.2 Universal 600M checkpoint ready: {ckpt_u22}")
 
     v20_dir = REPO_ROOT / "arknova-rs"
     rs_v20 = _find_rs_ext(v20_dir)
@@ -138,24 +145,27 @@ def main() -> None:
             rs_v20 = _build_rust_ext(v20_dir, "py_ext")
         else:
             raise SystemExit(
-                f"Rust Arkos 2.0 extension `arknova_rs` not built yet in {v20_dir}.\n"
+                f"Rust Arkos 2.2 extension `arknova_rs` not built yet in {v20_dir}.\n"
                 f"Re-run with `--build`, or run:\n"
                 f"  cd {v20_dir} && cargo build --release -p arknova-py"
             )
-    print(f"[ok] Rust Arkos 2.0 extension: {rs_v20}")
+    print(f"[ok] Rust Arkos 2.2 extension: {rs_v20}")
+
+    u22_dir = REPO_ROOT / "arknova-rs-u22"
+    rs_u22 = _find_rs_ext(u22_dir)
+    if not args.no_universal:
+        if rs_u22 is None:
+            if args.build:
+                rs_u22 = _build_rust_ext(u22_dir, "py_ext")
+            else:
+                raise SystemExit(
+                    f"Rust Arkos 2.2 Universal extension `arknova_rs` not built yet in {u22_dir}.\n"
+                    f"Re-run with `--build` (or pass `--no-universal` if you only play 2P Marine Draft with Arkos 2.2)."
+                )
+        print(f"[ok] Rust Arkos 2.2 Universal extension: {rs_u22}")
 
     v19_dir = REPO_ROOT / "macro-search" / "v43-mp"
     rs_v19 = _find_rs_ext(v19_dir)
-    if not args.no_19:
-        if rs_v19 is None:
-            if args.build:
-                rs_v19 = _build_rust_ext(v19_dir, "pylibs")
-            else:
-                raise SystemExit(
-                    f"Rust Arkos 1.9 Universal extension `arknova_rs` not built yet in {v19_dir}.\n"
-                    f"Re-run with `--build` (or pass `--no-19` if you only play 2P Marine Draft with Arkos 2.0)."
-                )
-        print(f"[ok] Rust Arkos 1.9 extension: {rs_v19}")
 
     web18793 = REPO_ROOT / "web-18793"
     exe_name = "arknova-local.exe" if platform.system().lower() == "windows" else "arknova-local"
@@ -182,11 +192,17 @@ def main() -> None:
     env = dict(os.environ)
     env["ARKNOVA_NATIVE_WORKER"] = "1"
     env["ARKNOVA_ORACLE_ROOT"] = str(oracle_dir.resolve())
+    env["ARKNOVA_ARKOS22_DIR"] = str((models_dir / "arkos-2.2").resolve())
     env["ARKNOVA_ARKOS20_DIR"] = str((models_dir / "arkos-2.0").resolve())
-    env["ARKNOVA_ARKOS20_CKPT"] = str(ckpt_20.resolve())
+    env["ARKNOVA_ARKOS20_CKPT"] = str(ckpt_primary.resolve())
+    if ckpt_u22 is not None:
+        env["ARKNOVA_U22_CKPT"] = str(ckpt_u22.resolve())
     env["ARKNOVA_ARKOS19_DIR"] = str((models_dir / "arkos-1.9").resolve())
     env["ARKNOVA_RS_V20_ROOT"] = str(v20_dir.resolve())
     env["ARKNOVA_RS_V20_PKG"] = str(rs_v20.parent.resolve())
+    env["ARKNOVA_RS_U22_ROOT"] = str(u22_dir.resolve())
+    if rs_u22 is not None:
+        env["ARKNOVA_RS_U22_PKG"] = str(rs_u22.parent.resolve())
     env["ARKNOVA_RS_U19_V43_ROOT"] = str(v19_dir.resolve())
     if rs_v19 is not None:
         env["ARKNOVA_RS_U19_V43_PKG"] = str(rs_v19.parent.resolve())
@@ -207,7 +223,7 @@ def main() -> None:
         "-py-python", sys.executable,
         "-py-worker", str(py_worker.resolve()),
     ]
-    print(f"\n[launch] Ark Nova Local Web UI (Arkos 2.0 4.5B + Arkos 1.9 Universal) -> http://127.0.0.1:{args.port}/play")
+    print(f"\n[launch] Ark Nova Local Web UI (Arkos 2.2 1.80B + Arkos 2.2 Universal 600M) -> http://127.0.0.1:{args.port}/play")
     print("[launch] Press Ctrl+C to stop.\n")
     try:
         subprocess.run(cmd, cwd=web18793, env=env, check=True)

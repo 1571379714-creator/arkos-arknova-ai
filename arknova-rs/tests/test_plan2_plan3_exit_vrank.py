@@ -4,8 +4,8 @@ for Plan 2 (Online Strategic-Frame Macro-ExIt) + Plan 3 (Paired-CRN Sibling-Rank
 
 Hard Safety & Isolation Invariants:
   - Strictly CPU-only (`HIP_VISIBLE_DEVICES=""`, `CUDA_VISIBLE_DEVICES=""`, `<= 2` CPU threads).
-  - Strictly loads `arknova_rs` from `<repo>/arknova-rs/py_ext`.
-  - NEVER touches sacred holdout seeds.
+  - Strictly loads `arknova_rs` from `/root/arknova-rs-v6/py_ext` (NEVER `v5` or `/root/arknova-ppo/venv`).
+  - NEVER touches `/root/arknova-rs/`, `/root/arknova-rs-v5/`, RX 9070, or sacred holdout seeds.
 
 Verifies:
   1. `MacroH2HRunner(record_exit=True)` exports valid public-only packed obs + `cand_q` + `cand_mask`
@@ -41,25 +41,17 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 V6_ROOT = Path(__file__).resolve().parents[1]
 PY_EXT_DIR = (V6_ROOT / "py_ext").resolve()
-STOCK_REPO = Path(os.environ.get("ARKNOVA_STOCK_REPO", str(V6_ROOT))).resolve()
+STOCK_REPO = Path("/root/arknova-rs").resolve()
 ORACLE_ROOT = Path(
     os.environ.get(
         "ARKNOVA_ORACLE_ROOT",
-        str(V6_ROOT.parent / "oracle" / "python-marine-draft"),
+        "/mnt/f/OpenAI/Documents/Codex/2026-10-07/"
+        "referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/"
+        "research/python-marine-draft-20261114",
     )
 )
-CKPT_3B = Path(
-    os.environ.get(
-        "ARKOS_TEST_BASE_CKPT",
-        str(V6_ROOT.parent / "models" / "arkos-2.0" / "arkos_2.0_4.5b_vobs.pt"),
-    )
-)
-CKPT_V1_MH = Path(
-    os.environ.get(
-        "ARKOS_TEST_MH_CKPT",
-        str(V6_ROOT.parent / "models" / "arkos-2.0" / "arkos_2.0_4.5b_multihead.pt"),
-    )
-)
+CKPT_3B = Path("/root/arknova-rs/runs/arkos20_v4_20m_a100_3b/ema_2400M.pt")
+CKPT_V1_MH = Path("/root/arknova-rs-v5/runs/arkos20_3b_multihead_belief/ema_2400M_multihead.pt")
 
 for _p in (str(ORACLE_ROOT), str(V6_ROOT), str(PY_EXT_DIR)):
     if os.path.isdir(_p):

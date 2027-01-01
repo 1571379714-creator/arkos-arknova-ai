@@ -127,6 +127,7 @@ pub fn new_game_with_seat_maps_and_promos(
         marine_collector: None,
         probing_venom: false,
         probe_venom_unpaid: false,
+        hidden_reveal_epoch: 0,
     };
 
     // Exact RNG sequence matching `engine.py:84-104`
@@ -1946,6 +1947,7 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
             fcs.remove(pos);
             state.final_deck.insert(0, cid);
             let fd_len = state.final_deck.len();
+            crate::public_events::mark_hidden_reveal(state);
             crate::public_events::emit_if(state.probing_venom, || {
                 crate::public_events::PublicEvent::FinalDiscardToBottom {
                     player: p,
@@ -2162,6 +2164,7 @@ fn choice_apply(state: &mut GameState, option: &ActionKey, data: &GameData) {
                 state.final_discard.push(cid);
             }
             if !chosen.is_empty() {
+                crate::public_events::mark_hidden_reveal(state);
                 crate::public_events::emit_if(state.probing_venom, || {
                     crate::public_events::PublicEvent::FinalDiscardToPile {
                         player: p as u8,
@@ -2912,6 +2915,7 @@ fn personal_setup(state: &mut GameState, data: &GameData) {
         let mut fcs = SmallVec::new();
         for _ in 0..2 {
             if let Some(c) = state.final_deck.pop() {
+                crate::public_events::mark_hidden_reveal(state);
                 crate::public_events::emit_if(state.probing_venom, || {
                     crate::public_events::PublicEvent::FinalDeckPopped
                 });
@@ -2922,6 +2926,7 @@ fn personal_setup(state: &mut GameState, data: &GameData) {
         let mut hand = Vec::with_capacity(T::SETUP_DRAW);
         for _ in 0..T::SETUP_DRAW {
             if let Some(c) = state.deck.pop() {
+                crate::public_events::mark_hidden_reveal(state);
                 crate::public_events::emit_if(state.probing_venom, || {
                     crate::public_events::PublicEvent::DeckPopped
                 });

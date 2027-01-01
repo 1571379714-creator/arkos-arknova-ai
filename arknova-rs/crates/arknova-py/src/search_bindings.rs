@@ -5,7 +5,7 @@
 //! - `HeadToHeadRunner` (`N=100` symmetric paired deals + full behavioral health audit)
 
 use crate::ppo_bindings::{
-    extract_opt_bufs, extract_opt_rw, extract_state_bufs, map_ppo_err, verify_disjoint,
+    extract_opt_bufs, extract_opt_rw, extract_rw, extract_state_bufs, map_ppo_err, verify_disjoint,
 };
 use crate::{encoded_batch_to_pydict, ParityEnv};
 use arknova_core::data::game_data;
@@ -16,6 +16,7 @@ use arknova_core::public_history::PUB_HISTORY_DIM;
 use arknova_core::rng::GameRng;
 use arknova_core::state::{ActionKey, GameState};
 use arknova_encode::v17::{encode_batch, EncodeConfig, EncodedBatchV20};
+use arknova_encode::v21::{PackedV21OptionBuffers, PackedV21StateBuffers};
 use arknova_encode::vocab as EV;
 use arknova_search::{
     AgentSpec, BatchKind, EndgameConfig, EndgameMatchRunner as RustEndgameRunner, ExitDrainBatch,
@@ -1160,22 +1161,30 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
         .map(|v| v.extract())
         .transpose()?
         .unwrap_or_else(|| "greedy".to_string());
+    let enc_v21: bool = d
+        .get_item("enc_v21")?
+        .map(|v| v.extract())
+        .transpose()?
+        .unwrap_or(false);
     let enc_v20: bool = d
         .get_item("enc_v20")?
         .map(|v| v.extract())
         .transpose()?
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && !enc_v21;
     let collect_history: bool = d
         .get_item("collect_history")?
         .map(|v| v.extract())
         .transpose()?
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || enc_v21;
     let v18: bool = d
         .get_item("v18_housing")?
         .map(|v| v.extract())
         .transpose()?
         .unwrap_or(true)
-        || enc_v20;
+        || enc_v20
+        || enc_v21;
     let max_seats: usize = d
         .get_item("max_seats")?
         .map(|v| v.extract())
@@ -1191,6 +1200,7 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
             v18_housing: v18,
             max_seats,
             enc_v20,
+            enc_v21,
             collect_history,
         }),
         "gumbel" => {
@@ -1229,6 +1239,7 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                 v18_housing: v18,
                 max_seats,
                 enc_v20,
+                enc_v21,
                 collect_history,
             })
         }
@@ -1536,7 +1547,63 @@ fn parse_unified_spec(d: &Bound<'_, PyDict>) -> PyResult<UnifiedAgentSpec> {
                     def.v6_cond_deepen_me_sub_fork,
                 )?,
                 enc_v20,
+                enc_v21,
                 collect_history,
+                rollout_skip_trivial_frames: get_bool(
+                    "rollout_skip_trivial_frames",
+                    def.rollout_skip_trivial_frames,
+                )?,
+                sub_horizon_turns: get_i32("sub_horizon_turns", def.sub_horizon_turns)?,
+                sub_num_worlds: get_usize("sub_num_worlds", def.sub_num_worlds)?,
+                sub_opp_reply_cands: get_i32("sub_opp_reply_cands", def.sub_opp_reply_cands)?,
+                endgame_opp_reply_cands: get_i32(
+                    "endgame_opp_reply_cands",
+                    def.endgame_opp_reply_cands,
+                )?,
+                sub_skip_p1_thresh: get_f32("sub_skip_p1_thresh", def.sub_skip_p1_thresh)?,
+                discard_skip_p1_thresh: get_f32(
+                    "discard_skip_p1_thresh",
+                    def.discard_skip_p1_thresh,
+                )?,
+                cand_min_ratio: get_f32("cand_min_ratio", def.cand_min_ratio)?,
+                cand_cum_prob: get_f32("cand_cum_prob", def.cand_cum_prob)?,
+                screen_horizon_turns: get_i32("screen_horizon_turns", def.screen_horizon_turns)?,
+                screen_worlds: get_usize("screen_worlds", def.screen_worlds)?,
+                screen_top_k: get_usize("screen_top_k", def.screen_top_k)?,
+                screen_t_stop: get_f32("screen_t_stop", def.screen_t_stop)?,
+                race_eps: get_f32("race_eps", def.race_eps)?,
+                macro_pac_t_stop: get_f32("macro_pac_t_stop", def.macro_pac_t_stop)?,
+                macro_pac_min_worlds: get_usize("macro_pac_min_worlds", def.macro_pac_min_worlds)?,
+                macro_pac_batch_worlds: get_usize(
+                    "macro_pac_batch_worlds",
+                    def.macro_pac_batch_worlds,
+                )?,
+                macro_low_roi_worlds: get_usize("macro_low_roi_worlds", def.macro_low_roi_worlds)?,
+                macro_late_boost_min_turn: get_i32(
+                    "macro_late_boost_min_turn",
+                    def.macro_late_boost_min_turn,
+                )?,
+                macro_late_boost_worlds: get_usize(
+                    "macro_late_boost_worlds",
+                    def.macro_late_boost_worlds,
+                )?,
+                macro_selective_3ply_me_cands: get_usize(
+                    "macro_selective_3ply_me_cands",
+                    def.macro_selective_3ply_me_cands,
+                )?,
+                macro_selective_3ply_min_turn: get_i32(
+                    "macro_selective_3ply_min_turn",
+                    def.macro_selective_3ply_min_turn,
+                )?,
+                macro_selective_3ply_z: get_f32(
+                    "macro_selective_3ply_z",
+                    def.macro_selective_3ply_z,
+                )?,
+                macro_selective_3ply_worlds: get_usize(
+                    "macro_selective_3ply_worlds",
+                    def.macro_selective_3ply_worlds,
+                )?,
+                semantic_sub_strat: get_bool("semantic_sub_strat", def.semantic_sub_strat)?,
             }))
         }
         other => Err(PyValueError::new_err(format!("unknown agent kind: {other}"))),
@@ -1817,16 +1884,59 @@ impl PyMacroH2HRunner {
         self.inner.is_done()
     }
 
+    fn set_merge_same_model(&mut self, enable: bool) -> PyResult<()> {
+        self.inner
+            .set_merge_same_model(enable)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn last_batch_side_counts(&self) -> (usize, usize) {
+        self.inner.last_batch_side_counts()
+    }
+
+    fn model_enc_v21(&self, model_id: u8) -> bool {
+        self.inner.model_enc_v21(model_id)
+    }
+
     fn peek_next_batch(&self) -> Option<(u8, &'static str, bool)> {
         self.inner
             .peek_next_batch()
             .map(|(m, kind, need_priv)| (m, macro_batch_kind_str(kind), need_priv))
     }
 
+    fn next_batch_v21<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<Option<(u8, &'static str, Bound<'py, PyDict>)>> {
+        let gd = game_data();
+        let res = py
+            .detach(|| self.inner.next_batch_v21(gd))
+            .map_err(map_ppo_err)?;
+        match res {
+            None => Ok(None),
+            Some((model_id, kind, slabs)) => {
+                let include_opts = !matches!(kind, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
+                let d = crate::v21_bindings::v21_batch_to_pydict(py, slabs, include_opts)?;
+                if kind == MacroBatchKind::ValueOnly {
+                    d.set_item(
+                        "score_center",
+                        PyArray1::from_slice(py, self.inner.last_value_score_centers()),
+                    )?;
+                }
+                Ok(Some((model_id, macro_batch_kind_str(kind), d)))
+            }
+        }
+    }
+
     fn next_batch<'py>(
         &mut self,
         py: Python<'py>,
     ) -> PyResult<Option<(u8, &'static str, Bound<'py, PyDict>)>> {
+        if let Some((mid, _, _)) = self.inner.peek_next_batch() {
+            if self.inner.model_enc_v21(mid) {
+                return self.next_batch_v21(py);
+            }
+        }
         let gd = game_data();
         let res = py.detach(|| self.inner.next_batch_v20(gd));
         match res {
@@ -1862,6 +1972,11 @@ impl PyMacroH2HRunner {
         let Some((model_id, kind, need_priv)) = self.inner.peek_next_batch() else {
             return Ok(None);
         };
+        if self.inner.model_enc_v21(model_id) {
+            return Err(PyValueError::new_err(format!(
+                "model_id={model_id} uses enc_v21=True; call next_batch_v21() instead of legacy packed next_batch_into()"
+            )));
+        }
         let target_buf = if model_id == 0 {
             buf_a
         } else {
@@ -1918,6 +2033,113 @@ impl PyMacroH2HRunner {
                 write_opt_pub_history_buf(target_buf, hist)?;
             }
         }
+        Ok(meta_opt.map(|m| {
+            (
+                m.model_id,
+                macro_batch_kind_str(m.kind),
+                m.batch_size,
+                m.total_options,
+                m.pack_len,
+                m.privileged,
+            )
+        }))
+    }
+
+    #[pyo3(signature = (buf_a, buf_b=None))]
+    fn next_batch_into_v21(
+        &mut self,
+        py: Python<'_>,
+        buf_a: &Bound<'_, PyDict>,
+        buf_b: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Option<PackedMacroRet>> {
+        let Some((model_id, kind, need_priv)) = self.inner.peek_next_batch() else {
+            return Ok(None);
+        };
+        if !self.inner.model_enc_v21(model_id) {
+            return Err(PyValueError::new_err(format!(
+                "model_id={model_id} does not use enc_v21=True; call next_batch_into() instead of next_batch_into_v21()"
+            )));
+        }
+        let target_buf = if model_id == 0 {
+            buf_a
+        } else {
+            buf_b.unwrap_or(buf_a)
+        };
+        let need_opts = !matches!(kind, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
+
+        let (_g_fp16, mut p_fp16) = extract_rw::<u16>(target_buf, "fp16_slab")?;
+        let (_g_u8, mut p_u8) = extract_rw::<u8>(target_buf, "int_u8_slab")?;
+        let (_g_i16, mut p_i16) = extract_rw::<i16>(target_buf, "int_i16_slab")?;
+
+        let (_g_priv, mut p_priv) = if need_priv {
+            let (gps, pps) = extract_rw::<i16>(target_buf, "priv_sets")?;
+            let (gpfp, ppfp) = extract_rw::<u16>(target_buf, "priv_fp16_slab")?;
+            (Some((gps, gpfp)), Some((pps, ppfp)))
+        } else {
+            (None, None)
+        };
+
+        let (_g_opts, mut p_opts) = if need_opts {
+            let (gofp, pofp) = extract_rw::<u16>(target_buf, "opt_fp16")?;
+            let (goi16, poi16) = extract_rw::<i16>(target_buf, "opt_i16_slab")?;
+            let (gou8, pou8) = extract_rw::<u8>(target_buf, "opt_u8_slab")?;
+            let (gocnt, pocnt) = extract_rw::<i32>(target_buf, "counts")?;
+            let (goown, poown) = extract_rw::<i32>(target_buf, "owner")?;
+            (
+                Some((gofp, goi16, gou8, gocnt, goown)),
+                Some((pofp, poi16, pou8, pocnt, poown)),
+            )
+        } else {
+            (None, None)
+        };
+
+        let mut ranges = Vec::with_capacity(10);
+        ranges.push(p_fp16.byte_range());
+        ranges.push(p_u8.byte_range());
+        ranges.push(p_i16.byte_range());
+        if let Some((ref pps, ref ppfp)) = p_priv {
+            ranges.push(pps.byte_range());
+            ranges.push(ppfp.byte_range());
+        }
+        if let Some((ref pofp, ref poi16, ref pou8, ref pocnt, ref poown)) = p_opts {
+            ranges.push(pofp.byte_range());
+            ranges.push(poi16.byte_range());
+            ranges.push(pou8.byte_range());
+            ranges.push(pocnt.byte_range());
+            ranges.push(poown.byte_range());
+        }
+        verify_disjoint(&mut ranges)?;
+
+        let gd = game_data();
+        let meta_opt = py
+            .detach(|| {
+                let (priv_sets, priv_fp16_slab) = match p_priv.as_mut() {
+                    Some((pps, ppfp)) => (
+                        Some(unsafe { pps.as_mut_slice() }),
+                        Some(unsafe { ppfp.as_mut_slice() }),
+                    ),
+                    None => (None, None),
+                };
+                let mut sb = PackedV21StateBuffers {
+                    fp16_slab: unsafe { p_fp16.as_mut_slice() },
+                    int_u8_slab: unsafe { p_u8.as_mut_slice() },
+                    int_i16_slab: unsafe { p_i16.as_mut_slice() },
+                    priv_sets,
+                    priv_fp16_slab,
+                };
+                let mut ob = p_opts.as_mut().map(|(pofp, poi16, pou8, pocnt, poown)| {
+                    PackedV21OptionBuffers {
+                        opt_fp16: unsafe { pofp.as_mut_slice() },
+                        opt_i16_slab: unsafe { poi16.as_mut_slice() },
+                        opt_u8_slab: unsafe { pou8.as_mut_slice() },
+                        opt_counts: unsafe { pocnt.as_mut_slice() },
+                        opt_owner: unsafe { poown.as_mut_slice() },
+                    }
+                });
+                self.inner.next_batch_into_v21(&mut sb, ob.as_mut(), gd)
+            })
+            .map_err(map_ppo_err)?;
+
         Ok(meta_opt.map(|m| {
             (
                 m.model_id,
@@ -2049,6 +2271,11 @@ impl PyMacroH2HRunner {
                 sd.set_item("v6_endgame_beam_nodes", st.v6_endgame_beam_nodes)?;
                 sd.set_item("v6_endgame_beam_terminals", st.v6_endgame_beam_terminals)?;
                 sd.set_item("v6_cond_deepen_triggers", st.v6_cond_deepen_triggers)?;
+                sd.set_item("macro_pac_early_stops", st.macro_pac_early_stops)?;
+                sd.set_item(
+                    "macro_selective_3ply_triggers",
+                    st.macro_selective_3ply_triggers,
+                )?;
                 Ok(sd)
             };
         let d = PyDict::new(py);
@@ -2104,6 +2331,11 @@ impl PyMacroH2HRunner {
         d.set_item("v6_endgame_beam_nodes", t.v6_endgame_beam_nodes)?;
         d.set_item("v6_endgame_beam_terminals", t.v6_endgame_beam_terminals)?;
         d.set_item("v6_cond_deepen_triggers", t.v6_cond_deepen_triggers)?;
+        d.set_item("macro_pac_early_stops", t.macro_pac_early_stops)?;
+        d.set_item(
+            "macro_selective_3ply_triggers",
+            t.macro_selective_3ply_triggers,
+        )?;
         Ok(d)
     }
 
@@ -2262,16 +2494,47 @@ impl PyMacroSearcher {
         self.inner.set_elapsed_ms_override(ms);
     }
 
+    fn enc_v21(&self) -> bool {
+        self.inner.enc_v21()
+    }
+
     fn peek_next_batch(&self) -> Option<(&'static str, bool)> {
         self.inner
             .peek_next_batch()
             .map(|(kind, need_priv)| (macro_batch_kind_str(kind), need_priv))
     }
 
+    fn next_batch_v21<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<Option<(&'static str, Bound<'py, PyDict>)>> {
+        let gd = game_data();
+        let res = py
+            .detach(|| self.inner.next_batch_v21(gd))
+            .map_err(map_ppo_err)?;
+        match res {
+            None => Ok(None),
+            Some((kind, slabs)) => {
+                let include_opts = !matches!(kind, MacroBatchKind::ValueOnly | MacroBatchKind::RootBelief);
+                let d = crate::v21_bindings::v21_batch_to_pydict(py, slabs, include_opts)?;
+                if kind == MacroBatchKind::ValueOnly {
+                    d.set_item(
+                        "score_center",
+                        PyArray1::from_slice(py, self.inner.last_value_score_centers()),
+                    )?;
+                }
+                Ok(Some((macro_batch_kind_str(kind), d)))
+            }
+        }
+    }
+
     fn next_batch<'py>(
         &mut self,
         py: Python<'py>,
     ) -> PyResult<Option<(&'static str, Bound<'py, PyDict>)>> {
+        if self.inner.enc_v21() {
+            return self.next_batch_v21(py);
+        }
         let gd = game_data();
         let res = py.detach(|| self.inner.next_batch_v20(gd));
         match res {
@@ -2302,6 +2565,11 @@ impl PyMacroSearcher {
         py: Python<'_>,
         buf: &Bound<'_, PyDict>,
     ) -> PyResult<Option<PackedSingleMacroRet>> {
+        if self.inner.enc_v21() {
+            return Err(PyValueError::new_err(
+                "MacroSearcher has enc_v21=True; call next_batch_v21() instead of legacy packed next_batch_into()",
+            ));
+        }
         let Some((kind, need_priv)) = self.inner.peek_next_batch() else {
             return Ok(None);
         };
@@ -2487,6 +2755,11 @@ impl PyMacroSearcher {
         d.set_item("v6_endgame_beam_nodes", res.v6_endgame_beam_nodes)?;
         d.set_item("v6_endgame_beam_terminals", res.v6_endgame_beam_terminals)?;
         d.set_item("v6_cond_deepen_triggers", res.v6_cond_deepen_triggers)?;
+        d.set_item("macro_pac_early_stops", res.macro_pac_early_stops)?;
+        d.set_item(
+            "macro_selective_3ply_triggers",
+            res.macro_selective_3ply_triggers,
+        )?;
         Ok(d)
     }
 }

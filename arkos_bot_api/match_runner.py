@@ -1,4 +1,4 @@
-"""Cross-engine paired mirror match runner (Arkos 2.0 / 1.9 Universal vs any external HTTP/Python/Arkos bot).
+"""Cross-engine paired mirror match runner (Arkos 2.2 / Universal 600M vs any external HTTP/Python/Arkos bot).
 
 Computes paired mirror win rate (WR), mean VP margin (dVP +/- SE), turns (T),
 scoring efficiency EF = (VP + 114) / T, and enforces zero-leak observations for external bots.
@@ -424,10 +424,10 @@ def run_paired_match(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Run paired 2P Ark Nova matches between Arkos 2.0 / 1.9 and an external bot.")
-    ap.add_argument("--arkos-model", default="2.0", help="Arkos model alias or .pt path (default: 2.0)")
+    ap = argparse.ArgumentParser(description="Run paired 2P Ark Nova matches between Arkos 2.2 / Universal and an external bot.")
+    ap.add_argument("--arkos-model", default="2.2", help="Arkos model alias or .pt path (default: 2.2)")
     ap.add_argument("--arkos-preset", default="low", help="Search preset for Bot A (low|medium|high|max|ultra)")
-    ap.add_argument("--opp-arkos-model", default=None, help="Optional second Arkos model as Bot B (e.g. 1.9-universal)")
+    ap.add_argument("--opp-arkos-model", default=None, help="Optional second Arkos model as Bot B (e.g. 2.2-universal or 2.0)")
     ap.add_argument("--opp-arkos-preset", default="low", help="Search preset for Bot B if using Arkos")
     ap.add_argument("--external-http", default=None, help="External HTTP Bot URL (POST /choose_action) as Bot B")
     ap.add_argument("--external-name", default="external-http-bot", help="Display name for external HTTP bot")

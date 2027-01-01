@@ -854,6 +854,7 @@ pub fn release_animal(
     state.discard.extend_from_slice(&pouched);
     state.discard.push(card_id);
     if !pouched.is_empty() {
+        crate::public_events::mark_hidden_reveal(state);
         crate::public_events::emit_if(state.probing_venom, || {
             crate::public_events::PublicEvent::PouchRelease {
                 player: p,

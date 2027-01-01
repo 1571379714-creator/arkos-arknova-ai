@@ -5,9 +5,85 @@ use arknova_core::data::GameData;
 use arknova_core::ids::{ActionKind, BuildingKind, CardId};
 use arknova_core::state::{ActionKey, BuildVerb, Frame, GameState, ProjectTarget};
 use smallvec::SmallVec;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const N_BUILD_BUCKETS: usize = 13;
+pub const BUCKET_REPTILE_HOUSE: usize = 10;
+pub const BUCKET_AVIARY: usize = 11;
+
+/// Returns `true` for the two Build-II rare special-enclosure buckets (`10 = ReptileHouse`, `11 = Aviary`)
+/// that suffer severe neural-prior starvation (`<0.15%`) behind regular enclosures and must be exempt
+/// from `prob_floor` / `max_c` pruning whenever legally buildable.
+#[inline]
+pub fn is_rare_special_build_bucket(bkt: usize) -> bool {
+    bkt == BUCKET_REPTILE_HOUSE || bkt == BUCKET_AVIARY
+}
+
+/// Append the highest-prior legal representative of Bucket 10 (`ReptileHouse`) and/or
+/// Bucket 11 (`Aviary`) to `selected` when present in `pool` (or `0..options.len()` when `pool`
+/// is `None`) and not already represented in `selected`.
+///
+/// - Strictly exempts Buckets 10/11 from `prob_floor` & `max_c` truncation without displacing any
+///   regular high-prior candidates already in `selected` (adds at most `+1..=2` entries).
+/// - Deterministic tie-break: higher `priors[idx]`, then smaller `idx`.
+/// - When no legal Bucket 10/11 placement exists (`>99%` of frames), performs ZERO mutations.
+pub fn append_rare_special_build_top1(
+    options: &[ActionKey],
+    priors: &[f32],
+    pool: Option<&[usize]>,
+    selected: &mut Vec<usize>,
+) {
+    debug_assert_eq!(options.len(), priors.len());
+    let mut has_bkt = [false; 2];
+    for &idx in selected.iter() {
+        match act_build_bucket(&options[idx]) {
+            BUCKET_REPTILE_HOUSE => has_bkt[0] = true,
+            BUCKET_AVIARY => has_bkt[1] = true,
+            _ => {}
+        }
+    }
+    if has_bkt[0] && has_bkt[1] {
+        return;
+    }
+    let mut best: [Option<usize>; 2] = [None, None];
+    let mut consider = |idx: usize| {
+        let slot = match act_build_bucket(&options[idx]) {
+            BUCKET_REPTILE_HOUSE if !has_bkt[0] => 0,
+            BUCKET_AVIARY if !has_bkt[1] => 1,
+            _ => return,
+        };
+        match best[slot] {
+            None => best[slot] = Some(idx),
+            Some(cur) => {
+                let cmp = priors[idx]
+                    .total_cmp(&priors[cur])
+                    .then_with(|| cur.cmp(&idx));
+                if cmp == std::cmp::Ordering::Greater {
+                    best[slot] = Some(idx);
+                }
+            }
+        }
+    };
+    if let Some(indices) = pool {
+        for &idx in indices {
+            consider(idx);
+        }
+    } else {
+        for idx in 0..options.len() {
+            consider(idx);
+        }
+    }
+    let mut extras: SmallVec<[usize; 2]> = SmallVec::new();
+    for idx in best.into_iter().flatten() {
+        if !selected.contains(&idx) {
+            extras.push(idx);
+        }
+    }
+    if extras.len() == 2 {
+        extras.sort_by(|&a, &b| priors[b].total_cmp(&priors[a]).then_with(|| a.cmp(&b)));
+    }
+    selected.extend(extras);
+}
 
 /// Exact 13-bucket category mapping matching `arknova/rl/model.py:538-560`:
 /// - `0`: Pavilion
@@ -116,6 +192,134 @@ pub fn stratified_build_candidates_prior_merged(
     }
     chosen.sort_by(|&a, &c| priors[c].total_cmp(&priors[a]).then_with(|| a.cmp(&c)));
     chosen.truncate(max_total);
+    chosen
+}
+
+/// Dedicated semantic grouping key for `MacroSearch` opt-in `semantic_sub_strat` (`Axis D-Semantic`).
+///
+/// Unlike legacy `sub_sig` (used only by `select_endgame_candidates`), this key:
+/// - Preserves conservation project slot tier `pos` (`5/3/2`-icon slots are NEVER collapsed);
+/// - Makes `SnapTwo(a, b)` order-invariant via `(a.min(b), a.max(b))`;
+/// - Buckets `Frame::FreeBuild` placements (`BuildVerb::Place | Build | Engineer | BuildExtra`)
+///   by building kind & size (matching `act_build_bucket`'s `0..=11` categories);
+/// - Falls back to `Unique(opt_idx)` for EVERY unlisted variant (`Skip`, `Done`, `Repeat`, `Pay`,
+///   `Replenish`, `Clever`, `TakeFolder`, `TakeCard`, `UseTrackTile`, etc.) so unbucketed
+///   options are NEVER falsely merged.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MacroSubStratKey {
+    AnimalCard(CardId),
+    AnimalFolder(u8),
+    ProjectCard(u8, CardId, u8),
+    ProjectFolder(u8, u8, u8),
+    SponsorCard(CardId),
+    SponsorFolder(u8),
+    PartnerZoo(u8),
+    University(u8),
+    AssocReputation,
+    HireWorker,
+    SnapTwo(u8, u8),
+    FreeBuildBkt(u8),
+    Unique(usize),
+}
+
+#[inline]
+fn free_build_category_bucket(kind: BuildingKind, size: u8) -> Option<u8> {
+    match kind {
+        BuildingKind::Pavilion => Some(0),
+        BuildingKind::Kiosk => Some(1),
+        BuildingKind::Enclosure => Some(1 + size.clamp(1, 5)),
+        BuildingKind::PettingZoo => Some(7),
+        BuildingKind::SmallAquarium => Some(8),
+        BuildingKind::LargeAquarium => Some(9),
+        BuildingKind::ReptileHouse => Some(10),
+        BuildingKind::Aviary => Some(11),
+        _ => None,
+    }
+}
+
+/// Frame-aware semantic stratification key for `Axis D-Semantic` (`MacroSearch`).
+#[inline]
+pub fn macro_sub_strat_key(frame: &Frame, opt: &ActionKey, opt_idx: usize) -> MacroSubStratKey {
+    match frame {
+        Frame::ActAnimals { .. } => match *opt {
+            ActionKey::AnimalPlay { target, .. } => match target {
+                ProjectTarget::Card(c) => MacroSubStratKey::AnimalCard(c),
+                ProjectTarget::Folder(f) => MacroSubStratKey::AnimalFolder(f),
+            },
+            _ => MacroSubStratKey::Unique(opt_idx),
+        },
+        Frame::ActAssociation { .. } => match *opt {
+            ActionKey::ProjectSupport {
+                verb, target, pos, ..
+            } => match target {
+                ProjectTarget::Card(c) => MacroSubStratKey::ProjectCard(verb as u8, c, pos),
+                ProjectTarget::Folder(f) => MacroSubStratKey::ProjectFolder(verb as u8, f, pos),
+            },
+            ActionKey::PartnerZoo { continent, .. } => {
+                MacroSubStratKey::PartnerZoo(continent as u8)
+            }
+            ActionKey::University { uni, .. } => MacroSubStratKey::University(uni as u8),
+            ActionKey::AssocReputation { .. } => MacroSubStratKey::AssocReputation,
+            ActionKey::HireWorker { .. } => MacroSubStratKey::HireWorker,
+            _ => MacroSubStratKey::Unique(opt_idx),
+        },
+        Frame::ActSponsors { .. } => match *opt {
+            ActionKey::SponsorPlay { card, .. } => MacroSubStratKey::SponsorCard(card),
+            ActionKey::SponsorPlayDisplay { folder, .. } => MacroSubStratKey::SponsorFolder(folder),
+            _ => MacroSubStratKey::Unique(opt_idx),
+        },
+        Frame::ActCards { .. } => match *opt {
+            ActionKey::SnapTwo(a, b) => MacroSubStratKey::SnapTwo(a.min(b), a.max(b)),
+            _ => MacroSubStratKey::Unique(opt_idx),
+        },
+        Frame::FreeBuild { .. } => match *opt {
+            ActionKey::Build {
+                verb: BuildVerb::Place | BuildVerb::Build | BuildVerb::Engineer | BuildVerb::BuildExtra,
+                kind,
+                size,
+                ..
+            } => match free_build_category_bucket(kind, size) {
+                Some(bkt) => MacroSubStratKey::FreeBuildBkt(bkt),
+                None => MacroSubStratKey::Unique(opt_idx),
+            },
+            _ => MacroSubStratKey::Unique(opt_idx),
+        },
+        _ => MacroSubStratKey::Unique(opt_idx),
+    }
+}
+
+/// Prior-merged semantic candidate selector for `MacroSearch` (`Axis D-Semantic`):
+/// Takes up to `per_group_k` highest-prior options from each distinct `macro_sub_strat_key`
+/// group, emitted in exact global descending prior order (deterministic `idx` tie-break),
+/// truncated to `max_total`.
+pub fn stratified_sub_candidates_prior_merged(
+    frame: &Frame,
+    options: &[ActionKey],
+    priors: &[f32],
+    per_group_k: usize,
+    max_total: usize,
+) -> Vec<usize> {
+    debug_assert_eq!(options.len(), priors.len());
+    if per_group_k == 0 || max_total == 0 || options.is_empty() {
+        return Vec::new();
+    }
+    let mut ranked: Vec<usize> = (0..options.len()).collect();
+    ranked.sort_by(|&a, &b| priors[b].total_cmp(&priors[a]).then_with(|| a.cmp(&b)));
+
+    let cap = max_total.min(options.len());
+    let mut chosen: Vec<usize> = Vec::with_capacity(cap);
+    let mut counts: HashMap<MacroSubStratKey, usize> = HashMap::with_capacity(cap * 2);
+    for idx in ranked {
+        let key = macro_sub_strat_key(frame, &options[idx], idx);
+        let cnt = counts.entry(key).or_insert(0);
+        if *cnt < per_group_k {
+            *cnt += 1;
+            chosen.push(idx);
+            if chosen.len() >= cap {
+                break;
+            }
+        }
+    }
     chosen
 }
 
@@ -639,6 +843,8 @@ pub fn select_v5_build_candidates_k(
         }
     }
 
+    append_rare_special_build_top1(options, priors, Some(&pool_ranked), &mut selected);
+
     (selected, dedup_removed)
 }
 
@@ -870,5 +1076,238 @@ mod tests {
         let priors_cap = vec![0.45f32, 0.35, 0.06, 0.05, 0.04, 0.03, 0.30];
         let sel2_cap = stratified_build_candidates_prior_merged(&opts, &priors_cap, 2, 4);
         assert_eq!(sel2_cap, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn rare_special_build_buckets_10_11_exempt_from_prob_floor_and_max_c_without_side_effects() {
+        let data = game_data();
+        let st = engine::new_game_with_map(20269905, MapId::Map0, data, false);
+        let mdef = data.map(MapId::Map0);
+        let empty = mdef.bits.plain_mask & !st.players[0].zoo.occ_mask;
+        let mut cells: Vec<u64> = Vec::new();
+        let mut tmp = empty;
+        while tmp != 0 && cells.len() < 12 {
+            let c = tmp.trailing_zeros() as usize;
+            tmp &= tmp - 1;
+            cells.push(1u64 << c);
+        }
+        // 5 regular high-prior buckets (>= max_c=4) + 2 low-prior ReptileHouse (bucket 10) + 2 low-prior Aviary (bucket 11)
+        let opts = vec![
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Pavilion, size: 1, cells: cells[0] },   // 0 (bkt 0)
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Kiosk, size: 1, cells: cells[1] },      // 1 (bkt 1)
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Enclosure, size: 1, cells: cells[2] },  // 2 (bkt 2)
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Enclosure, size: 2, cells: cells[3] | cells[4] }, // 3 (bkt 3)
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::PettingZoo, size: 3, cells: cells[5] | cells[6] | cells[7] }, // 4 (bkt 7)
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::ReptileHouse, size: 5, cells: cells[0] | cells[1] | cells[2] | cells[3] | cells[4] }, // 5 (bkt 10, low)
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::ReptileHouse, size: 5, cells: cells[1] | cells[2] | cells[3] | cells[4] | cells[5] }, // 6 (bkt 10, top1=0.0004)
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Aviary, size: 5, cells: cells[2] | cells[3] | cells[4] | cells[5] | cells[6] },       // 7 (bkt 11, top1=0.0005)
+            ActionKey::Build { verb: BuildVerb::Build, kind: BuildingKind::Aviary, size: 5, cells: cells[3] | cells[4] | cells[5] | cells[6] | cells[7] },       // 8 (bkt 11, tie 0.0005 -> idx 7 wins!)
+        ];
+        let priors = vec![0.40f32, 0.25, 0.18, 0.10, 0.0688, 0.0002, 0.0004, 0.0005, 0.0005];
+
+        // Forward: BOTH `use_top2_strat=false` AND `use_top2_strat=true` keep all 4 regular slots AND append Top-1 Aviary (7) + Top-1 ReptileHouse (6)!
+        for use_top2 in [false, true] {
+            for use_dedup in [false, true] {
+                let (sel, _) = select_v5_build_candidates_k(
+                    &st, 0, &opts, &priors, 4, 0.008, use_top2, use_dedup, 1, data,
+                );
+                assert_eq!(sel, vec![0, 1, 2, 3, 7, 6], "use_top2={use_top2} use_dedup={use_dedup}");
+            }
+        }
+
+        // Reverse 1: when no legal Bucket 10/11 options exist (e.g. Build I), selection is 100% bit-identical!
+        let opts_reg = &opts[..5];
+        let priors_reg = vec![0.40f32, 0.25, 0.18, 0.10, 0.07];
+        for use_top2 in [false, true] {
+            let (sel_reg, _) = select_v5_build_candidates_k(
+                &st, 0, opts_reg, &priors_reg, 4, 0.008, use_top2, false, 1, data,
+            );
+            assert_eq!(sel_reg, vec![0, 1, 2, 3]);
+        }
+
+        // Reverse 2: when Bucket 10 & 11 are ALREADY naturally selected, ZERO duplicates are appended!
+        let priors_high_rare = vec![0.10f32, 0.08, 0.05, 0.04, 0.03, 0.02, 0.35, 0.30, 0.03];
+        for use_top2 in [false, true] {
+            let (sel_hi, _) = select_v5_build_candidates_k(
+                &st, 0, &opts, &priors_high_rare, 4, 0.008, use_top2, false, 1, data,
+            );
+            assert_eq!(sel_hi.len(), 4, "must NOT duplicate naturally selected rare builds");
+            assert!(sel_hi.contains(&6) && sel_hi.contains(&7));
+            let uniq: HashSet<usize> = sel_hi.iter().copied().collect();
+            assert_eq!(uniq.len(), sel_hi.len());
+        }
+    }
+
+    #[test]
+    fn axis_d_semantic_sub_strat_keys_preserve_pos_snap_two_and_unique_catchall() {
+        use arknova_core::ids::Continent;
+        use arknova_core::state::{
+            AnimalHousing, AnimalModifiers, AnimalPlayVerb, ProjectVerb,
+        };
+
+        // 1. ActAssociation: ProjectSupport collapses duplicate map tokens for the SAME (verb, target, pos)
+        //    while strictly preserving distinct slot tiers (`pos=1` vs `pos=2` vs `pos=3`)!
+        let fr_assoc = Frame::ActAssociation {
+            player: 0,
+            strength: 5,
+            remaining: 5,
+            used: 0,
+            donated: false,
+            side2: true,
+            variant: 0,
+        };
+        let assoc_opts = vec![
+            ActionKey::ProjectSupport {
+                verb: ProjectVerb::Support,
+                target: ProjectTarget::Card(CardId(101)),
+                pos: 2,
+                token: 0,
+                payments: Default::default(),
+                release: None,
+                extra_workers: 0,
+            }, // 0: P101 pos=2 tok=0 (0.40)
+            ActionKey::ProjectSupport {
+                verb: ProjectVerb::Support,
+                target: ProjectTarget::Card(CardId(101)),
+                pos: 2,
+                token: 1,
+                payments: Default::default(),
+                release: None,
+                extra_workers: 0,
+            }, // 1: P101 pos=2 tok=1 (0.25) -> SAME group as 0
+            ActionKey::ProjectSupport {
+                verb: ProjectVerb::Support,
+                target: ProjectTarget::Card(CardId(101)),
+                pos: 2,
+                token: 2,
+                payments: Default::default(),
+                release: None,
+                extra_workers: 0,
+            }, // 2: P101 pos=2 tok=2 (0.15) -> SAME group as 0
+            ActionKey::ProjectSupport {
+                verb: ProjectVerb::Support,
+                target: ProjectTarget::Card(CardId(101)),
+                pos: 1,
+                token: 0,
+                payments: Default::default(),
+                release: None,
+                extra_workers: 0,
+            }, // 3: P101 pos=1 (0.08) -> DISTINCT tier pos=1!
+            ActionKey::PartnerZoo {
+                continent: Continent::Africa,
+                extra_workers: 0,
+            }, // 4: PartnerZoo Africa (0.06)
+            ActionKey::Repeat, // 5: unlisted catch-all -> Unique(5)
+            ActionKey::Pay,    // 6: unlisted catch-all -> Unique(6)
+        ];
+        let assoc_priors = vec![0.40f32, 0.25, 0.15, 0.08, 0.06, 0.04, 0.02];
+
+        // Turn->Sub (`per_group_k=1, max_total=3`): picks P101-pos2 (0), P101-pos1 (3), PartnerZoo (4)!
+        let sel_sub = stratified_sub_candidates_prior_merged(&fr_assoc, &assoc_opts, &assoc_priors, 1, 3);
+        assert_eq!(sel_sub, vec![0, 3, 4], "per_group_k=1 must collapse tokens but keep distinct pos=1 & PartnerZoo");
+
+        // Root (`per_group_k=2, max_total=5`): keeps top-2 tokens (0, 1), drops 3rd token (2), keeps pos=1 (3), PartnerZoo (4), Repeat (5)!
+        let sel_root = stratified_sub_candidates_prior_merged(&fr_assoc, &assoc_opts, &assoc_priors, 2, 5);
+        assert_eq!(sel_root, vec![0, 1, 3, 4, 5]);
+
+        // Unlisted options (`Repeat`, `Pay`) MUST NEVER merge into the same group even at `per_group_k=1`!
+        assert_ne!(
+            macro_sub_strat_key(&fr_assoc, &assoc_opts[5], 5),
+            macro_sub_strat_key(&fr_assoc, &assoc_opts[6], 6)
+        );
+        let sel_all = stratified_sub_candidates_prior_merged(&fr_assoc, &assoc_opts, &assoc_priors, 1, 7);
+        assert_eq!(sel_all, vec![0, 3, 4, 5, 6]);
+
+        // 2. ActAnimals: collapses duplicate enclosure placements of same animal card
+        let fr_ani = Frame::ActAnimals {
+            player: 0,
+            remaining: 2,
+            played: 0,
+            phase: arknova_core::state::AnimalPhase::Play,
+            all_small: false,
+            upgraded: true,
+            variant: 0,
+            strength: 5,
+        };
+        let ani_opts = vec![
+            ActionKey::AnimalPlay {
+                verb: AnimalPlayVerb::Play,
+                target: ProjectTarget::Card(CardId(491)),
+                housing: AnimalHousing::Building(0),
+                modifiers: AnimalModifiers::default(),
+            },
+            ActionKey::AnimalPlay {
+                verb: AnimalPlayVerb::Play,
+                target: ProjectTarget::Card(CardId(491)),
+                housing: AnimalHousing::Building(1),
+                modifiers: AnimalModifiers::default(),
+            },
+            ActionKey::AnimalPlay {
+                verb: AnimalPlayVerb::Play,
+                target: ProjectTarget::Card(CardId(491)),
+                housing: AnimalHousing::Building(2),
+                modifiers: AnimalModifiers::default(),
+            },
+            ActionKey::AnimalPlay {
+                verb: AnimalPlayVerb::Play,
+                target: ProjectTarget::Card(CardId(521)),
+                housing: AnimalHousing::Building(3),
+                modifiers: AnimalModifiers::default(),
+            },
+        ];
+        let ani_priors = vec![0.45f32, 0.25, 0.20, 0.10];
+        assert_eq!(
+            stratified_sub_candidates_prior_merged(&fr_ani, &ani_opts, &ani_priors, 1, 3),
+            vec![0, 3]
+        );
+        assert_eq!(
+            stratified_sub_candidates_prior_merged(&fr_ani, &ani_opts, &ani_priors, 2, 3),
+            vec![0, 1, 3]
+        );
+
+        // 3. ActCards: SnapTwo(a, b) is order-invariant while Deck/Snap/Replenish stay Unique
+        let fr_cards = Frame::ActCards {
+            player: 0,
+            draw: 2,
+            discard: 1,
+            may_snap: true,
+            upgraded: true,
+            drawn: 0,
+            snap_count: 2,
+            clever_cost: None,
+        };
+        assert_eq!(
+            macro_sub_strat_key(&fr_cards, &ActionKey::SnapTwo(4, 1), 0),
+            macro_sub_strat_key(&fr_cards, &ActionKey::SnapTwo(1, 4), 1),
+            "SnapTwo(a, b) must be order-invariant"
+        );
+        assert_ne!(
+            macro_sub_strat_key(&fr_cards, &ActionKey::SnapTwo(1, 4), 0),
+            macro_sub_strat_key(&fr_cards, &ActionKey::SnapTwo(1, 5), 1)
+        );
+        assert_ne!(
+            macro_sub_strat_key(&fr_cards, &ActionKey::Replenish, 2),
+            macro_sub_strat_key(&fr_cards, &ActionKey::Deck, 3)
+        );
+
+        // 4. FreeBuild: BuildVerb::Place buckets by building kind/size while Skip stays Unique
+        let fr_fb = Frame::FreeBuild {
+            player: 0,
+            kinds: Default::default(),
+            left: 1,
+        };
+        let fb_opts = vec![
+            ActionKey::Build { verb: BuildVerb::Place, kind: BuildingKind::Kiosk, size: 1, cells: 1 << 0 },
+            ActionKey::Build { verb: BuildVerb::Place, kind: BuildingKind::Kiosk, size: 1, cells: 1 << 1 },
+            ActionKey::Build { verb: BuildVerb::Place, kind: BuildingKind::Kiosk, size: 1, cells: 1 << 2 },
+            ActionKey::Build { verb: BuildVerb::Place, kind: BuildingKind::Pavilion, size: 1, cells: 1 << 3 },
+            ActionKey::Skip,
+        ];
+        let fb_priors = vec![0.40f32, 0.25, 0.15, 0.12, 0.08];
+        assert_eq!(
+            stratified_sub_candidates_prior_merged(&fr_fb, &fb_opts, &fb_priors, 2, 4),
+            vec![0, 1, 3, 4],
+            "FreeBuild per_group_k=2 must cap Kiosk at 2 sites and preserve Pavilion & Skip"
+        );
     }
 }

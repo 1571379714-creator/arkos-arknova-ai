@@ -192,12 +192,48 @@ def _two_sided_p(t_stat: float) -> float:
 def load_any_model(
     path: str | Path, device: torch.device, *, use_ema: bool = True
 ) -> tuple[Any, str, Any | None]:
-    """Auto-detect and load `FastArkNovaPPONet`, `ArkNovaAZNet`, or Oracle `v16`/`v17` checkpoint.
+    """Auto-detect and load `Arkos22ESNet` (`v21`), `FastArkNovaPPONet`, `ArkNovaAZNet`, or Oracle `v16`/`v17`.
 
-    Returns `(model, kind, oracle_encoder_or_None)` where `kind in {'ppo', 'az', 'v17', 'v16'}`.
+    Returns `(model, kind, oracle_encoder_or_None)` where `kind in {'arkos22', 'ppo', 'az', 'v17', 'v16'}`.
     """
     p = Path(path)
     ckpt = torch.load(str(p), map_location="cpu", weights_only=False)
+    if isinstance(ckpt, dict) and (
+        str(ckpt.get("arch", "")) == "v21_fp"
+        or "v21_fp_schema_version" in ckpt
+        or "v21_fp_cfg" in ckpt
+    ):
+        from python.ppo.model_v21_fp import load_v21_fp_checkpoint
+
+        net, _ = load_v21_fp_checkpoint(p, device=device, use_ema=use_ema, strict_v21_inputs=True)
+        net.eval()
+        return net, "arkos22", None
+    if isinstance(ckpt, dict) and (
+        ckpt.get("arch") == "arkos22_es"
+        or "arkos22_cfg" in ckpt
+        or (isinstance(ckpt.get("cfg"), dict) and int(ckpt["cfg"].get("encoder_version", 0)) == 21)
+    ):
+        from python.ppo import model_arkos22 as m22
+
+        if hasattr(m22, "load_arkos22_checkpoint"):
+            net, _ = m22.load_arkos22_checkpoint(p, device=device, use_ema=use_ema)
+            return net, "arkos22", None
+        cfg_d = ckpt.get("arkos22_cfg") or ckpt.get("cfg") or {}
+        if isinstance(cfg_d, dict):
+            valid_f = set(m22.Arkos22Config.__dataclass_fields__.keys())
+            cfg = m22.Arkos22Config(**{k: v for k, v in cfg_d.items() if k in valid_f})
+        else:
+            cfg = cfg_d
+        net = m22.Arkos22ESNet(cfg).to(device)
+        sd = (
+            (ckpt.get("ema_model") if use_ema else None)
+            or (ckpt.get("ema") if use_ema else None)
+            or ckpt.get("model")
+            or ckpt
+        )
+        net.load_state_dict(sd, strict=True)
+        net.eval()
+        return net, "arkos22", None
     if "ppo_schema_version" in ckpt:
         net, _ = load_ppo_checkpoint(p, device, use_ema=use_ema)
         return net, "ppo", None
@@ -208,6 +244,75 @@ def load_any_model(
     net, enc = rl_match.load(str(p), device)
     net.eval()
     return net, ("v17" if ver >= 17 else f"v{ver}"), enc
+
+
+def _to_v21_slab_tensors(
+    batch: dict[str, Any], device: torch.device, *, include_priv: bool = False
+) -> dict[str, Any]:
+    """Transfer a Rust `v21` 3-slab batch dict onto `device` (physically omitting `priv_slab` when `include_priv=False`)."""
+    is_cuda = device.type == "cuda"
+
+    def _mv(arr: Any, dtype: torch.dtype | None = None) -> torch.Tensor:
+        if isinstance(arr, torch.Tensor):
+            t = arr
+        else:
+            t = torch.from_numpy(np.ascontiguousarray(arr))
+        if t.dtype == torch.uint16:
+            t = t.view(torch.float16)
+        if dtype is not None and t.dtype != dtype:
+            t = t.to(dtype)
+        return t.to(device, non_blocking=is_cuda) if t.device != device else t
+
+    int_s = batch.get("int_slab")
+    u8_raw = int_s["u8_slab"] if isinstance(int_s, dict) else batch["int_u8_slab"]
+    i16_raw = int_s["i16_slab"] if isinstance(int_s, dict) else batch["int_i16_slab"]
+    out: dict[str, Any] = {
+        "encoder_version": 21,
+        "fp16_slab": _mv(batch["fp16_slab"], torch.float16),
+        "int_slab": {
+            "u8_slab": _mv(u8_raw, torch.uint8),
+            "i16_slab": _mv(i16_raw, torch.int16),
+        },
+    }
+    opt_s = batch.get("opt_slab")
+    if isinstance(opt_s, dict):
+        counts_t = _mv(opt_s["counts"], torch.int32)
+        owner_t = _mv(opt_s["owner"], torch.int64)
+        out["opt_slab"] = {
+            "fp16": _mv(opt_s["fp16"], torch.float16),
+            "i16_slab": _mv(opt_s["i16_slab"], torch.int16),
+            "u8_slab": _mv(opt_s["u8_slab"], torch.uint8),
+            "counts": counts_t,
+            "owner": owner_t,
+        }
+        out["counts"] = counts_t
+        out["owner"] = owner_t
+    elif "opt_fp16" in batch:
+        counts_t = _mv(batch["counts"], torch.int32)
+        owner_t = _mv(batch["owner"], torch.int64)
+        out["opt_slab"] = {
+            "fp16": _mv(batch["opt_fp16"], torch.float16),
+            "i16_slab": _mv(batch["opt_i16_slab"], torch.int16),
+            "u8_slab": _mv(batch["opt_u8_slab"], torch.uint8),
+            "counts": counts_t,
+            "owner": owner_t,
+        }
+        out["counts"] = counts_t
+        out["owner"] = owner_t
+
+    if include_priv:
+        priv_s = batch.get("priv_slab")
+        if isinstance(priv_s, dict):
+            out["priv_slab"] = {
+                "priv_sets": _mv(priv_s["priv_sets"], torch.int16),
+                "priv_fp16_slab": _mv(priv_s["priv_fp16_slab"], torch.float16),
+            }
+        elif "priv_sets" in batch and "priv_fp16_slab" in batch:
+            out["priv_slab"] = {
+                "priv_sets": _mv(batch["priv_sets"], torch.int16),
+                "priv_fp16_slab": _mv(batch["priv_fp16_slab"], torch.float16),
+            }
+    return out
 
 
 def _to_tensors_pol(batch: dict, device: torch.device, keys=UNPACKED_POL_KEYS) -> dict[str, torch.Tensor]:
@@ -240,6 +345,12 @@ def _forward_policy_only(
 ) -> np.ndarray:
     """Strict `need_value=False` policy-only forward returning contiguous float32 logits `[M]`."""
     is_cuda = device.type == "cuda"
+    if kind == "arkos22":
+        tbatch = _to_v21_slab_tensors(batch, device, include_priv=False)
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
+            out = model.forward_policy_only(tbatch)
+            lp = out.get("logp", out.get("pol_logits"))
+        return np.ascontiguousarray(lp.float().cpu().numpy(), dtype=np.float32)
     if kind == "ppo":
         keys = PACKED_POL_KEYS if "packed_card_ids" in batch else UNPACKED_POL_KEYS
         tbatch = _to_tensors_pol(batch, device, keys=keys)
@@ -269,6 +380,22 @@ def _forward_policy_only(
 
 def _assert_obs_value_ready(model: Any, kind: str, side: str) -> None:
     """Fail fast before running search if `--{a,b}-obs-value` is requested without fitted `obs_value_trunk`."""
+    if kind == "arkos22":
+        has_obs = hasattr(model, "forward_obs_value") and (
+            getattr(model, "obs_win_head", None) is not None
+            or (
+                bool(getattr(model, "use_obs_value", False))
+                and getattr(model, "obs_value_trunk", None) is not None
+                and getattr(model, "obs_val_head", None) is not None
+                and getattr(model, "obs_mgn_head", None) is not None
+            )
+        )
+        if not has_obs:
+            raise ValueError(
+                f"{side}_obs_value=True requested on enc_v21 model without fitted V_obs heads "
+                "(refusing silent fallback to privileged V_world!)"
+            )
+        return
     if kind == "ppo":
         if (
             not getattr(model, "use_obs_value", False)
@@ -305,6 +432,28 @@ def _forward_policy_value(
     for `FastArkNovaPPONet` (single shared `_encode_state` pass for BOTH `V_world` and `V_obs`!).
     """
     is_cuda = device.type == "cuda"
+    if kind == "arkos22":
+        if obs_only:
+            _assert_obs_value_ready(model, kind, "eval")
+        tbatch = _to_v21_slab_tensors(batch, device, include_priv=(not obs_only))
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and is_cuda)):
+            if obs_only:
+                p_out = model.forward_policy_only(tbatch)
+                o_out = model.forward_obs_value(tbatch)
+                lp = p_out.get("logp", p_out.get("pol_logits"))
+                vw = o_out["obs_win"].float()
+                vm = o_out["obs_mgn"].float()
+            else:
+                out = model.forward_joint_pqv(tbatch, value_head="rl")
+                lp = out.get("logp", out.get("pol_logits"))
+                vw = out["v_win"].float()
+                vm = out["v_mgn"].float()
+            w_m = float(leaf_mgn_weight)
+            v_leaf = (1.0 - w_m) * vw.clamp(-1.0, 1.0) + w_m * torch.tanh(vm / 20.0)
+        return (
+            np.ascontiguousarray(lp.float().cpu().numpy(), dtype=np.float32),
+            np.ascontiguousarray(v_leaf.reshape(-1).cpu().numpy(), dtype=np.float32),
+        )
     bs = int(batch["scalars"].shape[0])
     if kind == "ppo":
         if obs_only:
@@ -383,10 +532,16 @@ _CARDS_WORD_ID = int(encode.WORD_INDEX["cards"])
 
 
 def _track_greedy_cards_share(batch: dict, logits: np.ndarray, stats: list[int]) -> None:
-    """Count greedy `act cards` share on `turn` frames (catches No-Cards Trap < 2%, #11 §1.2)."""
-    ctx = batch["context"]  # [B, 2]
-    counts = batch["counts"]  # [B]
-    ow = batch["option_words"]  # [M, 3]
+    """Count greedy `act cards` share on `turn` frames (supports both `v18/v20` and `v21` 3-slab dicts)."""
+    if "int_slab" in batch and isinstance(batch["int_slab"], dict):
+        ctx = batch["int_slab"]["i16_slab"][:, 0:2]
+        opt_s = batch["opt_slab"]
+        counts = opt_s["counts"]
+        ow = opt_s["i16_slab"][:, 0:3]
+    else:
+        ctx = batch["context"]  # [B, 2]
+        counts = batch["counts"]  # [B]
+        ow = batch["option_words"]  # [M, 3]
     off = 0
     for i in range(int(counts.shape[0])):
         c = int(counts[i])
@@ -606,12 +761,133 @@ def eval_rust_h2h(
         s = seed_base + d
         games.append((s, 0))
         games.append((s, 1))
-    a_enc_v20 = bool(getattr(model_a, "enc_v20", False))
-    b_enc_v20 = bool(getattr(model_b, "enc_v20", False))
-    a_collect_hist = bool(getattr(model_a, "use_v20_public_history", False))
-    b_collect_hist = bool(getattr(model_b, "use_v20_public_history", False))
-    a_v18 = bool(getattr(model_a, "encoder_version", 17) >= 18) or a_enc_v20
-    b_v18 = bool(getattr(model_b, "encoder_version", 17) >= 18) or b_enc_v20
+    a_enc_v21 = (kind_a == "arkos22") or (int(getattr(model_a, "encoder_version", 18)) == 21)
+    b_enc_v21 = (kind_b == "arkos22") or (int(getattr(model_b, "encoder_version", 18)) == 21)
+    a_enc_v20 = bool(getattr(model_a, "enc_v20", False)) and (not a_enc_v21)
+    b_enc_v20 = bool(getattr(model_b, "enc_v20", False)) and (not b_enc_v21)
+    a_collect_hist = bool(getattr(model_a, "use_v20_public_history", False)) or a_enc_v21
+    b_collect_hist = bool(getattr(model_b, "use_v20_public_history", False)) or b_enc_v21
+    a_v18 = bool(getattr(model_a, "encoder_version", 17) >= 18) or a_enc_v20 or a_enc_v21
+    b_v18 = bool(getattr(model_b, "encoder_version", 17) >= 18) or b_enc_v20 or b_enc_v21
+
+    # Native pure-Rust V8H2HRunner path whenever either side uses `Arkos22ESNet` (`enc_v21`)!
+    if a_enc_v21 or b_enc_v21:
+        if a_sims > 0 or b_sims > 0:
+            raise ValueError(
+                "eval_ladder.py supports 0-Sim H2H for enc_v21 models; use python/search/run_macro_v5.py or run_v8_search.py for search H2H!"
+            )
+        spec_a = {
+            "kind": "greedy",
+            "enc_v21": a_enc_v21,
+            "enc_v20": a_enc_v20,
+            "collect_history": a_collect_hist,
+            "v18_housing": a_v18,
+            "max_seats": 2,
+        }
+        spec_b = {
+            "kind": "greedy",
+            "enc_v21": b_enc_v21,
+            "enc_v20": b_enc_v20,
+            "collect_history": b_collect_hist,
+            "v18_housing": b_v18,
+            "max_seats": 2,
+        }
+        runner_v21 = arknova_rs.GumbelIsMctsRunner(
+            games,
+            spec_a,
+            spec_b,
+            det_base_seed=seed_base + 99991,
+            num_threads=num_threads,
+            max_batch_size=512,
+            use_py_rng=False,
+            map_pool=map_pool,
+            b_map_pool=b_map_pool,
+        )
+        need_dynamic_board = bool(b_map_pool) or (bool(map_pool) and (len(map_pool) > 1 or map_pool[0].lower() != "map0"))
+        saved_fb = []
+        saved_strict = []
+        _seen_mdl = set()
+        for mdl in (model_a, model_b):
+            if id(mdl) in _seen_mdl:
+                continue
+            _seen_mdl.add(id(mdl))
+            if need_dynamic_board and hasattr(mdl, "fixed_board_id") and getattr(mdl, "fixed_board_id") is not None:
+                saved_fb.append((mdl, mdl.fixed_board_id))
+                mdl.fixed_board_id = None
+            if (bool(getattr(mdl, "enc_v20", False)) or bool(getattr(mdl, "use_v20_public_history", False))) and hasattr(mdl, "strict_v20_inputs"):
+                saved_strict.append((mdl, bool(mdl.strict_v20_inputs)))
+                mdl.strict_v20_inputs = True
+        t0 = time.perf_counter()
+        cards_stats = [0, 0]
+        batch_idx = 0
+        while True:
+            nxt = runner_v21.next_batch()
+            if nxt is None:
+                break
+            batch_idx += 1
+            if device.type == "cuda" and (batch_idx % 200 == 0):
+                torch.cuda.synchronize(device)
+            mid, _kstr, batch = nxt
+            pk = int(batch.get("pack_len", 1))
+            bs = int(batch.get("batch_size", batch["scalars"].shape[0] if "scalars" in batch else 0))
+            if mid == 0:
+                l_np = _forward_policy_only(model_a, kind_a, batch, pk, device, use_bf16)
+                _track_greedy_cards_share(batch, l_np, cards_stats)
+            else:
+                l_np = _forward_policy_only(model_b, kind_b, batch, pk, device, use_bf16)
+            runner_v21.submit_evals(l_np, np.zeros((bs,), dtype=np.float32), None)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        for mdl, fb in saved_fb:
+            mdl.fixed_board_id = fb
+        for mdl, st_flag in saved_strict:
+            mdl.strict_v20_inputs = st_flag
+        dt = time.perf_counter() - t0
+        raw = runner_v21.results()
+        records_v21: list[dict[str, Any]] = []
+        for r in raw:
+            a_seat = int(r["seat_a"])
+            o_seat = 1 - a_seat
+            sc = r["scores"]
+            w = r["winners"]
+            if r.get("truncated", False):
+                status, outcome, margin = "truncated", None, None
+            else:
+                status = "finished"
+                margin = int(sc[a_seat] - sc[o_seat])
+                outcome = ("tie" if len(w) > 1 else "win") if a_seat in w else "loss"
+            records_v21.append(
+                {
+                    "status": status,
+                    "outcome": outcome,
+                    "margin": margin,
+                    "map_name": r.get("map_name", "map0"),
+                    "audit_seat": r["seats"][a_seat] if "seats" in r else None,
+                }
+            )
+        summary = _summarize_paired(records_v21, n_deals, cards_picks=cards_stats[0], act_picks=cards_stats[1])
+        map_names_seen = sorted({rec["map_name"] for rec in records_v21})
+        if len(map_names_seen) > 1:
+            by_map: dict[str, dict[str, Any]] = {}
+            for mn in map_names_seen:
+                sub = [rec for rec in records_v21 if rec["map_name"] == mn]
+                mw = sum(1 for x in sub if x["outcome"] == "win")
+                ml = sum(1 for x in sub if x["outcome"] == "loss")
+                mt = sum(1 for x in sub if x["outcome"] == "tie")
+                mn_tot = mw + ml + mt
+                margins_m = [float(x["margin"]) for x in sub if x["margin"] is not None]
+                by_map[mn] = {
+                    "games": mn_tot,
+                    "wins": mw,
+                    "losses": ml,
+                    "ties": mt,
+                    "win_rate": round((mw + 0.5 * mt) / max(1, mn_tot), 4),
+                    "vp_margin": round(float(np.mean(margins_m)), 2) if margins_m else 0.0,
+                }
+            summary["by_map"] = by_map
+        summary["elapsed_s"] = round(dt, 2)
+        summary["backend"] = "rust_v8_h2h_v21"
+        return summary
     a_priv = bool(
         a_sims > 0
         and (not a_obs_value)
@@ -1099,7 +1375,7 @@ def eval_vs_rung(
 ) -> dict[str, Any]:
     path = LADDER_RUNGS[rung_or_path]["path"] if rung_or_path in LADDER_RUNGS else rung_or_path
     model_b, kind_b, enc_b = load_any_model(path, device, use_ema=True)
-    if kind_b in ("ppo", "az", "v17"):
+    if kind_b in ("arkos22", "ppo", "az", "v17"):
         res = eval_rust_h2h(
             model_a,
             kind_a,

@@ -132,12 +132,12 @@
        botBudget: (useGpuPreset ? 'high' : 'low') as 'high' | 'low',
        badge: arkos20Ready
         ? useGpuPreset
-          ? 'Arkos 2.0 4.5B · GPU'
-          : 'Arkos 2.0 4.5B · CPU'
+          ? 'Arkos 2.2 1.80B · GPU'
+          : 'Arkos 2.2 1.80B · CPU'
         : 'Arkos 1.8 · CPU',
        desc: arkos20Ready
         ? useGpuPreset
-          ? t($locale, 'Map 0 双人海洋轮抽 · 4.5B + v4.3-Fast（~0.2–0.6s/步）。', 'Map 0 2P Marine Draft · 4.5B + v4.3-Fast (~0.2–0.6s/move).')
+          ? t($locale, 'Map 0 双人海洋轮抽 · 1.80B + v10-Fast（~0.2–0.6s/步）。', 'Map 0 2P Marine Draft · 1.80B + v10-Fast (~0.2–0.6s/move).')
           : t($locale, 'Map 0 双人海洋轮抽 · 训练占卡中，自动纯 CPU 0-sim 直出。', 'Map 0 2P Marine Draft · GPU busy; auto CPU 0-sim instant play.')
         : t($locale, p.desc, 'Map 0 2P Marine Draft quick start.'),
       }
@@ -149,12 +149,12 @@
          botBudget: (useGpuPreset ? 'high' : 'low') as 'high' | 'low',
          badge: arkos20Ready
           ? useGpuPreset
-            ? 'Arkos 2.0 4.5B · GPU'
-            : 'Arkos 2.0 4.5B · CPU'
+            ? 'Arkos 2.2 1.80B · GPU'
+            : 'Arkos 2.2 1.80B · CPU'
           : t($locale, '10 图随机 · CPU', '10 Maps · CPU'),
          desc: arkos20Ready
           ? useGpuPreset
-            ? t($locale, '从 0/A/1a–8a 抽异图 · 4.5B + v4.3-Fast 专练地图适应。', 'Random maps from 0/A/1a–8a · 4.5B + v4.3-Fast map adaptation drill.')
+            ? t($locale, '从 0/A/1a–8a 抽异图 · 1.80B + v10-Fast 专练地图适应。', 'Random maps from 0/A/1a–8a · 1.80B + v10-Fast map adaptation drill.')
             : t($locale, '从 0/A/1a–8a 抽异图 · 训练占卡中，自动纯 CPU 0-sim 直出。', 'Random maps from 0/A/1a–8a · GPU busy; auto CPU 0-sim.')
           : t($locale, p.desc, 'Random asymmetric maps from 0/A/1a–8a.'),
         }
@@ -200,7 +200,7 @@
     {#if gpuLocked}
      {t($locale, `⚠️ 训练占用 GPU${localMeta?.gpuLockInfo?.desc ? `（${localMeta.gpuLockInfo.desc}）` : ''} · 已自动默认纯 CPU（low）避免撞卡`, `⚠️ GPU busy with training${localMeta?.gpuLockInfo?.desc ? ` (${localMeta.gpuLockInfo.desc})` : ''} · defaulting to CPU (low)`)}
     {:else if useGpuPreset}
-     {t($locale, 'Arkos 2.0 预设默认 GPU boost（high · RX 9070）· 建房并自动开局', 'Arkos 2.0 presets default to GPU boost (high) · auto-creates & starts')}
+     {t($locale, 'Arkos 2.2 预设默认 GPU boost（high · v10-Fast）· 建房并自动开局', 'Arkos 2.2 presets default to GPU boost (high · v10-Fast) · auto-creates & starts')}
     {:else}
      {t($locale, '纯 CPU 默认（low）· 建房并自动开局', 'CPU default (low) · auto-creates & starts')}
     {/if}

@@ -44,11 +44,19 @@ from arknova import cards, draft, engine, maps, state as S, tables as T  # noqa:
 RESEARCH_EXPERIMENTS_DIR = RESEARCH_ROOT / "experiments"
 ROCM_ENV_SH = Path(os.environ.get("ARKNOVA_ROCM_ENV_SH", str(REPO_ROOT / "rocm-env.sh")))
 
-# Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC, arkos_2.0_4.5b_multihead.pt, encode_version=18, max_seats=2)
-# + MacroSearch v4.3 (C*_Uniform: tam=0, soft=2, dsc=True, belief=off by default) + Zero-Leak V_obs:
+# Arkos 2.2 (1.80B FastArkNovaV21FPNet, enc_v21, max_seats=2, V_obs v2)
+# + MacroSearch v10 (v10-Light/Fast/Pro/Apex, SemanticSubStrat + C*_Uniform):
 # scoped to 2-player Marine Worlds Action Draft across ALL 25 maps (symmetric & asymmetric, with/without promos).
+# Backward-compatible with Arkos 2.0 (4.5B / 5.5B) checkpoints via ARKNOVA_ARKOS20_CKPT.
+ARKOS_22_DIR = Path(os.environ.get("ARKNOVA_ARKOS22_DIR", str(REPO_ROOT / "models" / "arkos-2.2")))
 ARKOS_20_DIR = Path(os.environ.get("ARKNOVA_ARKOS20_DIR", str(REPO_ROOT / "models" / "arkos-2.0")))
-ARKOS_20_CHECKPOINT = Path(os.environ.get("ARKNOVA_ARKOS20_CKPT", str(ARKOS_20_DIR / "arkos_2.0_4.5b_multihead.pt")))
+_DEFAULT_P2_CKPT = (
+    ARKOS_22_DIR / "arkos_2.2_1.80b_vobs_v2.pt"
+    if (ARKOS_22_DIR / "arkos_2.2_1.80b_vobs_v2.pt").is_file()
+    or not (ARKOS_20_DIR / "arkos_2.0_4.5b_multihead.pt").is_file()
+    else ARKOS_20_DIR / "arkos_2.0_4.5b_multihead.pt"
+)
+ARKOS_20_CHECKPOINT = Path(os.environ.get("ARKNOVA_ARKOS20_CKPT", str(_DEFAULT_P2_CKPT)))
 ARKOS_20_WSL_CHECKPOINT = os.environ.get("ARKNOVA_ARKOS20_WSL_CKPT", str(ARKOS_20_CHECKPOINT))
 ARKOS_20_SENTINEL_PATH = Path("__arkos20_45b_multihead__")
 WSL_ARKOS20_SCRIPT = Path(__file__).resolve().parent / "py_arkos20_wsl_worker.py"
@@ -59,8 +67,20 @@ ARKOS_20_MAPS: frozenset[str] = frozenset({
     "plant1", "plan9", "plan10", "plan11", "plan12", "plan13", "plan14",
 })
 
-# Arkos 1.9 Universal 600M (encode_version=18, max_seats=4, calibrated zero-leak V_obs)
-# + MacroSearch v4.3 (2P) / v4.3-MP (3P/4P 1-ply):
+# Arkos 2.2 Universal 600M (FastArkNovaV21UFPNet, enc_v21u, max_seats=4, RT-62 zero-leak V_obs v2)
+# + MacroSearch v10 (2P) / v10-MP (3P/4P 1-ply):
+# covers 3P/4P all modes and 2P Base / Non-Draft / Peaceful across all 25 maps + promos.
+ARKOS_22_UNIVERSAL_CHECKPOINT = Path(
+    os.environ.get("ARKNOVA_U22_CKPT", str(ARKOS_22_DIR / "arkos_2.2_universal_600m_vobs_v2.pt"))
+)
+ARKOS_22_UNIVERSAL_WSL_CHECKPOINT = os.environ.get(
+    "ARKNOVA_U22_WSL_CKPT",
+    str(ARKOS_22_UNIVERSAL_CHECKPOINT),
+)
+ARKOS_22_UNIVERSAL_SENTINEL_PATH = Path("__arkos22_universal_600m__")
+WSL_U22_SCRIPT = Path(__file__).resolve().parent / "py_u22_wsl_worker.py"
+
+# Legacy Arkos 1.9 Universal 600M (retained as fallback when 2.2 Universal checkpoint is unavailable).
 ARKOS_19_DIR = Path(os.environ.get("ARKNOVA_ARKOS19_DIR", str(REPO_ROOT / "models" / "arkos-1.9")))
 ARKOS_19_UNIVERSAL_600M = Path(os.environ.get("ARKNOVA_ARKOS19_CKPT", str(ARKOS_19_DIR / "arkos_1.9_universal_600m.pt")))
 WSL_U19_SCRIPT = Path(__file__).resolve().parent / "py_u19_wsl_worker.py"
@@ -73,6 +93,21 @@ def _default_rs_v20_roots() -> tuple[Path, Path]:
         or str(REPO_ROOT / "arknova-rs")
     ).expanduser().resolve()
     env_pkg = os.environ.get("ARKNOVA_RS_V20_PKG") or os.environ.get("ARKOS_RS_V20_PKG")
+    if env_pkg:
+        return repo, Path(env_pkg).expanduser().resolve()
+    for sub in ("py_ext", "pylibs", "py_pkg"):
+        if (repo / sub).is_dir():
+            return repo, (repo / sub).resolve()
+    return repo, (repo / "py_ext").resolve()
+
+
+def _default_rs_u22_roots() -> tuple[Path, Path]:
+    repo = Path(
+        os.environ.get("ARKNOVA_RS_U22_ROOT")
+        or os.environ.get("ARKOS_RS_U22_REPO")
+        or str(REPO_ROOT / "arknova-rs-u22")
+    ).expanduser().resolve()
+    env_pkg = os.environ.get("ARKNOVA_RS_U22_PKG") or os.environ.get("ARKOS_RS_U22_PKG")
     if env_pkg:
         return repo, Path(env_pkg).expanduser().resolve()
     for sub in ("py_ext", "pylibs", "py_pkg"):
@@ -101,6 +136,7 @@ def _default_rs_v19_roots() -> tuple[Path, Path]:
 
 
 RS_V20_REPO_ROOT, RS_V20_PKG_ROOT = _default_rs_v20_roots()
+RS_U22_REPO_ROOT, RS_U22_PKG_ROOT = _default_rs_u22_roots()
 RS_V19_REPO_ROOT, RS_V19_PKG_ROOT = _default_rs_v19_roots()
 RS_REPO_ROOT = RS_V20_REPO_ROOT
 PPO_289M_CHECKPOINT = RESEARCH_EXPERIMENTS_DIR / "ema_289M.pt"
@@ -127,9 +163,9 @@ WSL_PY_BIN = os.environ.get("ARKNOVA_WSL_PY_BIN", sys.executable)
 U286M_IDLE_TIMEOUT_SECONDS = 150.0
 
 PPO_CHECKPOINTS = {
-    2: ARKOS_19_UNIVERSAL_600M,
-    3: ARKOS_19_UNIVERSAL_600M,
-    4: ARKOS_19_UNIVERSAL_600M,
+    2: ARKOS_22_UNIVERSAL_SENTINEL_PATH,
+    3: ARKOS_22_UNIVERSAL_SENTINEL_PATH,
+    4: ARKOS_22_UNIVERSAL_SENTINEL_PATH,
 }
 
 GO_TO_PY_TILE = {
@@ -3324,6 +3360,7 @@ def _evict_gpu_wsl_clients() -> int:
     evicted = 0
     gpu_clients = (
         _ARKOS20_GPU_CLIENT,
+        _U22_GPU_CLIENT,
         _U19_GPU_CLIENT,
         _GEN4_GPU_CLIENT,
         _U289M_CLIENT,
@@ -3435,8 +3472,10 @@ def _resolve_effective_compute(requested: Any) -> tuple[str, str, bool, dict[str
 def _live_hip_graph_status(gpu_locked: bool) -> bool:
     if gpu_locked:
         return False
-    if _ARKOS20_GPU_CLIENT is not None and _ARKOS20_GPU_CLIENT.is_running():
-        return bool(_ARKOS20_GPU_CLIENT.live_hip_graph())
+    if _ARKOS20_GPU_CLIENT is not None and _ARKOS20_GPU_CLIENT.is_running() and _ARKOS20_GPU_CLIENT.live_hip_graph():
+        return True
+    if _U22_GPU_CLIENT is not None and _U22_GPU_CLIENT.is_running() and _U22_GPU_CLIENT.live_hip_graph():
+        return True
     return False
 
 
@@ -3932,24 +3971,33 @@ _ARKOS20_PRESET_MAP = {
     "medium": "medium",
     "light": "medium",
     "macrofast": "medium",
+    "v10_light": "medium",
+    "v10_light_mp": "medium",
     "high": "high",
     "standard": "high",
     "macropro": "high",
     "v43_fast": "high",
+    "v10_fast": "high",
+    "v10_fast_mp": "high",
     "max": "max",
     "studentt_v64": "max",
     "v43_pro": "max",
+    "v10_pro": "max",
+    "v10_pro_mp": "max",
     "ultra": "ultra",
     "gen4_titan": "ultra",
     "deep": "ultra",
     "v43_titan": "ultra",
     "titan": "ultra",
     "v43": "ultra",
+    "v10_apex": "ultra",
+    "v10_apex_mp": "ultra",
+    "v10": "ultra",
 }
 
 
 class _Arkos20WSLBotAdapter:
-    """Adapter for Arkos 2.0 v4 (M5-v4-20M, 4.5B + CRN-RGSC, C*_Uniform) + MacroSearch v4.3 + V_obs + ROCm HIP Graph."""
+    """Adapter for Arkos 2.2 (1.80B FastArkNovaV21FPNet, enc_v21) + MacroSearch v10 + V_obs v2 + ROCm HIP Graph."""
 
     def __init__(self, gpu_client: _U286MWSLClient, cpu_client: _U286MWSLClient):
         self.gpu_client = gpu_client
@@ -4060,7 +4108,7 @@ class _Arkos20WSLBotAdapter:
                 "belief_hand_weighted_worlds": 0,
                 "hipGraph": False,
                 "compute": comp_mode,
-                "model": "arkos-2.0-4.5b-multihead",
+                "model": "arkos-2.2-1.80b-v21fp",
                 "autoResolvedFrame": str(state.stack[-1].kind),
             }
         raw_steps = rust_steps_list[seq_idx]
@@ -4097,7 +4145,7 @@ class _Arkos20WSLBotAdapter:
             self.last_fallback_reason = str(resp.get("reason") or "ParityEnv fallback")
             return None
         resp["compute"] = comp_mode
-        resp["model"] = "arkos-2.0-4.5b-multihead"
+        resp.setdefault("model", "arkos-2.2-1.80b-v21fp")
         return resp
 
     def eval_vobs_perspective(
@@ -4156,7 +4204,7 @@ class _Arkos20WSLBotAdapter:
             self.last_fallback_reason = str(resp.get("reason") or "ParityEnv eval fallback")
             return None
         resp["compute"] = comp_mode
-        resp["model"] = "arkos-2.0-4.5b-multihead"
+        resp.setdefault("model", "arkos-2.2-1.80b-v21fp")
         return resp
 
     def probabilities(self, state: S.State, options: list[S.Option], *, room_code: str = "", room: dict[str, Any] | None = None, compute: str = "cpu"):
@@ -4293,20 +4341,381 @@ _U19_PRESET_MAP = {
     "medium": "medium",
     "light": "medium",
     "macrofast": "medium",
+    "v10_light": "medium",
+    "v10_light_mp": "medium",
     "high": "high",
     "standard": "high",
     "macropro": "high",
     "v43_fast": "high",
+    "v10_fast": "high",
+    "v10_fast_mp": "high",
     "max": "max",
     "studentt_v64": "max",
     "v43_pro": "max",
+    "v10_pro": "max",
+    "v10_pro_mp": "max",
     "ultra": "ultra",
     "gen4_titan": "ultra",
     "deep": "ultra",
     "v43_titan": "ultra",
     "titan": "ultra",
     "v43": "ultra",
+    "v10_apex": "ultra",
+    "v10_apex_mp": "ultra",
+    "v10": "ultra",
 }
+
+
+class _U22WSLBotAdapter:
+    """Adapter for Arkos 2.2 Universal 600M (`FastArkNovaV21UFPNet`, `enc_v21u`, `max_seats=4`)
+    + MacroSearch `v10` (2P) / `v10-MP` (3P/4P 1-ply) + calibrated zero-leak `V_obs v2` + ROCm HIP Graph."""
+
+    def __init__(self, gpu_client: _U286MWSLClient, cpu_client: _U286MWSLClient):
+        self.gpu_client = gpu_client
+        self.cpu_client = cpu_client
+        self.soft_budget = 5.0
+        self.last_fallback_reason: str = ""
+        self.last_fallback_model: str = ""
+        self.last_eval_fallback_steps: int = 0
+        self.last_eval_fallback_model: str = ""
+
+    def _client_for(self, compute: str) -> _U286MWSLClient:
+        return self.cpu_client if str(compute or "gpu").strip().lower() == "cpu" else self.gpu_client
+
+    def _fallback_probabilities(
+        self,
+        state: S.State,
+        options: list[S.Option],
+        *,
+        compute: str = "cpu",
+        reason: str = "",
+        room_code: str = "",
+    ):
+        import torch
+
+        if reason:
+            sys.stderr.write(
+                f"[Arkos22-Universal fallback] room={room_code or '-'} actor={state.stack[-1].player if state.stack else -1} "
+                f"reason={reason} -> delegating to Arkos 1.9 Universal direct Python encoder\n"
+            )
+            sys.stderr.flush()
+        try:
+            u19_bot = _load_ppo_bot_from_path(ARKOS_19_UNIVERSAL_600M, compute=compute)
+            probs, val = u19_bot.probabilities(state, options)
+            if len(probs) == len(options):
+                self.last_fallback_model = "arkos-1.9-universal-600m"
+                return probs, float(val)
+        except Exception as fb_exc:
+            sys.stderr.write(f"[Arkos22-Universal fallback] Arkos 1.9 fallback failed: {fb_exc} -> delegating to GreedyBot\n")
+            sys.stderr.flush()
+        n = len(options)
+        if n <= 1:
+            self.last_fallback_model = "forced-single"
+            return torch.ones((n,), dtype=torch.float32), 0.0
+        try:
+            from arknova.bot import GreedyBot
+
+            rng = random.Random(f"u22-fb:{room_code}:{len(state.deck)}:{state.stack[-1].player if state.stack else 0}")
+            choice = GreedyBot().choose(state, rng)
+            best_idx = next((i for i, o in enumerate(options) if o.key == choice.key), 0)
+            arr = [0.05 / max(1, n - 1)] * n
+            arr[best_idx] = 0.95
+            self.last_fallback_model = "python-heuristic-greedy"
+            return torch.tensor(arr, dtype=torch.float32), 0.0
+        except Exception:
+            self.last_fallback_model = "uniform-emergency"
+            return torch.full((n,), 1.0 / max(1, n), dtype=torch.float32), 0.0
+
+    def search_detailed(
+        self,
+        state: S.State,
+        options: list[S.Option],
+        *,
+        room_code: str = "",
+        room: dict[str, Any] | None = None,
+        at_seq: int | None = None,
+        preset: str | None = None,
+        compute: str = "gpu",
+    ) -> dict[str, Any] | None:
+        self.last_fallback_reason = ""
+        self.last_fallback_model = ""
+        if room is None or "rust_steps" not in room:
+            self.last_fallback_reason = "missing room/rust_steps history"
+            return None
+        rust_steps_list = room["rust_steps"]
+        seq_idx = (len(rust_steps_list) - 1) if at_seq is None else int(at_seq)
+        if seq_idx < 0 or seq_idx >= len(rust_steps_list):
+            self.last_fallback_reason = f"atSeq {seq_idx} out of range"
+            return None
+        raw_preset = str(preset or "high").strip().lower()
+        norm_preset = _ARKOS20_PRESET_MAP.get(raw_preset, "high")
+        comp_mode = "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu"
+        actor = int(state.stack[-1].player) if state.stack else 0
+        n_players = int(state.n)
+        if state.stack and _is_oracle_auto_resolved_frame(state, state.stack[-1]):
+            probs_auto, chosen_auto = _auto_resolved_confirm_probs(options)
+            ev_auto = self.eval_vobs_perspective(
+                state, actor, room_code=room_code, room=room, at_seq=seq_idx, compute=comp_mode, k_worlds=2
+            )
+            return {
+                "ok": True,
+                "fallback": False,
+                "preset": norm_preset,
+                "probs": probs_auto,
+                "chosen_idx": chosen_auto,
+                "val": float(ev_auto.get("val", 0.0)) if ev_auto else 0.0,
+                "v_obs": ev_auto.get("v_obs") if ev_auto else None,
+                "searched": False,
+                "verified": False,
+                "cands": [chosen_auto],
+                "cand_scores": [],
+                "hipGraph": False,
+                "compute": comp_mode,
+                "model": "arkos-2.2-universal-600m",
+                "autoResolvedFrame": str(state.stack[-1].kind),
+            }
+        raw_steps = rust_steps_list[seq_idx]
+        filtered_raw_steps = [item for item in raw_steps if not str(item[0]).startswith("skip:")]
+        history_steps = [[int(s), str(k), str(tag)] for (tag, s, k) in filtered_raw_steps]
+        caller_keys = [json.dumps(_json_safe(o.key), separators=(",", ":"), ensure_ascii=False) for o in options]
+        raw_seed = int(room.get("seed") or 0)
+        det_seed = (20261300 ^ ((raw_seed * 131 + len(history_steps)) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
+        seat_maps = [
+            state.map_name_for(i) if hasattr(state, "map_name_for") else "map0"
+            for i in range(n_players)
+        ]
+        marine_draft = bool(getattr(state, "draft_enabled", False) or state.action_draft is not None)
+        promo_packs = list(room.get("options", {}).get("promoPacks") or ())
+        merge_eff = bool(getattr(state, "merge_effect_choices", False))
+        client = self._client_for(comp_mode)
+        resp = client.ask({
+            "op": "macro_choose",
+            "code": str(room_code or ""),
+            "seed": raw_seed,
+            "n_players": n_players,
+            "ruleset": str(getattr(state, "ruleset", "marine") or "marine"),
+            "marine_draft": marine_draft,
+            "peaceful": bool(getattr(state, "peaceful", False)),
+            "map_name": seat_maps[0],
+            "seat_maps": seat_maps,
+            "promo_packs": promo_packs,
+            "merge_effect_choices": merge_eff,
+            "history_steps": history_steps,
+            "caller_keys": caller_keys,
+            "actor": actor,
+            "preset": norm_preset,
+            "det_seed": det_seed,
+        })
+        if resp.get("fallback"):
+            self.last_fallback_reason = str(resp.get("reason") or "u22 ParityEnv fallback")
+            return None
+        resp["compute"] = comp_mode
+        resp.setdefault("model", "arkos-2.2-universal-600m")
+        return resp
+
+    def eval_vobs_perspective(
+        self,
+        state: S.State,
+        seat: int,
+        *,
+        room_code: str = "",
+        room: dict[str, Any] | None = None,
+        at_seq: int | None = None,
+        compute: str = "gpu",
+        k_worlds: int | None = None,
+    ) -> dict[str, Any] | None:
+        self.last_fallback_reason = ""
+        self.last_fallback_model = ""
+        if room is None or "rust_steps" not in room:
+            self.last_fallback_reason = "missing room/rust_steps history"
+            return None
+        rust_steps_list = room["rust_steps"]
+        idx = (len(rust_steps_list) - 1) if at_seq is None else int(at_seq)
+        if idx < 0 or idx >= len(rust_steps_list):
+            self.last_fallback_reason = f"atSeq {idx} out of range"
+            return None
+        comp_mode = "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu"
+        n_players = int(state.n)
+        raw_steps = rust_steps_list[idx]
+        history_steps = [
+            [int(s), str(k), str(tag)]
+            for (tag, s, k) in raw_steps
+            if not str(tag).startswith("skip:")
+        ]
+        raw_seed = int(room.get("seed") or 0)
+        det_seed = (20261400 ^ ((raw_seed * 131 + len(history_steps) * 17 + int(seat)) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
+        seat_maps = [
+            state.map_name_for(i) if hasattr(state, "map_name_for") else "map0"
+            for i in range(n_players)
+        ]
+        marine_draft = bool(getattr(state, "draft_enabled", False) or state.action_draft is not None)
+        promo_packs = list(room.get("options", {}).get("promoPacks") or ())
+        merge_eff = bool(getattr(state, "merge_effect_choices", False))
+        client = self._client_for(comp_mode)
+        payload: dict[str, Any] = {
+            "op": "eval_vobs_perspective",
+            "code": str(room_code or ""),
+            "seed": raw_seed,
+            "n_players": n_players,
+            "ruleset": str(getattr(state, "ruleset", "marine") or "marine"),
+            "marine_draft": marine_draft,
+            "peaceful": bool(getattr(state, "peaceful", False)),
+            "map_name": seat_maps[0],
+            "seat_maps": seat_maps,
+            "promo_packs": promo_packs,
+            "merge_effect_choices": merge_eff,
+            "history_steps": history_steps,
+            "seat": int(seat),
+            "det_seed": det_seed,
+        }
+        if k_worlds is not None:
+            payload["k_worlds"] = int(k_worlds)
+        resp = client.ask(payload)
+        if resp.get("fallback"):
+            self.last_fallback_reason = str(resp.get("reason") or "u22 ParityEnv eval fallback")
+            return None
+        resp["compute"] = comp_mode
+        resp.setdefault("model", "arkos-2.2-universal-600m")
+        return resp
+
+    def probabilities(
+        self,
+        state: S.State,
+        options: list[S.Option],
+        *,
+        room_code: str = "",
+        room: dict[str, Any] | None = None,
+        compute: str = "cpu",
+    ):
+        import torch
+
+        det = self.search_detailed(state, options, room_code=room_code, room=room, preset="low", compute=compute)
+        if det is not None:
+            probs = [float(x) for x in (det.get("probs") or [])]
+            if len(probs) == len(options):
+                return torch.tensor(probs, dtype=torch.float32), float(det.get("val", 0.0))
+        return self._fallback_probabilities(
+            state,
+            options,
+            compute=compute,
+            reason=self.last_fallback_reason or "u22 low-preset ParityEnv fallback",
+            room_code=room_code,
+        )
+
+    def search_probabilities(
+        self,
+        state: S.State,
+        options: list[S.Option],
+        *,
+        room_code: str = "",
+        room: dict[str, Any] | None = None,
+        preset: str | None = None,
+        compute: str = "gpu",
+    ):
+        import torch
+
+        det = self.search_detailed(state, options, room_code=room_code, room=room, preset=preset, compute=compute)
+        if det is None:
+            return self._fallback_probabilities(
+                state,
+                options,
+                compute=compute,
+                reason=self.last_fallback_reason or "u22 search ParityEnv fallback",
+                room_code=room_code,
+            )
+        probs = [float(x) for x in (det.get("probs") or [])]
+        if len(probs) != len(options):
+            probs = [1.0 / max(1, len(options))] * len(options)
+        chosen_idx = int(det.get("chosen_idx", 0))
+        norm_preset = str(det.get("preset") or "low")
+        if 0 <= chosen_idx < len(probs) and norm_preset != "low":
+            probs[chosen_idx] = max(probs) + 1.0
+            z = sum(probs) or 1.0
+            probs = [x / z for x in probs]
+        return torch.tensor(probs, dtype=torch.float32), float(det.get("val", 0.0))
+
+    def eval_room_history(
+        self,
+        room: dict[str, Any],
+        pending_evals: list[dict[str, Any]],
+        *,
+        compute: str = "cpu",
+    ) -> list[tuple[list[float], float]]:
+        if not pending_evals:
+            return []
+        rust_steps = room.get("rust_steps") or []
+        raw_seed = int(room.get("seed") or 0)
+        st0 = room["states"][0]
+        n_players = int(st0.n)
+        seat_maps = [
+            st0.map_name_for(i) if hasattr(st0, "map_name_for") else "map0"
+            for i in range(n_players)
+        ]
+        marine_draft = bool(getattr(st0, "draft_enabled", False) or st0.action_draft is not None)
+        wire_items = []
+        wire_orig_indices: list[int] = []
+        auto_results: dict[int, tuple[list[float], float]] = {}
+        for orig_i, x in enumerate(pending_evals):
+            s_idx = int(x["state_idx"])
+            eval_st = x["eval_st"]
+            opts = x["opts"]
+            actor = int(eval_st.stack[-1].player) if eval_st.stack else 0
+            if eval_st.stack and _is_oracle_auto_resolved_frame(eval_st, eval_st.stack[-1]):
+                probs_auto, _ = _auto_resolved_confirm_probs(opts)
+                ev_auto = self.eval_vobs_perspective(
+                    eval_st, actor, room=room, at_seq=s_idx, compute=compute, k_worlds=2
+                )
+                auto_results[orig_i] = (probs_auto, float(ev_auto.get("val", 0.0)) if ev_auto else 0.0)
+                continue
+            steps_at = rust_steps[s_idx] if s_idx < len(rust_steps) else []
+            hsteps = [
+                [int(s), str(k), str(tag)]
+                for (tag, s, k) in steps_at
+                if not str(tag).startswith("skip:")
+            ]
+            ckeys = [json.dumps(_json_safe(o.key), separators=(",", ":"), ensure_ascii=False) for o in opts]
+            wire_items.append({"history_steps": hsteps, "actor": actor, "caller_keys": ckeys})
+            wire_orig_indices.append(orig_i)
+        promo_packs = list(room.get("options", {}).get("promoPacks") or ())
+        merge_eff = bool(getattr(st0, "merge_effect_choices", False))
+        batched_by_orig: dict[int, dict[str, Any]] = {}
+        if wire_items:
+            client = self._client_for(compute)
+            resp = client.ask({
+                "op": "batch_eval_history",
+                "seed": raw_seed,
+                "n_players": n_players,
+                "ruleset": str(getattr(st0, "ruleset", "marine") or "marine"),
+                "marine_draft": marine_draft,
+                "peaceful": bool(getattr(st0, "peaceful", False)),
+                "map_name": seat_maps[0],
+                "seat_maps": seat_maps,
+                "promo_packs": promo_packs,
+                "merge_effect_choices": merge_eff,
+                "items": wire_items,
+            })
+            for orig_i, item in zip(wire_orig_indices, resp.get("results") or []):
+                batched_by_orig[orig_i] = item
+        out: list[tuple[list[float], float]] = []
+        fallback_u19 = None
+        self.last_eval_fallback_steps = 0
+        self.last_eval_fallback_model = ""
+        for orig_i, x in enumerate(pending_evals):
+            if orig_i in auto_results:
+                out.append(auto_results[orig_i])
+                continue
+            item = batched_by_orig.get(orig_i) or {}
+            probs = [float(p) for p in (item.get("probs") or [])]
+            if len(probs) == len(x["opts"]):
+                out.append((probs, float(item.get("val", 0.0))))
+            else:
+                if fallback_u19 is None:
+                    fallback_u19 = _load_ppo_bot_from_path(ARKOS_19_UNIVERSAL_600M, compute=compute)
+                fp, fv = fallback_u19.probabilities(x["eval_st"], x["opts"])
+                out.append(([float(p) for p in fp.tolist()], float(fv)))
+                self.last_eval_fallback_steps += 1
+                self.last_eval_fallback_model = "arkos-1.9-universal-600m"
+        return out
 
 
 class _U19WSLBotAdapter(_U286MWSLBotAdapter):
@@ -4480,6 +4889,8 @@ _U289M_CLIENT: _U286MWSLClient | None = None
 _U289M_CPU_CLIENT: _U286MWSLClient | None = None
 _U19_GPU_CLIENT: _U286MWSLClient | None = None
 _U19_CPU_CLIENT: _U286MWSLClient | None = None
+_U22_GPU_CLIENT: _U286MWSLClient | None = None
+_U22_CPU_CLIENT: _U286MWSLClient | None = None
 _GEN4_GPU_CLIENT: _U286MWSLClient | None = None
 _GEN4_CPU_CLIENT: _U286MWSLClient | None = None
 _ARKOS20_GPU_CLIENT: _U286MWSLClient | None = None
@@ -4524,6 +4935,14 @@ def _shutdown_gen4_clients() -> None:
     _GEN4_CPU_CLIENT = None
 
 
+def _shutdown_u22_clients() -> None:
+    global _U22_GPU_CLIENT, _U22_CPU_CLIENT
+    _shutdown_client(_U22_GPU_CLIENT)
+    _shutdown_client(_U22_CPU_CLIENT)
+    _U22_GPU_CLIENT = None
+    _U22_CPU_CLIENT = None
+
+
 def _shutdown_arkos20_clients() -> None:
     global _ARKOS20_GPU_CLIENT, _ARKOS20_CPU_CLIENT
     _shutdown_client(_ARKOS20_GPU_CLIENT)
@@ -4536,6 +4955,7 @@ def _shutdown_all_wsl_clients() -> None:
     _shutdown_u286m_client()
     _shutdown_u289m_client()
     _shutdown_u19_clients()
+    _shutdown_u22_clients()
     _shutdown_gen4_clients()
     _shutdown_arkos20_clients()
 
@@ -4606,7 +5026,7 @@ def _make_arkos20_wsl_client(device: str) -> _U286MWSLClient:
             "--threads",
             "6" if dev == "cpu" else "4",
         ),
-        label=f"{mode} Arkos 2.0 4.5B MacroSearch v4.3 ({'CPU' if dev == 'cpu' else 'GPU'})",
+        label=f"{mode} Arkos 2.2 1.80B (v21_fp) MacroSearch v10 ({'CPU' if dev == 'cpu' else 'GPU'})",
         wsl_ckpt=ckpt_path,
         custom_pythonpath=py_path,
     )
@@ -4649,11 +5069,46 @@ def _make_u19_wsl_client(ckpt: Path, device: str) -> _U286MWSLClient:
     )
 
 
+def _make_u22_wsl_client(device: str) -> _U286MWSLClient:
+    native = _use_native_worker()
+    dev = "cpu" if str(device).lower() == "cpu" else "cuda"
+    mode = "Native" if native else "WSL"
+    data_dir = _path_for_worker(ROOT / "data")
+    if native:
+        ckpt_path = str(ARKOS_22_UNIVERSAL_CHECKPOINT.resolve())
+        u22_repo = str(RS_U22_REPO_ROOT.resolve())
+        u22_pkg = str(RS_U22_PKG_ROOT.resolve())
+        py_path = f"{u22_pkg}{os.pathsep}{u22_repo}"
+    else:
+        ckpt_path = ARKOS_22_UNIVERSAL_WSL_CHECKPOINT
+        u22_repo = os.environ.get("ARKNOVA_RS_U22_ROOT", _win_to_wsl_path(RS_U22_REPO_ROOT))
+        u22_pkg = os.environ.get("ARKNOVA_RS_U22_PKG", f"{u22_repo}/py_ext")
+        py_path = f"{u22_pkg}:{u22_repo}"
+    return _U286MWSLClient(
+        ckpt_path,
+        script=WSL_U22_SCRIPT,
+        device=dev,
+        extra_cli_args=(
+            "--u22-repo",
+            u22_repo,
+            "--arknova-rs-pkg",
+            u22_pkg,
+            "--data-dir",
+            data_dir,
+            "--threads",
+            "6" if dev == "cpu" else "4",
+        ),
+        label=f"{mode} Arkos 2.2 Universal 600M (v21u_fp) MacroSearch v10/v10-MP ({'CPU' if dev == 'cpu' else 'GPU'})",
+        wsl_ckpt=ckpt_path,
+        custom_pythonpath=py_path,
+    )
+
+
 def _load_ppo_bot_from_path(ckpt: Path, *, compute: str = "gpu"):
-    global _U286M_CLIENT, _U289M_CLIENT, _U289M_CPU_CLIENT, _U19_GPU_CLIENT, _U19_CPU_CLIENT, _GEN4_GPU_CLIENT, _GEN4_CPU_CLIENT, _ARKOS20_GPU_CLIENT, _ARKOS20_CPU_CLIENT
+    global _U286M_CLIENT, _U289M_CLIENT, _U289M_CPU_CLIENT, _U19_GPU_CLIENT, _U19_CPU_CLIENT, _U22_GPU_CLIENT, _U22_CPU_CLIENT, _GEN4_GPU_CLIENT, _GEN4_CPU_CLIENT, _ARKOS20_GPU_CLIENT, _ARKOS20_CPU_CLIENT
     comp = "cpu" if str(compute or "gpu").strip().lower() == "cpu" else "gpu"
     if ckpt == ARKOS_20_SENTINEL_PATH:
-        cache_key: Any = ("arkos-2.0-4.5b-multihead", "shared")
+        cache_key: Any = ("arkos-2.2-1.80b-v21fp", "shared")
         if cache_key in _PPO_BOTS:
             _PPO_BOTS.move_to_end(cache_key)
             return _PPO_BOTS[cache_key]
@@ -4662,6 +5117,19 @@ def _load_ppo_bot_from_path(ckpt: Path, *, compute: str = "gpu"):
         if _ARKOS20_CPU_CLIENT is None:
             _ARKOS20_CPU_CLIENT = _make_arkos20_wsl_client("cpu")
         bot = _Arkos20WSLBotAdapter(_ARKOS20_GPU_CLIENT, _ARKOS20_CPU_CLIENT)
+        _PPO_BOTS[cache_key] = bot
+        _PPO_BOTS.move_to_end(cache_key)
+        return bot
+    if ckpt == ARKOS_22_UNIVERSAL_SENTINEL_PATH:
+        cache_key = ("arkos-2.2-universal-600m-v21u", "shared")
+        if cache_key in _PPO_BOTS:
+            _PPO_BOTS.move_to_end(cache_key)
+            return _PPO_BOTS[cache_key]
+        if _U22_GPU_CLIENT is None:
+            _U22_GPU_CLIENT = _make_u22_wsl_client("cuda")
+        if _U22_CPU_CLIENT is None:
+            _U22_CPU_CLIENT = _make_u22_wsl_client("cpu")
+        bot = _U22WSLBotAdapter(_U22_GPU_CLIENT, _U22_CPU_CLIENT)
         _PPO_BOTS[cache_key] = bot
         _PPO_BOTS.move_to_end(cache_key)
         return bot
@@ -4730,7 +5198,8 @@ def _load_ppo_bot_from_path(ckpt: Path, *, compute: str = "gpu"):
     _PPO_BOTS[cache_key] = bot
     _PPO_BOTS.move_to_end(cache_key)
     pinned = {
-        ("arkos-2.0-4.5b-multihead", "shared"),
+        ("arkos-2.2-1.80b-v21fp", "shared"),
+        ("arkos-2.2-universal-600m-v21u", "shared"),
         (ARKOS_19_UNIVERSAL_600M.resolve(), "gpu"),
         (ARKOS_19_UNIVERSAL_600M.resolve(), "cpu"),
         (PPO_289M_CHECKPOINT.resolve(), "gpu"),
@@ -4752,10 +5221,21 @@ def _resolve_ppo_checkpoint(st: S.State, seat: int) -> tuple[Path, str, str]:
     if _is_arkos20_eligible_state(st):
         return (
             ARKOS_20_SENTINEL_PATH,
-            "arkos-2.0-4.5b",
-            "Arkos 2.0 v4 (4.5B) + MacroSearch v4.3",
+            "arkos-2.2-1.80b",
+            "Arkos 2.2 (1.80B v21_fp) + MacroSearch v10",
         )
-    return ARKOS_19_UNIVERSAL_600M, "arkos-1.9-universal-600m", "Arkos 1.9 Universal 600M (Pure-MC V_obs) + MacroSearch v4.3 / v4.3-MP"
+    if _use_native_worker() and not ARKOS_22_UNIVERSAL_CHECKPOINT.is_file() and ARKOS_19_UNIVERSAL_600M.is_file():
+        return (
+            ARKOS_19_UNIVERSAL_600M,
+            "arkos-1.9-universal-600m",
+            "Arkos 1.9 Universal 600M (Pure-MC V_obs) + MacroSearch v4.3 / v4.3-MP",
+        )
+    search_tag = "MacroSearch v10-MP (1-ply)" if int(st.n) >= 3 else "MacroSearch v10"
+    return (
+        ARKOS_22_UNIVERSAL_SENTINEL_PATH,
+        "arkos-2.2-universal-600m",
+        f"Arkos 2.2 Universal 600M (v21u_fp + V_obs v2) + {search_tag}",
+    )
 
 
 def _get_ppo_bot(n_players: int, *, compute: str = "gpu"):
@@ -4980,7 +5460,7 @@ def _public_choice(st, frame, key):
 
 def _is_oracle_auto_resolved_frame(st: S.State, frame: S.Frame, opt_key: tuple | None = None) -> bool:
     """RT-88 (EXTRA-8): Identify single-remaining UI confirmation frames emitted by `runtime/arknova`
-    that frozen-Oracle-aligned Rust `ParityEnv` (`wt-online` & `u19`) auto-resolves without a step.
+    that frozen-Oracle-aligned Rust `ParityEnv` (`arknova-rs` & `arknova-rs-u22`) auto-resolves without a step.
     - Never skips `use_track_tile` played while sitting on a single-item `marine_reef_order` (70BD0A68@169).
     - Filters `marine_project_reward_order` with <= 1 remaining item at source before `["done"]` can
       collide with `act_association` (8E0E531B@169, 49A6045A@244, 70BD0A68@298, 2C81DCB7@449).
@@ -5469,7 +5949,7 @@ def _handle_rebuild_room_impl(
     rust_steps: list[list[tuple[str, int, str]]] = [[]]
     # Track 1-remaining-item `marine_reef_order` / `marine_project_reward_order` auto-resolutions
     # and pre-audit two-stage `marine_project_reward_order` menus (`[project, cube]` -> `[project 0, 1]`)
-    # so pre-audit historical saves replay cleanly without affecting live play or new saves.
+    # ONLY when `legacy_compat=True` (Pass 2/3 fallback for pre-2026-12-29 historical saves).
     legacy_reef_confirms: dict[int, int] = {}
     legacy_reef_history: list[dict[int, int]] = [{}]
     legacy_proj_stage2: dict[int, bool] = {}
@@ -5503,7 +5983,7 @@ def _handle_rebuild_room_impl(
             nxt = S.clone(cur)
             step_rec = []
             # Absorb legacy 1-item `marine_reef_order` / `marine_project_reward_order` confirmation clicks
-            # that effects.py / marine.py now auto-resolve.
+            # that effects.py:113 / marine.py now auto-resolve.
             top_cur = nxt.stack[-1] if nxt.stack else None
             c_choice = str(cmd.get("choice") or "")
             c_target = str(cmd.get("target") or "")
@@ -5815,6 +6295,8 @@ def _handle_ping(req: dict[str, Any]) -> dict[str, Any]:
         "hasHipGraph": bool(has_hip),
         "arkos20GpuRunning": bool(_ARKOS20_GPU_CLIENT is not None and _ARKOS20_GPU_CLIENT.is_running()),
         "arkos20CpuRunning": bool(_ARKOS20_CPU_CLIENT is not None and _ARKOS20_CPU_CLIENT.is_running()),
+        "u22GpuRunning": bool(_U22_GPU_CLIENT is not None and _U22_GPU_CLIENT.is_running()),
+        "u22CpuRunning": bool(_U22_CPU_CLIENT is not None and _U22_CPU_CLIENT.is_running()),
         "roomsCached": len(_ROOMS),
     }
 
@@ -6377,7 +6859,7 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
         if degraded_reason:
             warnings_ev.append("检测到训练任务正在持锁占用 GPU，本次盘面评估已自动安全降级至 CPU。")
         ev_res: dict[str, Any] | None = None
-        if isinstance(bot, _Arkos20WSLBotAdapter):
+        if isinstance(bot, (_Arkos20WSLBotAdapter, _U22WSLBotAdapter)):
             ev_res = bot.eval_vobs_perspective(
                 eval_cur,
                 seat,
@@ -6387,9 +6869,10 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
                 compute=compute_mode,
             )
             if ev_res is None:
-                fallback_reason = str(getattr(bot, "last_fallback_reason", "") or "Arkos 2.0 evalOnly fallback")
+                src_name = "Arkos 2.2 Universal" if isinstance(bot, _U22WSLBotAdapter) else "Arkos 2.2"
+                fallback_reason = str(getattr(bot, "last_fallback_reason", "") or f"{src_name} evalOnly fallback")
                 fallback_model = "arkos-1.9-universal-600m"
-                warnings_ev.append(f"Arkos 2.0 evalOnly 同步回退（已切换至 Arkos 1.9 Universal 零泄密评估）：{fallback_reason}")
+                warnings_ev.append(f"{src_name} evalOnly 同步回退（已切换至 Arkos 1.9 Universal 零泄密评估）：{fallback_reason}")
                 u19_bot = _load_ppo_bot_from_path(ARKOS_19_UNIVERSAL_600M, compute=compute_mode)
                 ev_res = u19_bot.eval_vobs_perspective(
                     eval_cur,
@@ -6561,17 +7044,43 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
     norm_budget = _ARKOS20_PRESET_MAP.get(raw_budget, "low")
     bot, ckpt, tag, policy_label = _get_ppo_bot_for_state(eval_st, seat, compute=compute_mode)
 
-    tier_labels = {
-        "low": "low · 0-sim 直出",
-        "medium": "medium · v4.3-Light",
-        "high": "high · v4.3-Standard",
-        "max": "max · v4.3-Verify",
-        "ultra": "ultra · v4.3-Deep",
-    }
+    if isinstance(bot, _Arkos20WSLBotAdapter):
+        tier_labels = {
+            "low": "low · 0-sim 直出",
+            "medium": "medium · v10-Light",
+            "high": "high · v10-Fast",
+            "max": "max · v10-Pro",
+            "ultra": "ultra · v10-Apex",
+        }
+    elif isinstance(bot, _U22WSLBotAdapter):
+        if int(eval_st.n) >= 3:
+            tier_labels = {
+                "low": "low · 0-sim 直出",
+                "medium": "medium · v10-Light-MP (1-ply)",
+                "high": "high · v10-Fast-MP (1-ply)",
+                "max": "max · v10-Pro-MP (1-ply)",
+                "ultra": "ultra · v10-Apex-MP (1-ply)",
+            }
+        else:
+            tier_labels = {
+                "low": "low · 0-sim 直出",
+                "medium": "medium · v10-Light",
+                "high": "high · v10-Fast",
+                "max": "max · v10-Pro",
+                "ultra": "ultra · v10-Apex",
+            }
+    else:
+        tier_labels = {
+            "low": "low · 0-sim 直出",
+            "medium": "medium · v4.3 / v4.3-MP Shallow",
+            "high": "high · v4.3 / v4.3-MP Standard",
+            "max": "max · v4.3 / v4.3-MP Verify",
+            "ultra": "ultra · v4.3 / v4.3-MP Deep",
+        }
     tier_label = tier_labels.get(norm_budget, norm_budget)
 
     det: dict[str, Any] | None = None
-    if isinstance(bot, _Arkos20WSLBotAdapter):
+    if isinstance(bot, (_Arkos20WSLBotAdapter, _U22WSLBotAdapter)):
         det = bot.search_detailed(
             eval_st,
             opts,
@@ -6646,8 +7155,9 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
                 root_search_q = round(q_root_eff, 4)
                 root_search_win_pct = round(_ppo_rank_summary(q_root_eff, eval_st.n)[0] * 100.0, 2)
     else:
-        if isinstance(bot, _Arkos20WSLBotAdapter):
-            fallback_reason = str(getattr(bot, "last_fallback_reason", "") or "Arkos 2.0 ParityEnv fallback")
+        if isinstance(bot, (_Arkos20WSLBotAdapter, _U22WSLBotAdapter)):
+            src_name = "Arkos 2.2 Universal" if isinstance(bot, _U22WSLBotAdapter) else "Arkos 2.2"
+            fallback_reason = str(getattr(bot, "last_fallback_reason", "") or f"{src_name} ParityEnv fallback")
             probs, val = bot._fallback_probabilities(
                 eval_st,
                 opts,
@@ -6656,7 +7166,7 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
                 room_code=code,
             )
             fallback_model = str(getattr(bot, "last_fallback_model", "") or "arkos-1.9-universal-600m")
-            warnings.append(f"Arkos 2.0 同步回退（已切换至 {fallback_model} 实时评估）：{fallback_reason}")
+            warnings.append(f"{src_name} 同步回退（已切换至 {fallback_model} 实时评估）：{fallback_reason}")
             val_cal = float(val)
             probs_list = [float(x) for x in probs.tolist()]
         elif isinstance(bot, _U19WSLBotAdapter):
@@ -6682,7 +7192,13 @@ def _handle_ppo_hint(req: dict[str, Any]) -> dict[str, Any]:
     else:
         val_for_win = val_cal
     win_prob, exp_rank, slot_min = _ppo_rank_summary(val_for_win, eval_st.n)
-    if v_obs_info is not None and v_obs_info.get("source") in ("v_obs_multiseat_zero_leak", "v_obs_pure_mc", "expected_vobs_zero_leak"):
+    if v_obs_info is not None and v_obs_info.get("source") in (
+        "v_obs",
+        "v_obs_endgame_rollout",
+        "v_obs_multiseat_zero_leak",
+        "v_obs_pure_mc",
+        "expected_vobs_zero_leak",
+    ):
         if v_obs_info.get("winrate") is not None:
             win_prob = max(0.0, min(1.0, float(v_obs_info["winrate"])))
         if v_obs_info.get("exp_rank") is not None:
@@ -6957,7 +7473,7 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
                             break
                 if mapped_idx:
                     routed_bot, _, _, _ = _get_ppo_bot_for_state(base_st, seat, compute=compute_mode)
-                    if isinstance(routed_bot, (_Arkos20WSLBotAdapter, _Gen4TitanWSLBotAdapter, _U19WSLBotAdapter)):
+                    if isinstance(routed_bot, (_Arkos20WSLBotAdapter, _U22WSLBotAdapter, _Gen4TitanWSLBotAdapter, _U19WSLBotAdapter)):
                         probs, _ = routed_bot.search_probabilities(
                             base_st, all_opts, room_code=code, room=room, preset=budget_mode, compute=compute_mode
                         )
@@ -7009,7 +7525,7 @@ def _handle_ppo_advice(req: dict[str, Any]) -> dict[str, Any]:
         idx = next(i for i, option in enumerate(opts) if option.key == choice.key)
     else:
         budget_mode = str(req.get("budget") or "high").strip().lower()
-        if isinstance(routed_bot, (_Arkos20WSLBotAdapter, _Gen4TitanWSLBotAdapter, _U19WSLBotAdapter)):
+        if isinstance(routed_bot, (_Arkos20WSLBotAdapter, _U22WSLBotAdapter, _Gen4TitanWSLBotAdapter, _U19WSLBotAdapter)):
             probs, _ = routed_bot.search_probabilities(
                 eval_st,
                 opts,
@@ -7090,7 +7606,7 @@ def _pick_ai_option(st: S.State, cand_opts: list[S.Option], code: str, n_states:
     if st.n in PPO_CHECKPOINTS:
         actor_seat = engine.to_move(st)
         bot, _, _, _ = _get_ppo_bot_for_state(st, actor_seat, compute="cpu")
-        if isinstance(bot, _Arkos20WSLBotAdapter):
+        if isinstance(bot, (_Arkos20WSLBotAdapter, _U22WSLBotAdapter)):
             room = _ROOMS.get(code)
             all_opts = engine.legal_options(st)
             probs, _ = bot.probabilities(st, all_opts, room_code=code, room=room, compute="cpu")
@@ -7496,9 +8012,13 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
     bot, _, tag, _raw_policy_label = _get_ppo_bot_for_state(st_end, seat, compute=compute_mode)
     # RT-35: Post-game /analysis runs 0-sim policy + V_obs only — NEVER claim MacroSearch or BeliefNet!
     policy_label = (
-        "Arkos 2.0 v4 (4.5B)"
-        if tag == "arkos-2.0-4.5b"
-        else "Arkos 1.9 Universal 600M (Pure-MC V_obs)"
+        "Arkos 2.2 (1.80B v21_fp)"
+        if tag in ("arkos-2.2-1.80b", "arkos-2.0-5.5b", "arkos-2.0-4.5b")
+        else (
+            "Arkos 2.2 Universal 600M (v21u_fp + V_obs v2)"
+            if tag == "arkos-2.2-universal-600m"
+            else "Arkos 1.9 Universal 600M (Pure-MC V_obs)"
+        )
     )
     removed = _training_undone_indices(events)
 
@@ -7540,7 +8060,7 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
 
     fallback_steps = 0
     fallback_model: str | None = None
-    if isinstance(bot, _Arkos20WSLBotAdapter) and pending_evals:
+    if isinstance(bot, (_Arkos20WSLBotAdapter, _U22WSLBotAdapter)) and pending_evals:
         batch_out = bot.eval_room_history(room, pending_evals, compute=compute_mode)
         fallback_steps = int(getattr(bot, "last_eval_fallback_steps", 0))
         fallback_model = str(getattr(bot, "last_eval_fallback_model", "") or "") or None
@@ -7583,7 +8103,7 @@ def _handle_ppo_analysis(req: dict[str, Any]) -> dict[str, Any]:
                 eval_after_st.cached_options = None
                 eval_after_st._cached_legal = None
             ev_post: dict[str, Any] | None = None
-            if isinstance(bot, _Arkos20WSLBotAdapter):
+            if isinstance(bot, (_Arkos20WSLBotAdapter, _U22WSLBotAdapter)):
                 ev_post = bot.eval_vobs_perspective(
                     eval_after_st,
                     seat,

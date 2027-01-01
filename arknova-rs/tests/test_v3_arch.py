@@ -209,11 +209,11 @@ def test_1_m5_v3_wide_param_breakdown_and_init() -> None:
 
 
 def test_2_legacy_checkpoints_strict_zero_drift(unpacked: dict[str, torch.Tensor]) -> None:
-    repo_root = Path(__file__).resolve().parents[2]
     ckpts = {
-        "1.9-600M": os.environ.get("ARKOS_TEST_19_CKPT", str(repo_root / "models" / "arkos-1.9" / "arkos_1.9_universal_600m.pt")),
-        "2.0-4.5B-vobs": os.environ.get("ARKOS_TEST_20_VOBS_CKPT", str(repo_root / "models" / "arkos-2.0" / "arkos_2.0_4.5b_vobs.pt")),
-        "2.0-4.5B-multihead": os.environ.get("ARKOS_TEST_20_MH_CKPT", str(repo_root / "models" / "arkos-2.0" / "arkos_2.0_4.5b_multihead.pt")),
+        "1.8-3B": "/mnt/f/ark nova ai/models/arkos-1.8/arkos_1.8_omni_3b.pt",
+        "1.9-600M": "/mnt/f/ark nova ai/models/arkos-1.9/arkos_1.9_universal_600m.pt",
+        "2.0-2B": "/mnt/f/OpenAI/Documents/Codex/2026-10-07/referenced-chatgpt-conversation-this-is-an/outputs/arknova-training/research/arknova-rs/runs/arkos20_m5l_v2_25map/ema_2000M.pt",
+        "2.0-2.15B": "/root/arknova-rs/runs/arkos20_m5l_v2_25map/ema_2150M.pt",
     }
     new_v3_cfg_keys = {
         "set_count_queries",

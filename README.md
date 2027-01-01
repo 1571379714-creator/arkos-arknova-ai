@@ -23,10 +23,10 @@
 | 使用方式 / Option | 入口 / Command | 特点与适用场景 / Best For |
 | :--- | :--- | :--- |
 | **在线试玩（推荐）**<br>Online Play (Recommended) | **[https://arknova.141777.xyz](https://arknova.141777.xyz)** | 浏览器直接打开，免安装体验完整版 Web UI、神经网络 AI、实时教练、强制撤回与赛后复盘。 |
-| **纯静态离线版**<br>Pure-Static Offline WASM | **[GitHub Pages Demo](https://1571379714-creator.github.io/arkos-arknova-ai/)** | 纯前端 WebAssembly 运行，免服务器、免下载模型，内置启发式 AI，断网也可游玩全 25 图。 |
-| **本地一键启动**<br>Local Full Web UI | `python scripts/play_local.py --device auto --port 18793 --build` | 在自己电脑上运行完整本地网页端与神经网络模型，仅监听 `127.0.0.1`，支持 NVIDIA / AMD GPU 与纯 CPU。 |
+| **纯静态离线版**<br>Pure-Static Offline WASM | **[GitHub Pages Demo](https://1571379714-creator.github.io/arkos-arknova-ai/)** | 纯前端 WebAssembly 运行，免服务器、免下载模型，内置轻量启发式 AI（`Arkos-H2`，适合断网休闲练手），支持全 25 图。 |
+| **本地一键启动**<br>Local Full Web UI | `python scripts/play_local.py --device auto --port 18793 --build` | 在自己电脑上运行完整本地网页端与 **Arkos 2.2（1.80B 专精 + Universal 600M）** 神经网络模型，仅监听 `127.0.0.1`，支持 NVIDIA / AMD GPU 与纯 CPU。 |
 
-> 想查阅研究文档、模型卡或离线评测脚本，请参阅 [`docs/`](docs/) 与 [`benchmarks/`](benchmarks/)；完整模型权重托管在 **[GitHub Releases](https://github.com/1571379714-creator/arkos-arknova-ai/releases)**。
+> 想查阅 **Arkos 2.2 模型卡与评测报告**，请参阅 [`docs/models/arkos-2.2/MODEL_CARD.md`](docs/models/arkos-2.2/MODEL_CARD.md) 与 [`benchmarks/`](benchmarks/)；完整模型权重托管在 **[GitHub Releases (`arkos-2.2`)](https://github.com/1571379714-creator/arkos-arknova-ai/releases)**。
 
 ---
 
@@ -106,7 +106,7 @@ AI 的胜率评估严格遵守**零信息泄漏**（不会偷看对手暗手牌�
 - **存档显示「终局可导」**：为了避免玩家在未完局时通过导出的 JSON 提前看到牌库顺序与对手暗牌，导出功能只在对局结束后自动解锁。
 
 **Q6：支持 3–4 人、基础版或推广卡吗？需要手动切换 AI 模型吗？**  
-全部支持，且**无需手动切换模型**。前端和后端会自动根据你的房间规则路由：标准 2 人海洋世界轮抽（全 25 图、含推广卡）自动启用双人旗舰模型；3–4 人局以及基础版、非轮抽、和平模式自动启用全能通用模型。
+全部支持，且**无需手动切换模型**。前端和后端会自动根据你的房间规则路由：标准 2 人海洋世界轮抽（全 25 图、含推广卡）自动启用 **Arkos 2.2（1.80B 双人旗舰）+ MacroSearch v10**；3–4 人局以及基础版、非轮抽、和平模式自动启用 **Arkos 2.2 Universal（600M 全人数通用模型）+ MacroSearch v10 / v10-MP**。
 
 **Q7：本地启动时遇到没检测到 GPU、端口被占用或编译报错怎么办？**
 - **强制纯 CPU 运行**：加上 `--device cpu` 即可跳过显卡检测；
@@ -123,10 +123,10 @@ git clone https://github.com/1571379714-creator/arkos-arknova-ai.git
 cd arkos-arknova-ai
 pip install torch numpy
 
-# 自动从 Releases 下载并校验模型权重，编译并打开 http://127.0.0.1:18793/play
+# 自动从 Releases 下载并校验 Arkos 2.2 + 2.2 Universal 权重，编译并打开 http://127.0.0.1:18793/play
 python scripts/play_local.py --device auto --port 18793 --build
 ```
-*（无独显可加 `--device cpu`；若只玩 2P 海洋轮抽可加 `--no-19`。）*
+*（无独显可加 `--device cpu`；若只玩 2P 海洋轮抽可加 `--no-universal`。）*
 
 #### 方式 B：极简终端人机对战（免 Go、免 Node）
 ```bash
@@ -134,14 +134,14 @@ cd arknova-rs && cargo build --release -p arknova-py
 mkdir -p py_ext && cp target/release/libarknova_rs.so py_ext/arknova_rs.so   # Windows: copy target\release\arknova_rs.dll py_ext\arknova_rs.pyd
 cd ..
 
-python -m arkos_bot_api.cli_play --model 2.0 --preset high --maps map0,plana
+python -m arkos_bot_api.cli_play --model 2.2 --preset high --maps map0,plana
 ```
 
 #### 方式 C：第三方外部 Bot 跨引擎对战（`arkos_bot_api`）
 支持任意语言编写的《方舟动物园》Bot 通过 HTTP REST 或 `--stdio` 与 Arkos 进行公平配对镜像赛，协议详情见 [`arkos_bot_api/PROTOCOL.md`](arkos_bot_api/PROTOCOL.md)：
 ```bash
 python -m arkos_bot_api.match_runner \
-  --arkos-model 2.0 --arkos-preset high \
+  --arkos-model 2.2 --arkos-preset high \
   --external-http http://127.0.0.1:9000/choose_action \
   --external-name my-bot \
   --deals 20 --ruleset marine --maps map0,plana,plan13
@@ -151,12 +151,13 @@ python -m arkos_bot_api.match_runner \
 | 目录 / 文件 | 用途 |
 | :--- | :--- |
 | [`web-18793/`](web-18793/) | 本地版 Web UI（SvelteKit 前端 + Go 后端 + Python/Rust 推理桥接） |
-| [`web-wasm/`](web-wasm/) | GitHub Pages 纯静态离线 Go WASM 网页版 |
+| [`web-wasm/`](web-wasm/) | GitHub Pages 纯静态离线 Go WASM 网页版（`Arkos-H2` 轻量启发式） |
 | [`scripts/play_local.py`](scripts/play_local.py) | 跨平台本地一键启动与权重自动下载校验脚本 |
-| [`arknova-rs/`](arknova-rs/) & [`arknova-rs-u19/`](arknova-rs-u19/) | Rust 规则引擎、特征编码、训练与公共信息搜索器 |
+| [`arknova-rs/`](arknova-rs/) & [`arknova-rs-u22/`](arknova-rs-u22/) | **Arkos 2.2 (1.80B)** 与 **Arkos 2.2 Universal (600M)** Rust 引擎、`enc_v21/v21u` 与 `MacroSearch v10/v10-MP` |
+| [`arknova-rs-u19/`](arknova-rs-u19/) & [`macro-search/`](macro-search/) | 历史 `Arkos 1.9 Universal` 兼容引擎与搜索归档 |
 | [`oracle/python-marine-draft/`](oracle/python-marine-draft/) | 冻结 Python 规则基准与卡牌/地图定义 |
 | [`arkos_bot_api/`](arkos_bot_api/) | 外部 Bot 对战 SDK（HTTP / `--stdio` / 配对裁判机 / CLI） |
-| [`docs/`](docs/) & [`benchmarks/`](benchmarks/) | 模型卡、技术说明与离线评测归档 |
+| [`docs/`](docs/) & [`benchmarks/`](benchmarks/) | 模型卡（含 [`Arkos 2.2 Model Card`](docs/models/arkos-2.2/MODEL_CARD.md)）、技术说明与离线评测归档 |
 
 ---
 
@@ -224,7 +225,7 @@ Winrate estimation is strictly **zero-leak** (it never peeks at opponent hidden 
 Force Undo is locked during **Exam mode** (switch to another coach mode in the right sidebar to unlock it) and requires unanimous opponent consent if human opponents are seated. Save JSON export unlocks only after a game finishes so hidden cards and deck order are never leaked mid-match.
 
 **Q: Are 3–4 player games, Base Game, and Promo Packs supported? Do I need to pick a model manually?**  
-All of them are supported automatically. Standard 2P Marine Worlds Action Draft (all 25 maps, with or without promos) routes to the 2P flagship model, while 3P/4P, Base, Non-Draft, and Peaceful rooms automatically route to the universal model.
+All of them are supported automatically. Standard 2P Marine Worlds Action Draft (all 25 maps, with or without promos) routes to **Arkos 2.2 (1.80B) + MacroSearch v10**, while 3P/4P, Base, Non-Draft, and Peaceful rooms automatically route to **Arkos 2.2 Universal (600M) + MacroSearch v10 / v10-MP**.
 
 **Q: Local launch fails to find a GPU or hits a port conflict—how do I fix it?**  
 Pass `--device cpu` to skip GPU detection, or `--port 18794` if port `18793` is busy. First-time `--build` requires Python 3.10+ (`torch`, `numpy`), Rust (`cargo`), Go 1.22+, and Node 18+. For a lightweight terminal match without Go or Node, use `python -m arkos_bot_api.cli_play`.
@@ -244,7 +245,7 @@ python scripts/play_local.py --device auto --port 18793 --build
 cd arknova-rs && cargo build --release -p arknova-py
 mkdir -p py_ext && cp target/release/libarknova_rs.so py_ext/arknova_rs.so   # Windows: copy target\release\arknova_rs.dll py_ext\arknova_rs.pyd
 cd ..
-python -m arkos_bot_api.cli_play --model 2.0 --preset high --maps map0,plana
+python -m arkos_bot_api.cli_play --model 2.2 --preset high --maps map0,plana
 ```
 
 For connecting third-party Ark Nova bots via HTTP REST or `--stdio`, see **[`arkos_bot_api/PROTOCOL.md`](arkos_bot_api/PROTOCOL.md)**.

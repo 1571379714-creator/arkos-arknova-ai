@@ -1,10 +1,12 @@
-"""Cross-platform Arkos 2.0 (4.5B + BeliefNet V1) & Arkos 1.9 Universal inference + MacroSearch engine.
+"""Cross-platform Arkos 2.2 (1.80B & Universal 600M) + legacy Arkos 2.0 / 1.9 inference & MacroSearch engine.
 
 Supports:
-- Arkos 2.0 v4 (`M5-v4-20M`, `4.5B + CRN-RGSC`, max_seats=2, 2P Marine Draft all 25 maps)
-  with calibrated zero-leak `V_obs` (`ECE=1.43%`) + `MacroSearch v4.3 + Learned BeliefNet V1 (T=0.80)`.
-- Arkos 1.9 Universal 600M (max_seats=4, 2P/3P/4P x Base/Marine x Draft/NoDraft x all 25 maps)
-  with calibrated zero-leak `V_obs` + `MacroSearch v4.3 / v4.3-MP`.
+- Arkos 2.2 (`1.80B`, `FastArkNovaV21FPNet`, `enc_v21`, max_seats=2, 2P Marine Draft all 25 maps)
+  with calibrated zero-leak `V_obs v2` + `MacroSearch v10` (`SemanticSubStrat + C*_Uniform`).
+- Arkos 2.2 Universal (`600M`, `FastArkNovaV21UFPNet`, `enc_v21u`, max_seats=4, 2P/3P/4P x Base/Marine x
+  Draft/NoDraft x Standard/Peaceful x all 25 maps) with calibrated zero-leak `V_obs v2` (`ECE=1.12%`)
+  + `MacroSearch v10 (2P) / v10-MP (3P/4P 1-ply)`.
+- Legacy Arkos 2.0 v4 (`4.5B`, 2P Marine Draft) and Arkos 1.9 Universal (`600M`, 2P/3P/4P) checkpoints.
 - Zero-leak public observation projection (`sanitize_observation`) for external bots.
 - Both stateful session management and stateless incremental history replay.
 - Auto CUDA (NVIDIA / ROCm) or CPU device selection with zero hardcoded local paths.
@@ -156,15 +158,40 @@ PRESET_ALIASES: dict[str, str] = {
     "medium": "medium",
     "light": "medium",
     "macrofast": "medium",
+    "v10_light": "medium",
+    "v10_light_mp": "medium",
+    "v43_light": "medium",
     "high": "high",
     "standard": "high",
     "macropro": "high",
+    "v10_fast": "high",
+    "v10_fast_mp": "high",
+    "v43_fast": "high",
+    "v43_fast_mp": "high",
     "max": "max",
     "studentt": "max",
+    "studentt_v64": "max",
+    "v10_pro": "max",
+    "v10_pro_mp": "max",
+    "v43_pro": "max",
+    "v43_pro_mp": "max",
     "ultra": "ultra",
     "deep": "ultra",
     "gen4": "ultra",
+    "gen4_titan": "ultra",
     "v43": "ultra",
+    "v43_titan": "ultra",
+    "titan": "ultra",
+    "v10_apex": "ultra",
+    "v10_apex_mp": "ultra",
+    "v10": "ultra",
+}
+
+_U22_TIER_TO_PRESET: dict[str, str] = {
+    "medium": "v10_light",
+    "high": "v10_fast",
+    "max": "v10_pro",
+    "ultra": "v10_apex",
 }
 
 
@@ -251,19 +278,25 @@ _V20_BELIEF_FLAGS: dict[str, Any] = {
 }
 
 
-def _detect_engine_family(model_or_path: str, ckpt_path: Path) -> str:
+def _detect_engine_family(
+    model_or_path: str, ckpt_path: Path, rs_repo_dir: Optional[str] = None
+) -> str:
     _, spec = resolve_model_path(model_or_path)
     if spec is not None:
         return spec.engine_family
-    low = ckpt_path.name.lower()
-    if any(tok in low for tok in ("2.0", "20_", "45b", "multihead", "1500m", "2400m")):
+    full_low = f"{ckpt_path} {rs_repo_dir or ''}".lower()
+    if any(tok in full_low for tok in ("u22", "2.2_universal", "22_universal", "v21u")):
+        return "v22u"
+    if any(tok in full_low for tok in ("a22", "2.2", "22_", "1.80b", "180b", "1800m", "v21")):
+        return "v22"
+    if any(tok in full_low for tok in ("2.0", "20_", "45b", "55b", "multihead", "1500m", "2400m", "1000m")):
         return "v20"
     return "v19"
 
 
 def _locate_rs_paths(
     *,
-    engine_family: str = "v20",
+    engine_family: str = "v22",
     rs_pkg_dir: Optional[str] = None,
     rs_repo_dir: Optional[str] = None,
 ) -> tuple[Path, Path]:
@@ -271,11 +304,16 @@ def _locate_rs_paths(
     candidate_repos: list[Path] = []
     if rs_repo_dir:
         candidate_repos.append(Path(rs_repo_dir))
-    if engine_family == "v20":
-        for env_k in ("ARKOS_RS_V20_REPO", "ARKNOVA_RS_V20_ROOT", "ARKOS_RS_REPO"):
+    if engine_family in ("v22", "v20"):
+        for env_k in ("ARKOS_RS_V22_REPO", "ARKOS_RS_V20_REPO", "ARKNOVA_RS_V20_ROOT", "ARKOS_RS_REPO"):
             if os.environ.get(env_k):
                 candidate_repos.append(Path(os.environ[env_k]))
         candidate_repos.extend([REPO_ROOT / "arknova-rs"])
+    elif engine_family == "v22u":
+        for env_k in ("ARKOS_RS_U22_REPO", "ARKNOVA_RS_U22_ROOT", "ARKOS_RS_REPO"):
+            if os.environ.get(env_k):
+                candidate_repos.append(Path(os.environ[env_k]))
+        candidate_repos.extend([REPO_ROOT / "arknova-rs-u22"])
     else:
         for env_k in ("ARKOS_RS_V19_REPO", "ARKNOVA_RS_U19_V43_ROOT", "ARKOS_RS_REPO"):
             if os.environ.get(env_k):
@@ -293,14 +331,26 @@ def _locate_rs_paths(
     if chosen_repo is None:
         raise FileNotFoundError(
             f"Could not locate python/ppo/model_ppo.py for engine_family='{engine_family}'. "
-            f"Set ARKOS_RS_V20_REPO (for 2.0) or ARKOS_RS_V19_REPO (for 1.9)."
+            f"Set ARKOS_RS_V22_REPO / ARKOS_RS_V20_REPO (for 2.2/2.0), ARKOS_RS_U22_REPO (for 2.2-universal), "
+            f"or ARKOS_RS_V19_REPO (for 1.9)."
         )
 
     candidate_pkgs: list[Path] = []
     if rs_pkg_dir:
         candidate_pkgs.append(Path(rs_pkg_dir))
-    if engine_family == "v20":
-        for env_k in ("ARKOS_RS_V20_PKG", "ARKNOVA_RS_V20_PKG", "ARKOS_RS_PKG"):
+    if engine_family in ("v22", "v20"):
+        for env_k in ("ARKOS_RS_V22_PKG", "ARKOS_RS_V20_PKG", "ARKNOVA_RS_V20_PKG", "ARKOS_RS_PKG"):
+            if os.environ.get(env_k):
+                candidate_pkgs.append(Path(os.environ[env_k]))
+        candidate_pkgs.extend([
+            chosen_repo / "py_ext",
+            chosen_repo / "pylibs",
+            chosen_repo / "py_pkg",
+            chosen_repo / "target" / "release",
+        ])
+        default_pkg = chosen_repo / "py_ext"
+    elif engine_family == "v22u":
+        for env_k in ("ARKOS_RS_U22_PKG", "ARKNOVA_RS_U22_PKG", "ARKOS_RS_PKG"):
             if os.environ.get(env_k):
                 candidate_pkgs.append(Path(os.environ[env_k]))
         candidate_pkgs.extend([
@@ -346,11 +396,11 @@ class GameSession:
 
 
 class ArkosEngine:
-    """Thread-safe cross-platform Arkos 2.0 (4.5B + BeliefNet V1) & Arkos 1.9 Universal engine."""
+    """Thread-safe cross-platform Arkos 2.2 (1.80B & Universal 600M) + legacy 2.0 / 1.9 engine."""
 
     def __init__(
         self,
-        model: str = "2.0",
+        model: str = "2.2",
         *,
         device: str = "auto",
         threads: int = 4,
@@ -369,7 +419,7 @@ class ArkosEngine:
 
         ckpt_path = ensure_model(model, models_dir=models_dir, auto_download=auto_download)
         self.checkpoint_path = ckpt_path
-        self.engine_family = _detect_engine_family(model, ckpt_path)
+        self.engine_family = _detect_engine_family(model, ckpt_path, rs_repo_dir=rs_repo_dir)
 
         rs_repo, rs_pkg = _locate_rs_paths(
             engine_family=self.engine_family,
@@ -379,9 +429,12 @@ class ArkosEngine:
         self.rs_repo = rs_repo
         self.rs_pkg = rs_pkg
 
-        if self.engine_family == "v20":
+        if self.engine_family in ("v22", "v20"):
             os.environ["ARKOS_RS_V20_PKG"] = str(rs_pkg)
-            os.environ.setdefault("ARKNOVA_RS_ROOT", str(rs_repo))
+            os.environ["ARKNOVA_RS_ROOT"] = str(rs_repo)
+        elif self.engine_family == "v22u":
+            os.environ["ARKOS_RS_U22_PKG"] = str(rs_pkg)
+            os.environ["ARKNOVA_RS_ROOT"] = str(rs_repo)
         os.environ.setdefault("ARKNOVA_ORACLE_ROOT", str((REPO_ROOT / "oracle" / "python-marine-draft").resolve()))
 
         # Ensure matching sys.path precedence for this engine family
@@ -390,7 +443,7 @@ class ArkosEngine:
                 sys.path.remove(p)
             sys.path.insert(0, p)
 
-        # Check if a conflicting arknova_rs binary from the other family is already imported
+        # Check if a conflicting arknova_rs binary from another family is already imported
         loaded_mod = sys.modules.get("arknova_rs")
         if loaded_mod is not None:
             loaded_file = Path(getattr(loaded_mod, "__file__", "") or "").resolve()
@@ -399,15 +452,18 @@ class ArkosEngine:
                     f"Cannot load engine_family='{self.engine_family}' in the same Python process as an "
                     f"already-loaded `arknova_rs` from {loaded_file.parent} (expected {rs_pkg}). "
                     f"Use separate processes or `StdioArkosBot` (`python -m arkos_bot_api.server --stdio`) "
-                    f"when running Arkos 2.0 and Arkos 1.9 Universal side by side."
+                    f"when running different Arkos engine families side by side."
                 )
 
         try:
             import arknova_rs  # type: ignore
         except ImportError as exc:
-            build_dir = REPO_ROOT / ("arknova-rs" if self.engine_family == "v20" else "macro-search/v43-mp")
-            sub = "py_ext" if self.engine_family == "v20" else "pylibs"
-            env_hint = "ARKOS_RS_V20_PKG" if self.engine_family == "v20" else "ARKOS_RS_V19_PKG"
+            if self.engine_family in ("v22", "v20"):
+                build_dir, sub, env_hint = REPO_ROOT / "arknova-rs", "py_ext", "ARKOS_RS_V22_PKG"
+            elif self.engine_family == "v22u":
+                build_dir, sub, env_hint = REPO_ROOT / "arknova-rs-u22", "py_ext", "ARKOS_RS_U22_PKG"
+            else:
+                build_dir, sub, env_hint = REPO_ROOT / "macro-search/v43-mp", "pylibs", "ARKOS_RS_V19_PKG"
             raise ImportError(
                 f"Failed to import compiled Rust module `arknova_rs` for '{self.engine_family}' (searched {rs_pkg}).\n"
                 f"Build it once with:\n"
@@ -441,126 +497,245 @@ class ArkosEngine:
             except Exception:
                 pass
 
-        self.net, self._ckpt_meta = model_ppo.load_ppo_checkpoint(
-            str(ckpt_path), self.device, use_ema=True
-        )
-        self.net.eval()
-        if hasattr(self.net, "fixed_board_id") and getattr(self.net, "fixed_board_id") is not None:
-            self.net.fixed_board_id = None
-
-        self.encoder_version = int(getattr(self.net, "encoder_version", 18))
-        self.max_seats = int(getattr(self.net, "max_seats", 2 if self.engine_family == "v20" else 4))
-        self.assume_full_seats = bool(getattr(self.net, "assume_full_seats", self.max_seats == 2))
-        self.has_obs_value = bool(
-            getattr(self.net, "use_obs_value", False) and getattr(self.net, "obs_value_trunk", None) is not None
-        )
-        self.has_obs_belief = bool(
-            self.engine_family == "v20"
-            and getattr(self.net, "use_obs_belief", False)
-            and (bool(enable_belief) or (not disable_belief))
-        )
-        self.has_macro_search = hasattr(arknova_rs, "MacroSearcher")
-        self.use_packed = bool(self.has_macro_search and hasattr(arknova_rs.MacroSearcher, "next_batch_into"))
-        self.max_batch_size = 2048 if self.is_cuda else 512
-
-        self._staging_buf = (
-            PinnedStagingBuffer(
-                self.max_batch_size,
-                encoder_version=self.encoder_version,
-                max_seats=self.max_seats,
-                privileged=True,
-                option_cap=max(65536, self.max_batch_size * 64),
-                pin_memory=self.is_cuda,
-            )
-            if self.use_packed
-            else None
-        )
-
-        # Arkos 2.0 (v20) MacroSearch v4.3 + Learned BeliefNet V1 + optional CUDA/HIP Graph wiring
+        self.is_v21 = False
         self._cg_runner: Any = None
+        self._staging_buf: Any = None
         self._v20_presets: dict[str, dict[str, Any]] = {}
         self._v20_forward_pol: Any = None
         self._v20_vobs_fn: Any = None
         self._v20_run_macro: Any = None
-        if self.engine_family == "v20":
+        self._v21_forward_pol: Any = None
+        self._v21_to_device_fn: Any = None
+        self._u22_build_spec: Any = None
+        self._u22_run_macro: Any = None
+        self.has_macro_search = hasattr(arknova_rs, "MacroSearcher")
+        self.use_packed = bool(self.has_macro_search and hasattr(arknova_rs.MacroSearcher, "next_batch_into"))
+        self.max_batch_size = 2048 if self.is_cuda else 512
+
+        if self.engine_family in ("v22", "v20"):
+            from python.search.cuda_graph_arkos22 import Arkos22GraphRunner  # type: ignore
             from python.search.cuda_graph_policy import CudaGraphPolicyRunner  # type: ignore
             from python.search.run_macro_v5 import (  # type: ignore
                 INTERACTIVE_TIME_BUDGET_MS,
                 TITAN_BUDGET,
+                V10_APEX_BASE,
+                V10_FAST_BASE,
+                V10_LIGHT_BASE,
+                V10_PRO_BASE,
                 V43_ALGO_FLAGS,
                 V43_E0_BASE,
                 V5_LIGHT_BASE,
                 _forward_unpacked_policy_only,
+                _forward_v21_policy_only,
+                _is_arkos22_model,
+                _v21_to_device,
                 estimate_root_vobs_winrate,
+                load_search_checkpoint,
                 run_single_macro_search,
             )
 
+            self.net, self._ckpt_meta = load_search_checkpoint(str(ckpt_path), self.device, use_ema=True)
+            self.net.eval()
+            if hasattr(self.net, "fixed_board_id") and getattr(self.net, "fixed_board_id") is not None:
+                self.net.fixed_board_id = None
+
+            self.is_v21 = bool(_is_arkos22_model(self.net))
+            self.engine_family = "v22" if self.is_v21 else "v20"
+            if self.is_v21:
+                if hasattr(self.net, "strict_v21_inputs"):
+                    self.net.strict_v21_inputs = True
+                if hasattr(self.net, "enable_fast_inference"):
+                    try:
+                        self.net.enable_fast_inference(use_bf16=self.use_bf16)
+                    except Exception:
+                        pass
+
+            self.encoder_version = int(getattr(self.net, "encoder_version", 21 if self.is_v21 else 18))
+            self.max_seats = int(getattr(self.net, "max_seats", 2))
+            self.assume_full_seats = bool(getattr(self.net, "assume_full_seats", True))
+            self.has_obs_value = bool(
+                getattr(self.net, "use_obs_value", False) and getattr(self.net, "obs_value_trunk", None) is not None
+            )
+            self.has_obs_belief = bool(
+                (not self.is_v21)
+                and getattr(self.net, "use_obs_belief", False)
+                and (bool(enable_belief) or (not disable_belief))
+            )
+
             self._v20_forward_pol = _forward_unpacked_policy_only
+            self._v21_forward_pol = _forward_v21_policy_only
+            self._v21_to_device_fn = _v21_to_device
             self._v20_vobs_fn = estimate_root_vobs_winrate
             self._v20_run_macro = run_single_macro_search
+
+            cstar_algo_flags: dict[str, Any] = {
+                **V43_ALGO_FLAGS,
+                "terminal_anchor_mode": 0,
+                "soft_term_anchor_turns": 2,
+                "dynamic_score_center": True,
+                "legacy_nonterm_score_center_zero": False,
+            }
             belief_cfg = (
                 dict(_V20_BELIEF_FLAGS)
                 if self.has_obs_belief
                 else {
                     "use_learned_belief": False,
                     "belief_final_temp": 0.0,
-                    "belief_final_min_turn": 6,
+                    "belief_final_min_turn": 13,
+                    "belief_hand_mode": "off",
                     "belief_hand_beta": 0.0,
                     "s2_adaptive_worlds": False,
                 }
             )
-            self._v20_presets = {
-                "medium": {
-                    **V5_LIGHT_BASE,
-                    **V43_ALGO_FLAGS,
-                    **belief_cfg,
+            if self.is_v21:
+                v21_flags: dict[str, Any] = {
                     "max_seats": 2,
                     "v18_housing": True,
-                    "time_budget_ms": 0,
-                },
-                "high": {
-                    **V43_E0_BASE,
-                    **V43_ALGO_FLAGS,
-                    **belief_cfg,
+                    "enc_v20": False,
+                    "enc_v21": True,
+                    "collect_history": True,
+                }
+                self._v20_presets = {
+                    "medium": {**V10_LIGHT_BASE, **cstar_algo_flags, **belief_cfg, **v21_flags, "time_budget_ms": 0},
+                    "high": {
+                        **V10_FAST_BASE,
+                        **cstar_algo_flags,
+                        **belief_cfg,
+                        **v21_flags,
+                        "time_budget_ms": INTERACTIVE_TIME_BUDGET_MS if self.is_cuda else 0,
+                    },
+                    "max": {**V10_PRO_BASE, **cstar_algo_flags, **belief_cfg, **v21_flags, "time_budget_ms": 0},
+                    "ultra": {**V10_APEX_BASE, **cstar_algo_flags, **belief_cfg, **v21_flags, "time_budget_ms": 0},
+                }
+                self._staging_buf = None
+                if self.is_cuda:
+                    try:
+                        self._cg_runner = Arkos22GraphRunner(
+                            self.net,
+                            use_bf16=self.use_bf16,
+                            allow_rocm=True,
+                            capture_value_graph=True,
+                        )
+                    except Exception:
+                        self._cg_runner = None
+            else:
+                enc_v20 = bool(getattr(self.net, "enc_v20", False))
+                collect_hist = bool(
+                    getattr(self.net, "use_v20_public_history", False) or getattr(self.net, "use_obs_history", False)
+                )
+                v20_flags: dict[str, Any] = {
                     "max_seats": 2,
                     "v18_housing": True,
-                    "time_budget_ms": INTERACTIVE_TIME_BUDGET_MS if self.is_cuda else 0,
-                },
-                "max": {
-                    **V43_E0_BASE,
-                    **V43_ALGO_FLAGS,
-                    **belief_cfg,
-                    "max_seats": 2,
-                    "v18_housing": True,
-                    "num_worlds": 20,
-                    "horizon_turns": 16,
-                    "max_rollout_steps": 300,
-                    "max_cands": 6,
-                    "opening_worlds": 32,
-                    "opening_horizon_turns": 14,
-                    "opening_max_cands": 10,
-                    "endgame_worlds": 32,
-                    "endgame_horizon_turns": 99,
-                    "halving_first_worlds": 0,
-                    "expand_turn_macros": 3,
-                    "me_next_cands": 1,
-                    "verify_extra_worlds": 24,
-                    "verify_stage3_worlds": 32,
-                    "time_budget_ms": 0,
-                },
-                "ultra": {
-                    **V43_E0_BASE,
-                    **TITAN_BUDGET,
-                    **V43_ALGO_FLAGS,
-                    **belief_cfg,
-                    "max_seats": 2,
-                    "v18_housing": True,
-                    "time_budget_ms": 0,
-                },
-            }
+                    "enc_v20": enc_v20,
+                    "collect_history": collect_hist,
+                }
+                self._v20_presets = {
+                    "medium": {**V5_LIGHT_BASE, **cstar_algo_flags, **belief_cfg, **v20_flags, "time_budget_ms": 0},
+                    "high": {
+                        **V43_E0_BASE,
+                        **cstar_algo_flags,
+                        **belief_cfg,
+                        **v20_flags,
+                        "time_budget_ms": INTERACTIVE_TIME_BUDGET_MS if self.is_cuda else 0,
+                    },
+                    "max": {
+                        **V43_E0_BASE,
+                        **cstar_algo_flags,
+                        **belief_cfg,
+                        **v20_flags,
+                        "num_worlds": 20,
+                        "horizon_turns": 16,
+                        "max_rollout_steps": 300,
+                        "max_cands": 6,
+                        "opening_worlds": 32,
+                        "opening_horizon_turns": 14,
+                        "opening_max_cands": 10,
+                        "endgame_worlds": 32,
+                        "endgame_horizon_turns": 99,
+                        "halving_first_worlds": 0,
+                        "expand_turn_macros": 3,
+                        "me_next_cands": 0,
+                        "verify_extra_worlds": 24,
+                        "verify_stage3_worlds": 32,
+                        "time_budget_ms": 0,
+                    },
+                    "ultra": {
+                        **V43_E0_BASE,
+                        **TITAN_BUDGET,
+                        **cstar_algo_flags,
+                        **belief_cfg,
+                        **v20_flags,
+                        "time_budget_ms": 0,
+                    },
+                }
+                self._staging_buf = (
+                    PinnedStagingBuffer(
+                        self.max_batch_size,
+                        encoder_version=self.encoder_version,
+                        max_seats=self.max_seats,
+                        privileged=True,
+                        option_cap=max(65536, self.max_batch_size * 64),
+                        pin_memory=self.is_cuda,
+                        enc_v20=enc_v20,
+                        collect_history=collect_hist,
+                    )
+                    if self.use_packed
+                    else None
+                )
+                if self.is_cuda:
+                    try:
+                        self._cg_runner = CudaGraphPolicyRunner(
+                            self.net,
+                            use_bf16=self.use_bf16,
+                            allow_rocm=True,
+                            capture_value_graph=True,
+                        )
+                    except Exception:
+                        self._cg_runner = None
+        elif self.engine_family == "v22u":
+            from python.search.cuda_graph_arkos22 import Arkos22GraphRunner  # type: ignore
+            from python.search.run_macro_u22 import (  # type: ignore
+                V21UPinnedIntoBuffer,
+                _forward_v21_policy_only,
+                _v21_to_device,
+                build_u22_macro_spec,
+                load_u22_checkpoint,
+                run_single_macro_search,
+            )
+
+            self.net, self._ckpt_meta = load_u22_checkpoint(str(ckpt_path), self.device, use_ema=True)
+            self.net.eval()
+            if hasattr(self.net, "fixed_board_id") and getattr(self.net, "fixed_board_id") is not None:
+                self.net.fixed_board_id = None
+            self.is_v21 = True
+            if hasattr(self.net, "strict_v21_inputs"):
+                self.net.strict_v21_inputs = True
+            if hasattr(self.net, "enable_fast_inference"):
+                try:
+                    self.net.enable_fast_inference(use_bf16=self.use_bf16)
+                except Exception:
+                    pass
+
+            self.encoder_version = int(getattr(self.net, "encoder_version", 21))
+            self.max_seats = int(getattr(self.net, "max_seats", 4))
+            self.assume_full_seats = False
+            self.has_obs_value = bool(
+                getattr(self.net, "use_obs_value", False) and getattr(self.net, "obs_value_trunk", None) is not None
+            )
+            self.has_obs_belief = False
+            self._v21_forward_pol = _forward_v21_policy_only
+            self._v21_to_device_fn = _v21_to_device
+            self._u22_build_spec = build_u22_macro_spec
+            self._u22_run_macro = run_single_macro_search
+            self._staging_buf = V21UPinnedIntoBuffer(
+                self.max_batch_size,
+                privileged=True,
+                option_cap=max(65536, self.max_batch_size * 64),
+                pin_memory=self.is_cuda,
+            )
             if self.is_cuda:
                 try:
-                    self._cg_runner = CudaGraphPolicyRunner(
+                    self._cg_runner = Arkos22GraphRunner(
                         self.net,
                         use_bf16=self.use_bf16,
                         allow_rocm=True,
@@ -568,6 +743,33 @@ class ArkosEngine:
                     )
                 except Exception:
                     self._cg_runner = None
+        else:
+            self.net, self._ckpt_meta = model_ppo.load_ppo_checkpoint(
+                str(ckpt_path), self.device, use_ema=True
+            )
+            self.net.eval()
+            if hasattr(self.net, "fixed_board_id") and getattr(self.net, "fixed_board_id") is not None:
+                self.net.fixed_board_id = None
+
+            self.encoder_version = int(getattr(self.net, "encoder_version", 18))
+            self.max_seats = int(getattr(self.net, "max_seats", 4))
+            self.assume_full_seats = bool(getattr(self.net, "assume_full_seats", self.max_seats == 2))
+            self.has_obs_value = bool(
+                getattr(self.net, "use_obs_value", False) and getattr(self.net, "obs_value_trunk", None) is not None
+            )
+            self.has_obs_belief = False
+            self._staging_buf = (
+                PinnedStagingBuffer(
+                    self.max_batch_size,
+                    encoder_version=self.encoder_version,
+                    max_seats=self.max_seats,
+                    privileged=True,
+                    option_cap=max(65536, self.max_batch_size * 64),
+                    pin_memory=self.is_cuda,
+                )
+                if self.use_packed
+                else None
+            )
 
         self._pol_keys = tuple(model_ppo.UNPACKED_POL_KEYS)
         self._val_world_keys = tuple(
@@ -616,18 +818,18 @@ class ArkosEngine:
         if n_players > self.max_seats:
             raise ValueError(
                 f"Model '{self.model_name}' supports max_seats={self.max_seats}, got n_players={n_players}. "
-                f"Use model='1.9-universal' for 3P/4P games."
+                f"Use model='2.2-universal' for 3P/4P games."
             )
         sm = [normalize_map_name(m) for m in seat_maps]
         if len(sm) != n_players:
             sm = [sm[0] if sm else "map0"] * n_players
         promo_list = sorted({str(p).strip().lower() for p in promo_packs if str(p).strip()})
 
-        if self.engine_family == "v20":
+        if self.engine_family in ("v22", "v20"):
             if int(n_players) != 2 or str(ruleset).lower() != "marine" or (not bool(marine_draft)) or bool(peaceful):
                 raise ValueError(
-                    f"Arkos 2.0 ('{self.model_name}') is specialized for 2P Marine Worlds Action Draft (non-peaceful, all 25 maps). "
-                    f"For 3P/4P, Base game, non-draft, or peaceful modes, use model='1.9-universal'."
+                    f"Model '{self.model_name}' ({self.engine_family}) is specialized for 2P Marine Worlds Action Draft (non-peaceful, all 25 maps). "
+                    f"For 3P/4P, Base game, non-draft, or peaceful modes, use model='2.2-universal'."
                 )
             try:
                 return self._arknova_rs.ParityEnv(
@@ -747,6 +949,30 @@ class ArkosEngine:
             np.ascontiguousarray(out.reshape(-1).cpu().numpy(), dtype=np.float32),
         )
 
+    @torch.inference_mode(False)
+    @torch.no_grad()
+    def _v21_root_obs_value(self, env: Any, *, pre_batch: Optional[dict[str, Any]] = None, det_seed: int = 20261216) -> float:
+        if self.has_obs_value:
+            batch = (
+                pre_batch
+                if (isinstance(pre_batch, dict) and "fp16_slab" in pre_batch)
+                else self._arknova_rs.encode_v21_batch_slabs(
+                    [env], privileged=False, pack_len=None, include_options=False
+                )
+            )
+            tb = self._v21_to_device_fn(batch, self.device, strip_priv=True)
+            pk = int(batch["pack_len"]) if "pack_len" in batch else None
+            with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=self.use_bf16, cache_enabled=False):
+                out = self.net.forward_obs_value(tb, pack_len=pk)
+            return float(out["obs_win"].detach().float().clamp(-1.0, 1.0).reshape(-1)[0].item())
+        det_env = env.determinize(int(env.to_move()), int(det_seed) & 0xFFFFFFFFFFFFFFFF)
+        batch = self._arknova_rs.encode_v21_batch_slabs([det_env], privileged=True, pack_len=None, include_options=False)
+        tb = self._v21_to_device_fn(batch, self.device, strip_priv=False)
+        pk = int(batch["pack_len"]) if "pack_len" in batch else None
+        with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=self.use_bf16, cache_enabled=False):
+            out = self.net.forward_value_only(tb, pack_len=pk, value_head="rl")
+        return float(out["v_win"].detach().float().clamp(-1.0, 1.0).reshape(-1)[0].item())
+
     def _root_obs_value(self, env: Any, det_seed: int = 20261216) -> float:
         if self.has_obs_value:
             vb = env.encode_v17(
@@ -802,7 +1028,94 @@ class ArkosEngine:
         actor = int(env.to_move())
         ds = int(det_seed if det_seed is not None else 20261216) & 0xFFFFFFFFFFFFFFFF
         belief_queried = False
-        if self.engine_family == "v20":
+        if self.engine_family == "v22":
+            if resolved_preset == "low" or len(legal_keys) == 1:
+                pb = self._arknova_rs.encode_v21_batch_slabs(
+                    [env], privileged=False, pack_len=None, include_options=True
+                )
+                with torch.inference_mode(False), torch.no_grad():
+                    logits = self._v21_forward_pol(self.net, pb, self.device, use_bf16=self.use_bf16, cg_runner=None)
+                probs = _softmax(logits)
+                val = self._v21_root_obs_value(env, pre_batch=pb, det_seed=ds)
+                best_idx = max(range(len(probs)), key=probs.__getitem__) if probs else 0
+                chosen_key = legal_keys[best_idx]
+                searched = False
+                verified = False
+            else:
+                spec = self._v20_presets[resolved_preset]
+                res, _stats = self._v20_run_macro(
+                    env,
+                    self.net,
+                    spec,
+                    self.device,
+                    det_seed=ds,
+                    num_threads=self.threads,
+                    max_batch_size=self.max_batch_size,
+                    obs_value=False,
+                    use_bf16=self.use_bf16,
+                    use_packed_obs=False,
+                    cg_runner=self._cg_runner,
+                    buf=None,
+                )
+                probs = [float(x) for x in res["root_probs"]]
+                chosen_key = normalize_action_key(str(res["chosen_key_json"]))
+                best_idx = legal_keys.index(chosen_key)
+                if self.has_obs_value:
+                    val = self._v21_root_obs_value(env, det_seed=ds)
+                else:
+                    best_sc = res.get("best_score")
+                    val = float(best_sc) if best_sc is not None else 0.0
+                searched = bool(res.get("searched", False))
+                verified = bool(res.get("verified", False))
+        elif self.engine_family == "v22u":
+            if resolved_preset == "low" or len(legal_keys) == 1:
+                pb = self._arknova_rs.encode_v21_batch_slabs(
+                    [env], privileged=False, pack_len=None, include_options=True
+                )
+                with torch.inference_mode(False), torch.no_grad():
+                    logits = self._v21_forward_pol(self.net, pb, self.device, use_bf16=self.use_bf16, cg_runner=None)
+                probs = _softmax(logits)
+                val = self._v21_root_obs_value(env, pre_batch=pb, det_seed=ds)
+                best_idx = max(range(len(probs)), key=probs.__getitem__) if probs else 0
+                chosen_key = legal_keys[best_idx]
+                searched = False
+                verified = False
+            else:
+                n_p = int(env.n_players()) if hasattr(env, "n_players") else 2
+                u22_preset = _U22_TIER_TO_PRESET.get(resolved_preset, "v10_fast")
+                t_cap = (2500 if self.is_cuda else 0) if resolved_preset == "high" else 0
+                spec, eff_obs, _algo_label = self._u22_build_spec(
+                    n_p,
+                    preset=u22_preset,
+                    model=self.net,
+                    obs_value=(True if n_p >= 3 else False),
+                    time_budget_ms=t_cap,
+                )
+                res, _stats = self._u22_run_macro(
+                    env,
+                    self.net,
+                    spec,
+                    self.device,
+                    det_seed=ds,
+                    num_threads=self.threads,
+                    max_batch_size=self.max_batch_size,
+                    obs_value=eff_obs,
+                    use_bf16=self.use_bf16,
+                    use_packed_obs=True,
+                    cg_runner=self._cg_runner,
+                    buf=self._staging_buf,
+                )
+                probs = [float(x) for x in res["root_probs"]]
+                chosen_key = normalize_action_key(str(res["chosen_key_json"]))
+                best_idx = legal_keys.index(chosen_key)
+                if self.has_obs_value:
+                    val = self._v21_root_obs_value(env, det_seed=ds)
+                else:
+                    best_sc = res.get("best_score")
+                    val = float(best_sc) if best_sc is not None else 0.0
+                searched = bool(res.get("searched", False))
+                verified = bool(res.get("verified", False))
+        elif self.engine_family == "v20":
             if resolved_preset == "low" or len(legal_keys) == 1:
                 pb = env.encode_v17(
                     privileged=False,

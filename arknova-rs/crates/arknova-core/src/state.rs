@@ -2071,6 +2071,11 @@ pub struct GameState {
     /// Venom lookahead probe flags (used in M1.3).
     pub probing_venom: bool,
     pub probe_venom_unpaid: bool,
+    /// CB-4: Monotonic counter incremented strictly on hidden-information-revealing events
+    /// (`DeckPopped`, `DeckReshuffled`, `SearchDeckMisses`, `RevealAllHand`, `PouchRelease`,
+    /// `PilferTransfer`, `FinalDiscardToBottom`, `FinalDiscardToPile`, `FinalDeckPopped`,
+    /// `FinalDeckReshuffled`). Excluded from `to_snapshot_json` & encoders (0.00e+00 parity).
+    pub hidden_reveal_epoch: u64,
 }
 
 impl GameState {
